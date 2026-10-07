@@ -7,6 +7,7 @@ import urllib.request
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from http.client import HTTPMessage
 from pathlib import Path
 from typing import IO
 from urllib.parse import urlparse
@@ -39,14 +40,31 @@ def check_url(url: str) -> None:
         raise DownloadError(f"refusing to fetch {url!r}: only https on {sorted(ALLOWED_HOSTS)}")
 
 
+class CheckedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Applies the host/scheme allowlist to every redirect target."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        check_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def https_open(url: str) -> AbstractContextManager[IO[bytes]]:
     check_url(url)
     headers = {"User-Agent": f"crl-bench/{__version__}"}
     request = urllib.request.Request(url, headers=headers)  # noqa: S310 (scheme checked above)
-    response: AbstractContextManager[IO[bytes]] = urllib.request.urlopen(  # noqa: S310
-        request, timeout=_TIMEOUT_S
-    )
-    return response
+    director = urllib.request.build_opener(CheckedRedirectHandler)
+    response = director.open(request, timeout=_TIMEOUT_S)  # ``Any`` in typeshed
+    check_url(response.geturl())
+    result: AbstractContextManager[IO[bytes]] = response
+    return result
 
 
 def fetch_bytes(url: str, opener: Opener = https_open) -> bytes:

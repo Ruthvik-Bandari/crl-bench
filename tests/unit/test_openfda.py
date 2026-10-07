@@ -17,6 +17,7 @@ from crl_bench.ingest.openfda import (
     SnapshotError,
     build_letters,
     ingest_snapshot,
+    load_letters,
     manifest_paths,
     normalize_application_number,
     read_archive,
@@ -66,10 +67,16 @@ RECORDS = [
         file_name="CRL_BLA761271_20241205.pdf",
         letter_date="12/05/2024",
         application_number=["BL 761271", "NDA 215973"],
+        text=CRL_TEXT + " bridge",
     ),
     rec(letter_type="TENTATIVE APPROVAL", application_number=["NDA 204311"]),
     # letter_type missing: inferred from text
-    rec(letter_type=..., application_number=["NDA 021164"], file_name="021164Orig1s000.pdf"),
+    rec(
+        letter_type=...,
+        application_number=["NDA 021164"],
+        file_name="021164Orig1s000.pdf",
+        text=CRL_TEXT + " 021164",
+    ),
     rec(
         letter_type=...,
         application_number=["NDA 022075"],
@@ -252,9 +259,18 @@ def test_null_type_quoting_complete_response_after_header_is_excluded() -> None:
     assert _exclusions(rec(letter_type=..., text=late)) == [ExclusionReason.NOT_COMPLETE_RESPONSE]
 
 
-def test_null_type_not_approvable_header_is_included() -> None:
-    text = "NOT APPROVABLE\nWe have reviewed your application."
+def test_null_type_quoted_complete_response_in_header_is_excluded() -> None:
+    text = "Your submission constituted a complete response to our action letter."
+    assert _exclusions(rec(letter_type=..., text=text)) == [ExclusionReason.NOT_COMPLETE_RESPONSE]
+
+
+def test_null_type_application_is_not_approvable_is_included() -> None:
+    text = "We have reviewed your submission. The application is not approvable."
     assert _exclusions(rec(letter_type=..., text=text)) == [None]
+
+
+def test_null_type_standalone_complete_response_line_is_included() -> None:
+    assert _exclusions(rec(letter_type=..., text="HHS\n  COMPLETE RESPONSE \nbody")) == [None]
 
 
 def test_non_pdf_name_with_text_is_classified_normally() -> None:
@@ -262,12 +278,80 @@ def test_non_pdf_name_with_text_is_classified_normally() -> None:
     assert _exclusions(rec(file_name="Some Letter", text="")) == [ExclusionReason.PLACEHOLDER]
 
 
-def test_frozen_meta_with_changed_classification_is_refused(tmp_path: Path) -> None:
+def test_frozen_manifest_change_is_refused_before_writing(tmp_path: Path) -> None:
     calls: list[str] = []
     raw, manifests = tmp_path / "raw", tmp_path / "manifests"
     web = fake_web({DOWNLOAD_INDEX_URL: index_json(), ZIP_URL: make_zip(RECORDS)}, calls)
     meta = ingest_snapshot(raw, manifests, opener=web)
-    _, meta_path = manifest_paths(manifests, meta.export_date)
-    meta_path.write_text(meta.model_copy(update={"included_count": 7}).model_dump_json())
-    with pytest.raises(SnapshotError, match="classification changed"):
+    manifest_path, meta_path = manifest_paths(manifests, meta.export_date)
+    letters_path = raw / "openfda-crl" / "2026-10-05" / "letters.jsonl"
+    meta_path.write_text(meta.model_copy(update={"manifest_sha256": "0" * 64}).model_dump_json())
+    before = (manifest_path.read_bytes(), letters_path.read_bytes(), meta_path.read_bytes())
+    with pytest.raises(SnapshotError, match="Re-freeze"):
         ingest_snapshot(raw, manifests, opener=web)
+    assert (manifest_path.read_bytes(), letters_path.read_bytes(), meta_path.read_bytes()) == before
+
+
+def test_application_suffixes_collapse_to_one_base_and_family() -> None:
+    built = build_letters(
+        [
+            rec(application_number=["BLA 761303/ORIGINAL 1"], letter_date="01/01/2020"),
+            rec(
+                application_number=["BL 761303/S-05", "BLA 761303"],
+                letter_date="02/02/2021",
+                text=CRL_TEXT + " two",
+            ),
+            rec(application_number=["NDA 018680/S-074"], letter_date="03/03/2022", text="x"),
+        ]
+    )
+    by = {b.record.letter_id: b.record for b in built}
+    assert set(by) == {"crl-bla761303-20200101", "crl-bla761303-20210202", "crl-nda018680-20220303"}
+    first, second = by["crl-bla761303-20200101"], by["crl-bla761303-20210202"]
+    assert first.family_id == second.family_id == "fam-bla761303"
+    assert second.application_numbers == ["BLA 761303"]
+    assert first.application_qualifiers == ["BLA 761303/ORIGINAL 1"]
+    assert second.application_qualifiers == ["BLA 761303/S-05"]
+    assert by["crl-nda018680-20220303"].application_qualifiers == ["NDA 018680/S-074"]
+
+
+def test_identical_text_is_marked_duplicate() -> None:
+    built = build_letters(
+        [
+            rec(file_name="b.pdf"),
+            rec(file_name="a.pdf"),
+            rec(file_name="c.pdf", text=CRL_TEXT + " other"),
+        ]
+    )
+    recs = {r.record.source_file_name: r.record for r in built}
+    assert recs["a.pdf"].exclusion is None
+    assert recs["b.pdf"].exclusion is ExclusionReason.DUPLICATE
+    assert recs["b.pdf"].duplicate_of == recs["a.pdf"].letter_id
+    assert recs["c.pdf"].exclusion is None
+    assert recs["c.pdf"].duplicate_of is None
+
+
+def test_unparseable_date_fails_loudly_but_missing_is_undated() -> None:
+    with pytest.raises(SnapshotError, match=r"bad\.pdf"):
+        build_letters([rec(file_name="bad.pdf", letter_date="2019-01-29")])
+    assert build_letters([rec(letter_date=...)])[0].record.letter_id.endswith("-undated")
+
+
+def test_file_stem_fallback_id_without_application_numbers() -> None:
+    built = build_letters([rec(application_number=..., file_name="Some Odd-Name.pdf")])
+    assert built[0].record.letter_id == "crl-someoddname-20190129"
+    assert built[0].record.family_id == "fam-crl-someoddname-20190129"
+
+
+def test_load_letters_round_trip_and_tamper_detection(tmp_path: Path) -> None:
+    calls: list[str] = []
+    raw, manifests = tmp_path / "raw", tmp_path / "manifests"
+    web = fake_web({DOWNLOAD_INDEX_URL: index_json(), ZIP_URL: make_zip(RECORDS)}, calls)
+    ingest_snapshot(raw, manifests, opener=web)
+    snap = raw / "openfda-crl" / "2026-10-05"
+    loaded = load_letters(snap)
+    assert [x.record for x in loaded] == [x.record for x in build_letters(RECORDS)]
+    assert any(x.text.startswith("DEPARTMENT") for x in loaded)
+    path = snap / "letters.jsonl"
+    path.write_text(path.read_text().replace("was not adequate", "was adequate", 1))
+    with pytest.raises(SnapshotError, match="sha256"):
+        load_letters(snap)

@@ -4,7 +4,8 @@
   "url": "https://download.open.fda.gov/transparency/crl/transparency-crl-0001-of-0001.json.zip",
   "archive_sha256": "184ea8e37ecfe760a8965e47bb80f03e133473e4461d4811d2f0b4622e592488",
   "archive_bytes": 1069886,
-  "downloaded_at": "2026-10-07T01:19:10.211743Z",
+  "downloaded_at": "2026-10-07T01:25:31.687202Z",
   "record_count": 458,
-  "included_count": 449
+  "included_count": 448,
+  "manifest_sha256": "cd787c43b0557d22782d3dfc0f2aae40a697abdba5d137b9826c4e2303c00304"
 }

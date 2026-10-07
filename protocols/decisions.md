@@ -63,26 +63,43 @@ specificity on atomic FDA requests annotated from each letter.
 Snapshot source is the openFDA JSON export (`download.open.fda.gov/transparency/crl`), which
 already contains OCR text, so Week 1 needs no PDF scraping. Snapshot: export 2026-10-05,
 archive sha256 `184ea8e37ecf...`, 458 records. Only `data/manifests/*.jsonl` and `*.meta.json`
-are committed; letter text stays in git-ignored `data/raw/`. A frozen export is never silently
-reclassified: if rebuilt counts differ from the frozen meta, ingest fails.
+are committed; letter text stays in git-ignored `data/raw/`. Downloads are https-only on two
+FDA hosts, including every redirect target.
 
-Letter ID: `crl-<first application, compacted>-<yyyymmdd>[-n]`; `-n` disambiguates letters
-sharing application and date; falls back to the file stem and `undated` when absent.
-Families: connected components over shared application numbers (`BL` normalized to `BLA`).
+Frozen snapshots: the meta records the archive sha256 and the sha256 of the exact manifest
+bytes. A rebuild whose manifest differs (classification or ID change) fails before writing
+anything; re-freezing is deliberate (delete the meta). `load_letters` re-reads
+`letters.jsonl` and verifies each text against its recorded sha256.
+
+Application numbers: raw values such as `BLA 761303/ORIGINAL 1` or `NDA 210854/S-05` are split
+into a base (`BL` normalized to `BLA`) and a qualifier. `application_numbers` holds sorted
+unique bases; `application_qualifiers` holds the full normalized values that carried one.
+Letter ID: `crl-<first application, compacted>-<yyyymmdd>[-n]`, where "first application" is
+the smallest base after sorting; `-n` disambiguates letters sharing application and date;
+falls back to the file stem and `undated` when absent. A present but unparseable date is an
+error. Families: connected components over shared bases.
+`letter_id` and `family_id` are scoped to one export. Gold labels and splits must pin
+`(export_date, letter_id, text_sha256)`; ingesting a second export needs a carry-forward ID
+mapping (future work).
 
 Exclusions are kept in the manifest with a reason:
 - `placeholder`: file name does not end in `.pdf` and the text is empty.
 - `no_text`: a `.pdf` record with empty text (none in this snapshot).
-- `not_complete_response`: `letter_type` is present and not COMPLETE RESPONSE (tentative
+- `not_complete_response`: `letter_type` present and not COMPLETE RESPONSE (tentative
   approval, refusal to file, rescind, provisional determination). When `letter_type` is null
-  (4 records) we use a **heuristic**: the first 2000 characters of text must match
-  `COMPLETE RESPONSE`, `NOT APPROVABLE`, or `APPROVABLE` (case-insensitive). Approvable and
-  not-approvable letters are the pre-Aug-2008 equivalent of CRLs and appear in this dataset.
-  It can misclassify; the four null-type letters were not individually verified beyond the match.
+  (4 records) we use a **heuristic** on the first 2000 characters: a standalone
+  `COMPLETE RESPONSE` line, or "application is (not) approvable" (pre-Aug-2008 approvable /
+  not-approvable letters are the CRL equivalent). It can misclassify and was not verified
+  letter by letter.
+- `duplicate`: among otherwise included letters with identical text, the first by
+  source_file_name then letter_id stays; others point to it via `duplicate_of`.
 
-Real counts: 449 included, 9 excluded (8 `not_complete_response`, 1 `placeholder`, 0 `no_text`).
-339 families over all records (84 with more than one letter); 337 over included letters (82).
-Null-type letters, all included by the heuristic: crl-nda021164-20020315, crl-nda021164-20040623,
-crl-nda021164-20071102, crl-nda022075-20080225. No null-type letter is excluded; the
-placeholder is crl-underreviewforrelease-20260227. (The first draft heuristic searched the
-whole text for "complete response" only and wrongly excluded two of the four.)
+`company_name` is public openFDA metadata copied verbatim; it can contain an individual
+applicant's name or non-company values.
+
+Real counts: 458 records; 448 included; 10 excluded (8 `not_complete_response`,
+1 `duplicate` crl-bla761215-20211217-2 of -1, 1 `placeholder` crl-underreviewforrelease-20260227,
+0 `no_text`). 337 families over all records (85 with more than one letter); 335 over included
+letters (82). 19 letters carry application qualifiers. The 4 null-type letters
+(crl-nda021164-20020315, -20040623, -20071102, crl-nda022075-20080225) are all included, each
+via "application is not approvable".

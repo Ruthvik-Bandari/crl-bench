@@ -28,9 +28,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
+from pydantic import BaseModel, ConfigDict
+
 from crl_bench.hashing import sha256_text
 from crl_bench.ingest.download import Opener, download, fetch_bytes, https_open
-from crl_bench.io import atomic_write_text, write_jsonl
+from crl_bench.io import atomic_write_text
 from crl_bench.schemas import (
     ApplicationType,
     ExclusionReason,
@@ -43,11 +45,13 @@ DOWNLOAD_INDEX_URL = "https://api.fda.gov/download.json"
 MAX_JSON_BYTES = 256 * 1024 * 1024  # zip-bomb guard; the real file is ~5 MB
 
 _APP_RE = re.compile(r"^(NDA|BLA|BL)\s*(\d{4,7})$")
-# Heuristic for letters with no ``letter_type``: before Aug 2008 FDA issued "approvable" and
-# "not approvable" letters (the pre-CRL equivalent), so those count as CRLs. Only the header
-# region is searched so an approval that merely quotes "complete response" is not included.
+# Heuristic for letters with no ``letter_type``. Only the header region (first 2000 chars)
+# is searched, and it needs a standalone "COMPLETE RESPONSE" line, or "the application is
+# (not) approvable": before Aug 2008 FDA issued approvable / not-approvable letters, the
+# pre-CRL equivalent. A letter that merely quotes an earlier "complete response" is not a CRL.
 _HEADER_CHARS = 2000
-_CRL_TEXT_RE = re.compile(r"COMPLETE\s+RESPONSE|NOT\s+APPROVABLE|APPROVABLE", re.IGNORECASE)
+_CRL_HEADER_LINE_RE = re.compile(r"^\s*COMPLETE\s+RESPONSE\s*$", re.IGNORECASE | re.MULTILINE)
+_APPROVABLE_RE = re.compile(r"application\s+is\s+(not\s+)?approvable", re.IGNORECASE)
 _STATUS = {"Approved": SourceArchive.APPROVED, "Unapproved": SourceArchive.UNAPPROVED}
 
 
@@ -68,8 +72,10 @@ class Letter:
     text: str
 
 
-class _LetterRow(LetterRecord):
-    """Raw-store row: manifest fields plus the letter text."""
+class LetterRow(LetterRecord):
+    """Raw-store row: manifest fields plus the letter text (kept byte-exact)."""
+
+    model_config = ConfigDict(str_strip_whitespace=False)
 
     text: str
 
@@ -104,6 +110,14 @@ def read_archive(path: Path) -> list[dict[str, Any]]:
     return results
 
 
+def split_application_number(raw: str) -> tuple[str, str | None]:
+    """``'BL 125713/s-05'`` -> ``('BLA 125713', 'BLA 125713/S-05')``; no qualifier -> ``None``."""
+    base_raw, _, qualifier = raw.partition("/")
+    base = normalize_application_number(base_raw)
+    qualifier = " ".join(qualifier.upper().split())
+    return base, (f"{base}/{qualifier}" if qualifier else None)
+
+
 def normalize_application_number(raw: str) -> str:
     """``'BL 125713'`` -> ``'BLA 125713'``. Unrecognized formats are returned tidied."""
     tidy = " ".join(raw.upper().split())
@@ -114,13 +128,14 @@ def normalize_application_number(raw: str) -> str:
     return f"{prefix} {match[2]}"
 
 
-def parse_letter_date(raw: str | None) -> date | None:
-    if not raw:
+def parse_letter_date(raw: str | None, file_name: str = "?") -> date | None:
+    """Missing/empty -> ``None``; present but not MM/DD/YYYY -> ``SnapshotError``."""
+    if not raw or not raw.strip():
         return None
     try:
-        return datetime.strptime(raw, "%m/%d/%Y").replace(tzinfo=UTC).date()
-    except ValueError:
-        return None
+        return datetime.strptime(raw.strip(), "%m/%d/%Y").replace(tzinfo=UTC).date()
+    except ValueError as exc:
+        raise SnapshotError(f"unparseable letter_date {raw!r} in {file_name!r}") from exc
 
 
 def _application_type(apps: Sequence[str]) -> ApplicationType | None:
@@ -142,7 +157,8 @@ def _exclusion(file_name: str, letter_type: str | None, text: str) -> ExclusionR
     if letter_type is not None:
         is_crl = letter_type.strip().upper() == "COMPLETE RESPONSE"
     else:
-        is_crl = _CRL_TEXT_RE.search(text[:_HEADER_CHARS]) is not None
+        header = text[:_HEADER_CHARS]
+        is_crl = bool(_CRL_HEADER_LINE_RE.search(header) or _APPROVABLE_RE.search(header))
     return None if is_crl else ExclusionReason.NOT_COMPLETE_RESPONSE
 
 
@@ -167,6 +183,19 @@ def _families(apps_by_index: Sequence[Sequence[str]], ids: Sequence[str]) -> lis
     ]
 
 
+def _mark_duplicates(drafts: list[dict[str, Any]], ids: Sequence[str]) -> None:
+    """Among included letters, keep the first of each identical text; mark the rest."""
+    groups: dict[str, list[int]] = defaultdict(list)
+    for i, draft in enumerate(drafts):
+        if draft["exclusion"] is None:
+            groups[draft["text_sha256"]].append(i)
+    for members in groups.values():
+        keep, *rest = sorted(members, key=lambda i: (drafts[i]["source_file_name"], ids[i]))
+        for i in rest:
+            drafts[i]["exclusion"] = ExclusionReason.DUPLICATE
+            drafts[i]["duplicate_of"] = ids[keep]
+
+
 def build_letters(raw_records: Sequence[Mapping[str, Any]]) -> list[Letter]:
     """Normalize raw openFDA records into letters with stable IDs and families."""
     drafts: list[dict[str, Any]] = []
@@ -176,9 +205,10 @@ def build_letters(raw_records: Sequence[Mapping[str, Any]]) -> list[Letter]:
             raise SnapshotError(f"unknown approval_status {status!r} in {raw.get('file_name')!r}")
         file_name = str(raw.get("file_name") or "").strip() or "unnamed"
         text = raw.get("text") or ""
-        raw_apps = raw.get("application_number") or []
-        apps = sorted({normalize_application_number(a) for a in raw_apps})
-        letter_date = parse_letter_date(raw.get("letter_date"))
+        parts = [split_application_number(a) for a in raw.get("application_number") or []]
+        apps = sorted({base for base, _ in parts})
+        qualifiers = sorted({q for _, q in parts if q})
+        letter_date = parse_letter_date(raw.get("letter_date"), file_name)
         stem = _compact(PurePosixPath(file_name).stem)[:40] or "unnamed"
         base = f"crl-{_compact(apps[0]) if apps else stem}-"
         base += letter_date.strftime("%Y%m%d") if letter_date else "undated"
@@ -190,6 +220,7 @@ def build_letters(raw_records: Sequence[Mapping[str, Any]]) -> list[Letter]:
                 "letter_date": letter_date,
                 "letter_type": raw.get("letter_type"),
                 "application_numbers": apps,
+                "application_qualifiers": qualifiers,
                 "application_type": _application_type(apps),
                 "company_name": raw.get("company_name"),
                 "text": text,
@@ -214,6 +245,7 @@ def build_letters(raw_records: Sequence[Mapping[str, Any]]) -> list[Letter]:
         for n, i in enumerate(ordered, start=1):
             ids[i] = f"{base}-{n}"
 
+    _mark_duplicates(drafts, ids)
     families = _families([d["application_numbers"] for d in drafts], ids)
     letters = []
     for draft, letter_id, family_id in zip(drafts, ids, families, strict=True):
@@ -227,6 +259,22 @@ def build_letters(raw_records: Sequence[Mapping[str, Any]]) -> list[Letter]:
 def manifest_paths(manifest_dir: Path, export_date: date) -> tuple[Path, Path]:
     stem = f"openfda-crl-{export_date.isoformat()}"
     return manifest_dir / f"{stem}.jsonl", manifest_dir / f"{stem}.meta.json"
+
+
+def _jsonl(rows: Sequence[BaseModel]) -> str:
+    return "".join(row.model_dump_json() + "\n" for row in rows)
+
+
+def load_letters(snap_dir: Path) -> list[Letter]:
+    """Read ``letters.jsonl`` back, verifying every text against its recorded sha256."""
+    letters = []
+    for line in (snap_dir / "letters.jsonl").read_text("utf-8").splitlines():
+        row = LetterRow.model_validate_json(line)
+        actual = sha256_text(row.text) if row.text else None
+        if actual != row.text_sha256:
+            raise SnapshotError(f"{row.letter_id}: text does not match its recorded sha256")
+        letters.append(Letter(LetterRecord(**row.model_dump(exclude={"text"})), row.text))
+    return letters
 
 
 def ingest_snapshot(
@@ -255,19 +303,18 @@ def ingest_snapshot(
     )
 
     letters = build_letters(read_archive(got.path))
-    write_jsonl(
-        snap_dir / "letters.jsonl",
-        (_LetterRow(**letter.record.model_dump(), text=letter.text) for letter in letters),
-    )
-    write_jsonl(manifest_path, (letter.record for letter in letters))
-
-    included = sum(letter.record.exclusion is None for letter in letters)
-    if previous and (previous.record_count, previous.included_count) != (len(letters), included):
+    manifest_text = _jsonl([letter.record for letter in letters])
+    manifest_sha = sha256_text(manifest_text)
+    if previous and previous.manifest_sha256 != manifest_sha:
         raise SnapshotError(
-            f"classification changed for frozen export {partition.export_date}: "
-            f"meta has {previous.record_count}/{previous.included_count} records/included, "
-            f"rebuilt {len(letters)}/{included}; re-freeze the snapshot deliberately"
+            f"classification or IDs changed for frozen export {partition.export_date} "
+            f"(manifest sha256 {manifest_sha[:12]} != frozen {previous.manifest_sha256[:12]}); "
+            f"nothing was written. Re-freeze deliberately by deleting {meta_path.name}"
         )
+    rows = [LetterRow(**letter.record.model_dump(), text=letter.text) for letter in letters]
+    atomic_write_text(snap_dir / "letters.jsonl", _jsonl(rows))
+    atomic_write_text(manifest_path, manifest_text)
+
     meta = previous or SnapshotMeta(
         source="openfda_crl",
         export_date=partition.export_date,
@@ -276,7 +323,8 @@ def ingest_snapshot(
         archive_bytes=got.size,
         downloaded_at=datetime.now(UTC),
         record_count=len(letters),
-        included_count=included,
+        included_count=sum(letter.record.exclusion is None for letter in letters),
+        manifest_sha256=manifest_sha,
     )
     atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
     return meta

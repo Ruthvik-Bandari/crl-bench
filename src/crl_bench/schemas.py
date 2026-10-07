@@ -135,6 +135,7 @@ class ExclusionReason(StrEnum):
     PLACEHOLDER = "placeholder"
     NO_TEXT = "no_text"
     NOT_COMPLETE_RESPONSE = "not_complete_response"
+    DUPLICATE = "duplicate"
 
 
 class SnapshotMeta(_Model):
@@ -148,6 +149,8 @@ class SnapshotMeta(_Model):
     downloaded_at: datetime
     record_count: int = Field(ge=0)
     included_count: int = Field(ge=0)
+    # sha256 of the exact manifest bytes; a rebuild that differs means IDs or classification moved.
+    manifest_sha256: Sha256
 
 
 class LetterRecord(_Model):
@@ -158,7 +161,9 @@ class LetterRecord(_Model):
     source_file_name: NonEmptyStr
     letter_date: date | None
     letter_type: str | None
-    application_numbers: list[NonEmptyStr]
+    application_numbers: list[NonEmptyStr]  # sorted unique base numbers, e.g. "NDA 210854"
+    # Full normalized values that carried a qualifier, e.g. "NDA 210854/S-05".
+    application_qualifiers: list[NonEmptyStr] = Field(default_factory=list)
     application_type: ApplicationType | None
     company_name: str | None
     # Groups resubmissions and multi-application letters so splits and the bootstrap
@@ -167,6 +172,7 @@ class LetterRecord(_Model):
     text_sha256: Sha256 | None
     text_chars: int = Field(ge=0)
     exclusion: ExclusionReason | None = None
+    duplicate_of: NonEmptyStr | None = None  # kept letter_id when exclusion == duplicate
 
 
 # --- LLM outputs (JSON schemas generated from these) --------------------------------------

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Data: raw documents, model outputs, and indexes never go in git (manifests do)
+data/*
+!data/manifests/
+runs/
+cache/
+indexes/
+*.pdf
+
+# Secrets and local
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
+.gstack/
+.context/

@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "Category": {
+      "description": "Deficiency taxonomy v1 (proposal Section 3.5). Merges are logged in decisions.md.",
+      "enum": [
+        "clinical_efficacy",
+        "clinical_safety",
+        "clinical_pharmacology_biopharmaceutics",
+        "product_quality",
+        "facility_inspections",
+        "nonclinical",
+        "device_human_factors",
+        "study_conduct_data_integrity",
+        "labeling",
+        "regulatory_administrative",
+        "other"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "GuidanceReference": {
+      "additionalProperties": false,
+      "properties": {
+        "citation_ids": {
+          "description": "Supporting passage IDs; must be IDs supplied in the prompt.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Citation Ids",
+          "type": "array"
+        },
+        "reference": {
+          "description": "FDA guidance title, ICH code (e.g. 'ICH Q1A(R2)'), or CFR section.",
+          "minLength": 1,
+          "title": "Reference",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference"
+      ],
+      "title": "GuidanceReference",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "T2 + T3 in one call.",
+  "properties": {
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "primary_category": {
+      "$ref": "#/$defs/Category"
+    },
+    "references": {
+      "items": {
+        "$ref": "#/$defs/GuidanceReference"
+      },
+      "maxItems": 3,
+      "title": "References",
+      "type": "array"
+    },
+    "secondary_category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Category"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "primary_category",
+    "confidence",
+    "references"
+  ],
+  "title": "ClassificationMappingOutput",
+  "type": "object"
+}

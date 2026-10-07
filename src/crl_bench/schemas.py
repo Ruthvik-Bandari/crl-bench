@@ -1,0 +1,264 @@
+"""Domain schemas: the single source of truth for data, LLM outputs, and run records.
+
+LLM-facing JSON schemas are generated from the ``*Output`` models here (see
+``crl_bench.schema_export``) and committed under ``schemas/``. CI fails if they drift.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Annotated, Literal, Self
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+NonEmptyStr = Annotated[str, Field(min_length=1)]
+
+# Chunk IDs look like ``ich-q1a-r2#2.1.4#0``: document, section path, chunk index.
+_CITATION_RE = re.compile(r"^(?P<doc>[a-z0-9][a-z0-9._-]*)#(?P<section>[^#\s]+)#(?P<chunk>\d+)$")
+
+
+def _check_citation_id(value: str) -> str:
+    if not _CITATION_RE.fullmatch(value):
+        raise ValueError(f"citation id must look like 'doc#section#chunk', got {value!r}")
+    return value
+
+
+CitationId = Annotated[str, AfterValidator(_check_citation_id)]
+
+
+def parse_citation_id(value: str) -> tuple[str, str, int]:
+    """Split a citation id into (document, section, chunk index)."""
+    match = _CITATION_RE.fullmatch(value)
+    if match is None:
+        raise ValueError(f"citation id must look like 'doc#section#chunk', got {value!r}")
+    return match["doc"], match["section"], int(match["chunk"])
+
+
+def format_citation_id(doc: str, section: str, chunk: int) -> str:
+    return _check_citation_id(f"{doc}#{section}#{chunk}")
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+
+# --- Enumerations -------------------------------------------------------------------------
+
+
+class SourceArchive(StrEnum):
+    """Which openFDA bulk archive a letter came from (also the exposure-proxy split)."""
+
+    APPROVED = "approved"
+    UNAPPROVED = "unapproved"
+
+
+class ApplicationType(StrEnum):
+    NDA = "NDA"
+    BLA = "BLA"
+
+
+class Category(StrEnum):
+    """Deficiency taxonomy v1 (proposal Section 3.5). Merges are logged in decisions.md."""
+
+    CLINICAL_EFFICACY = "clinical_efficacy"
+    CLINICAL_SAFETY = "clinical_safety"
+    CLINICAL_PHARMACOLOGY = "clinical_pharmacology_biopharmaceutics"
+    PRODUCT_QUALITY = "product_quality"
+    FACILITY_INSPECTIONS = "facility_inspections"
+    NONCLINICAL = "nonclinical"
+    DEVICE_HUMAN_FACTORS = "device_human_factors"
+    STUDY_CONDUCT_DATA_INTEGRITY = "study_conduct_data_integrity"
+    LABELING = "labeling"
+    REGULATORY_ADMINISTRATIVE = "regulatory_administrative"
+    OTHER = "other"
+
+
+class Task(StrEnum):
+    T1_EXTRACTION = "T1"
+    T2_CLASSIFICATION = "T2"
+    T3_GUIDANCE_MAPPING = "T3"
+    T4_REMEDIATION = "T4"
+
+
+class Condition(StrEnum):
+    CLOSED_BOOK = "closed_book"
+    RETRIEVAL = "retrieval"
+    ORACLE = "oracle"
+
+
+class CitationStatus(StrEnum):
+    """Resolution of a cited reference. ``unresolved`` is NOT evidence of hallucination."""
+
+    RESOLVED = "resolved"
+    AMBIGUOUS = "ambiguous"
+    UNRESOLVED = "unresolved"
+    VERIFIED_INVALID = "verified_invalid"
+
+
+class PlanStatus(StrEnum):
+    SUPPORTED = "supported"
+    REQUIRES_SPONSOR_INFO = "requires_sponsor_info"
+    REQUIRES_AGENCY_CLARIFICATION = "requires_agency_clarification"
+    ABSTAIN = "abstain"
+
+
+class ActionBasis(StrEnum):
+    """Where a proposed action comes from; keeps FDA's words apart from model inference."""
+
+    FDA_EXPLICIT = "fda_explicit"
+    GUIDANCE_SUPPORTED = "guidance_supported"
+    MODEL_INFERENCE = "model_inference"
+
+
+# --- Source documents ---------------------------------------------------------------------
+
+
+class CharSpan(_Model):
+    """Half-open character range ``[start, end)`` into a letter's normalized text."""
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.end < self.start:
+            raise ValueError(f"span end {self.end} precedes start {self.start}")
+        return self
+
+
+class LetterRecord(_Model):
+    """Provenance for one downloaded CRL. Raw PDFs stay out of git; this goes in manifests."""
+
+    letter_id: NonEmptyStr
+    sha256: Sha256
+    source_archive: SourceArchive
+    source_url: NonEmptyStr
+    downloaded_at: datetime
+    letter_date: date | None = None
+    application_number: str | None = None
+    application_type: ApplicationType | None = None
+    # Groups resubmissions and duplicate copies so splits and bootstrap never separate them.
+    family_id: str | None = None
+
+
+# --- LLM outputs (JSON schemas generated from these) --------------------------------------
+
+
+class ExtractedDeficiency(_Model):
+    quote: NonEmptyStr = Field(description="Verbatim text of the deficiency from the letter.")
+    summary: NonEmptyStr = Field(description="One-sentence summary.")
+    fda_requests: list[NonEmptyStr] = Field(
+        default_factory=list,
+        description="Each distinct action FDA explicitly asks for, in FDA's words.",
+    )
+
+
+class ExtractionOutput(_Model):
+    """T1: all deficiencies in a letter; boilerplate excluded."""
+
+    deficiencies: list[ExtractedDeficiency]
+
+
+class GuidanceReference(_Model):
+    reference: NonEmptyStr = Field(
+        description="FDA guidance title, ICH code (e.g. 'ICH Q1A(R2)'), or CFR section."
+    )
+    citation_ids: list[CitationId] = Field(
+        default_factory=list,
+        description="Supporting passage IDs; must be IDs supplied in the prompt.",
+    )
+
+
+class ClassificationMappingOutput(_Model):
+    """T2 + T3 in one call."""
+
+    primary_category: Category
+    secondary_category: Category | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+    references: list[GuidanceReference] = Field(max_length=3)
+
+    @model_validator(mode="after")
+    def _distinct_categories(self) -> Self:
+        if self.secondary_category == self.primary_category:
+            raise ValueError("secondary_category must differ from primary_category")
+        return self
+
+
+class PlanAction(_Model):
+    action: NonEmptyStr
+    basis: ActionBasis
+    citation_ids: list[CitationId] = Field(
+        default_factory=list, description="Passage IDs that support this action."
+    )
+    addresses_requests: list[int] = Field(
+        default_factory=list,
+        description="Zero-based indexes into the deficiency's fda_requests this action covers.",
+    )
+
+    @model_validator(mode="after")
+    def _guidance_needs_citation(self) -> Self:
+        if self.basis is ActionBasis.GUIDANCE_SUPPORTED and not self.citation_ids:
+            raise ValueError("guidance_supported actions must cite at least one passage")
+        return self
+
+
+class RemediationOutput(_Model):
+    """T4: remediation plan. No fixed step count; abstention is a valid answer."""
+
+    status: PlanStatus
+    actions: list[PlanAction] = Field(default_factory=list)
+    assumptions: list[NonEmptyStr] = Field(default_factory=list)
+    missing_information: list[NonEmptyStr] = Field(default_factory=list)
+    abstain_reason: str | None = None
+
+    @model_validator(mode="after")
+    def _status_consistent(self) -> Self:
+        if self.status is PlanStatus.ABSTAIN:
+            if not self.abstain_reason:
+                raise ValueError("abstain requires abstain_reason")
+            if self.actions:
+                raise ValueError("abstain must not include actions")
+        elif not self.actions:
+            raise ValueError(f"status {self.status.value!r} requires at least one action")
+        return self
+
+
+LLM_OUTPUT_MODELS: dict[Task, type[BaseModel]] = {
+    Task.T1_EXTRACTION: ExtractionOutput,
+    Task.T2_CLASSIFICATION: ClassificationMappingOutput,
+    Task.T3_GUIDANCE_MAPPING: ClassificationMappingOutput,
+    Task.T4_REMEDIATION: RemediationOutput,
+}
+
+
+# --- Run records --------------------------------------------------------------------------
+
+
+class RunKey(_Model):
+    """Everything that determines one model call. ``trial_id`` keeps repeats independent."""
+
+    task: Task
+    condition: Condition
+    item_id: NonEmptyStr
+    model: NonEmptyStr
+    model_version: NonEmptyStr
+    prompt_sha256: Sha256
+    input_sha256: Sha256
+    params: dict[str, float | int | str | bool | None] = Field(default_factory=dict)
+    trial_id: int = Field(ge=0)
+
+
+class RunRecord(_Model):
+    key: RunKey
+    cache_key: Sha256
+    status: Literal["ok", "format_failure", "refusal", "error"]
+    raw_response: str | None = None
+    repaired: bool = False
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    cost_usd: float | None = Field(default=None, ge=0)
+    started_at: datetime
+    finished_at: datetime

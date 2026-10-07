@@ -1,0 +1,52 @@
+{
+  "$defs": {
+    "ExtractedDeficiency": {
+      "additionalProperties": false,
+      "properties": {
+        "fda_requests": {
+          "description": "Each distinct action FDA explicitly asks for, in FDA's words.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Fda Requests",
+          "type": "array"
+        },
+        "quote": {
+          "description": "Verbatim text of the deficiency from the letter.",
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "summary": {
+          "description": "One-sentence summary.",
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote",
+        "summary"
+      ],
+      "title": "ExtractedDeficiency",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "T1: all deficiencies in a letter; boilerplate excluded.",
+  "properties": {
+    "deficiencies": {
+      "items": {
+        "$ref": "#/$defs/ExtractedDeficiency"
+      },
+      "title": "Deficiencies",
+      "type": "array"
+    }
+  },
+  "required": [
+    "deficiencies"
+  ],
+  "title": "ExtractionOutput",
+  "type": "object"
+}

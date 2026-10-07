@@ -1,0 +1,106 @@
+{
+  "$defs": {
+    "ActionBasis": {
+      "description": "Where a proposed action comes from; keeps FDA's words apart from model inference.",
+      "enum": [
+        "fda_explicit",
+        "guidance_supported",
+        "model_inference"
+      ],
+      "title": "ActionBasis",
+      "type": "string"
+    },
+    "PlanAction": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "addresses_requests": {
+          "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
+          "items": {
+            "type": "integer"
+          },
+          "title": "Addresses Requests",
+          "type": "array"
+        },
+        "basis": {
+          "$ref": "#/$defs/ActionBasis"
+        },
+        "citation_ids": {
+          "description": "Passage IDs that support this action.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Citation Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "basis"
+      ],
+      "title": "PlanAction",
+      "type": "object"
+    },
+    "PlanStatus": {
+      "enum": [
+        "supported",
+        "requires_sponsor_info",
+        "requires_agency_clarification",
+        "abstain"
+      ],
+      "title": "PlanStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "T4: remediation plan. No fixed step count; abstention is a valid answer.",
+  "properties": {
+    "abstain_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Abstain Reason"
+    },
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/PlanAction"
+      },
+      "title": "Actions",
+      "type": "array"
+    },
+    "assumptions": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "missing_information": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Missing Information",
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/$defs/PlanStatus"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "RemediationOutput",
+  "type": "object"
+}

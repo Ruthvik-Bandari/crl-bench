@@ -43,7 +43,11 @@ DOWNLOAD_INDEX_URL = "https://api.fda.gov/download.json"
 MAX_JSON_BYTES = 256 * 1024 * 1024  # zip-bomb guard; the real file is ~5 MB
 
 _APP_RE = re.compile(r"^(NDA|BLA|BL)\s*(\d{4,7})$")
-_CRL_TEXT_RE = re.compile(r"COMPLETE\s+RESPONSE", re.IGNORECASE)
+# Heuristic for letters with no ``letter_type``: before Aug 2008 FDA issued "approvable" and
+# "not approvable" letters (the pre-CRL equivalent), so those count as CRLs. Only the header
+# region is searched so an approval that merely quotes "complete response" is not included.
+_HEADER_CHARS = 2000
+_CRL_TEXT_RE = re.compile(r"COMPLETE\s+RESPONSE|NOT\s+APPROVABLE|APPROVABLE", re.IGNORECASE)
 _STATUS = {"Approved": SourceArchive.APPROVED, "Unapproved": SourceArchive.UNAPPROVED}
 
 
@@ -131,14 +135,14 @@ def _compact(app: str) -> str:
 
 
 def _exclusion(file_name: str, letter_type: str | None, text: str) -> ExclusionReason | None:
-    if not file_name.lower().endswith(".pdf"):
-        return ExclusionReason.PLACEHOLDER
     if not text.strip():
+        if not file_name.lower().endswith(".pdf"):
+            return ExclusionReason.PLACEHOLDER
         return ExclusionReason.NO_TEXT
     if letter_type is not None:
         is_crl = letter_type.strip().upper() == "COMPLETE RESPONSE"
     else:
-        is_crl = _CRL_TEXT_RE.search(text) is not None
+        is_crl = _CRL_TEXT_RE.search(text[:_HEADER_CHARS]) is not None
     return None if is_crl else ExclusionReason.NOT_COMPLETE_RESPONSE
 
 
@@ -257,6 +261,13 @@ def ingest_snapshot(
     )
     write_jsonl(manifest_path, (letter.record for letter in letters))
 
+    included = sum(letter.record.exclusion is None for letter in letters)
+    if previous and (previous.record_count, previous.included_count) != (len(letters), included):
+        raise SnapshotError(
+            f"classification changed for frozen export {partition.export_date}: "
+            f"meta has {previous.record_count}/{previous.included_count} records/included, "
+            f"rebuilt {len(letters)}/{included}; re-freeze the snapshot deliberately"
+        )
     meta = previous or SnapshotMeta(
         source="openfda_crl",
         export_date=partition.export_date,
@@ -265,7 +276,7 @@ def ingest_snapshot(
         archive_bytes=got.size,
         downloaded_at=datetime.now(UTC),
         record_count=len(letters),
-        included_count=sum(letter.record.exclusion is None for letter in letters),
+        included_count=included,
     )
     atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
     return meta

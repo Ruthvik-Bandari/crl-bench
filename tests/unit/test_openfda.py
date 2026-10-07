@@ -241,3 +241,33 @@ def test_republished_export_with_different_bytes_is_refused(tmp_path: Path) -> N
     changed = fake_web({DOWNLOAD_INDEX_URL: index_json(), ZIP_URL: make_zip(RECORDS[:3])}, calls)
     with pytest.raises(DownloadError, match="expected"):
         ingest_snapshot(raw, manifests, opener=changed)
+
+
+def _exclusions(*records: dict[str, Any]) -> list[ExclusionReason | None]:
+    return [letter.record.exclusion for letter in build_letters(list(records))]
+
+
+def test_null_type_quoting_complete_response_after_header_is_excluded() -> None:
+    late = "Dear sponsor, we approve.\n" + "x" * 2000 + "\nCOMPLETE RESPONSE"
+    assert _exclusions(rec(letter_type=..., text=late)) == [ExclusionReason.NOT_COMPLETE_RESPONSE]
+
+
+def test_null_type_not_approvable_header_is_included() -> None:
+    text = "NOT APPROVABLE\nWe have reviewed your application."
+    assert _exclusions(rec(letter_type=..., text=text)) == [None]
+
+
+def test_non_pdf_name_with_text_is_classified_normally() -> None:
+    assert _exclusions(rec(file_name="Some Letter")) == [None]
+    assert _exclusions(rec(file_name="Some Letter", text="")) == [ExclusionReason.PLACEHOLDER]
+
+
+def test_frozen_meta_with_changed_classification_is_refused(tmp_path: Path) -> None:
+    calls: list[str] = []
+    raw, manifests = tmp_path / "raw", tmp_path / "manifests"
+    web = fake_web({DOWNLOAD_INDEX_URL: index_json(), ZIP_URL: make_zip(RECORDS)}, calls)
+    meta = ingest_snapshot(raw, manifests, opener=web)
+    _, meta_path = manifest_paths(manifests, meta.export_date)
+    meta_path.write_text(meta.model_copy(update={"included_count": 7}).model_dump_json())
+    with pytest.raises(SnapshotError, match="classification changed"):
+        ingest_snapshot(raw, manifests, opener=web)

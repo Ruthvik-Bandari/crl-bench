@@ -58,3 +58,31 @@ Proposal §3.6. MiniCheck is the only required verifier.
 New, not in the proposal: *even with gold evidence, citation-supported plans omit
 explicit FDA requests.* Measured as request coverage, support, and unsupported
 specificity on atomic FDA requests annotated from each letter.
+
+### D-011 · 2026-10-06 · adopted: openFDA snapshot, letter IDs, families
+Snapshot source is the openFDA JSON export (`download.open.fda.gov/transparency/crl`), which
+already contains OCR text, so Week 1 needs no PDF scraping. Snapshot: export 2026-10-05,
+archive sha256 `184ea8e37ecf...`, 458 records. Only `data/manifests/*.jsonl` and `*.meta.json`
+are committed; letter text stays in git-ignored `data/raw/`. A frozen export is never silently
+reclassified: if rebuilt counts differ from the frozen meta, ingest fails.
+
+Letter ID: `crl-<first application, compacted>-<yyyymmdd>[-n]`; `-n` disambiguates letters
+sharing application and date; falls back to the file stem and `undated` when absent.
+Families: connected components over shared application numbers (`BL` normalized to `BLA`).
+
+Exclusions are kept in the manifest with a reason:
+- `placeholder`: file name does not end in `.pdf` and the text is empty.
+- `no_text`: a `.pdf` record with empty text (none in this snapshot).
+- `not_complete_response`: `letter_type` is present and not COMPLETE RESPONSE (tentative
+  approval, refusal to file, rescind, provisional determination). When `letter_type` is null
+  (4 records) we use a **heuristic**: the first 2000 characters of text must match
+  `COMPLETE RESPONSE`, `NOT APPROVABLE`, or `APPROVABLE` (case-insensitive). Approvable and
+  not-approvable letters are the pre-Aug-2008 equivalent of CRLs and appear in this dataset.
+  It can misclassify; the four null-type letters were not individually verified beyond the match.
+
+Real counts: 449 included, 9 excluded (8 `not_complete_response`, 1 `placeholder`, 0 `no_text`).
+339 families over all records (84 with more than one letter); 337 over included letters (82).
+Null-type letters, all included by the heuristic: crl-nda021164-20020315, crl-nda021164-20040623,
+crl-nda021164-20071102, crl-nda022075-20080225. No null-type letter is excluded; the
+placeholder is crl-underreviewforrelease-20260227. (The first draft heuristic searched the
+whole text for "complete response" only and wrongly excluded two of the four.)

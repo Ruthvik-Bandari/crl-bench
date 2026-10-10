@@ -1,4 +1,4 @@
-"""Append-only cost ledger (``runs/ledger.jsonl``): one line per new, non-cached call.
+"""Append-only cost ledger, one file per writer: one line per new, non-cached call.
 
 Prompts and responses are never stored here, only identifiers, token counts, latency and cost.
 """
@@ -6,6 +6,8 @@ Prompts and responses are never stored here, only identifiers, token counts, lat
 from __future__ import annotations
 
 import os
+import re
+import socket
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,10 +15,13 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from crl_bench.providers.config import ModelConfig
-from crl_bench.runs.cache import CacheError
 from crl_bench.schemas import RunRecord
 
-DEFAULT_LEDGER_PATH = Path("runs/ledger.jsonl")
+DEFAULT_LEDGER_DIR = Path("runs/ledger")
+
+
+class LedgerError(Exception):
+    """A ledger file contains an invalid line."""
 
 
 class _Frozen(BaseModel):
@@ -74,14 +79,22 @@ def make_entry(record: RunRecord, config: ModelConfig) -> LedgerEntry:
 
 
 class Ledger:
-    def __init__(self, path: Path = DEFAULT_LEDGER_PATH) -> None:
-        self.path = path
+    """One file per writer (``ledger-<host>-<pid>.jsonl``) so concurrent processes never
+    interleave; readers merge all files."""
+
+    def __init__(self, directory: Path = DEFAULT_LEDGER_DIR) -> None:
+        self.directory = directory
+
+    @property
+    def writer_path(self) -> Path:
+        host = re.sub(r"[^A-Za-z0-9.-]", "_", socket.gethostname())
+        return self.directory / f"ledger-{host}-{os.getpid()}.jsonl"
 
     def append(self, entry: LedgerEntry) -> None:
         """Atomic append: O_APPEND, a single write of one line, then fsync."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.directory.mkdir(parents=True, exist_ok=True)
         line = (entry.model_dump_json() + "\n").encode("utf-8")
-        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        fd = os.open(self.writer_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             os.write(fd, line)
             os.fsync(fd)
@@ -89,18 +102,19 @@ class Ledger:
             os.close(fd)
 
     def entries(self) -> list[LedgerEntry]:
-        if not self.path.exists():
-            return []
-        out: list[LedgerEntry] = []
-        with self.path.open(encoding="utf-8") as fh:
-            for n, line in enumerate(fh, 1):
-                if not line.strip():
-                    continue
-                try:
-                    out.append(LedgerEntry.model_validate_json(line))
-                except ValidationError as exc:
-                    raise CacheError(f"{self.path}:{n}: invalid ledger line") from exc
-        return out
+        """All entries: files sorted by name, then line order; first cache_key wins."""
+        out: dict[str, LedgerEntry] = {}
+        for path in sorted(self.directory.glob("ledger-*.jsonl")):
+            with path.open(encoding="utf-8") as fh:
+                for n, line in enumerate(fh, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        e = LedgerEntry.model_validate_json(line)
+                    except ValidationError as exc:
+                        raise LedgerError(f"{path}:{n}: invalid ledger line") from exc
+                    out.setdefault(e.cache_key, e)
+        return list(out.values())
 
 
 def _add(totals: dict[str, Totals], name: str, e: LedgerEntry) -> None:
@@ -114,11 +128,11 @@ def _add(totals: dict[str, Totals], name: str, e: LedgerEntry) -> None:
     )
 
 
-def summarize_ledger(path: Path = DEFAULT_LEDGER_PATH) -> LedgerSummary:
+def summarize_ledger(directory: Path = DEFAULT_LEDGER_DIR) -> LedgerSummary:
     by_model: dict[str, Totals] = defaultdict(Totals)
     by_task: dict[str, Totals] = defaultdict(Totals)
     total: dict[str, Totals] = defaultdict(Totals)
-    for e in Ledger(path).entries():
+    for e in Ledger(directory).entries():
         _add(by_model, e.model, e)
         _add(by_task, e.task, e)
         _add(total, "all", e)

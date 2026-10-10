@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 from crl_bench.hashing import cache_key
 from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import CacheError, ResponseCache
-from crl_bench.runs.ledger import Ledger, compute_cost, make_entry, summarize_ledger
+from crl_bench.runs.ledger import Ledger, LedgerError, compute_cost, make_entry, summarize_ledger
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, RunKey, RunRecord, Task
 
@@ -69,10 +70,28 @@ def test_round_trip(tmp_path: Path) -> None:
 def test_distinct_trial_ids_distinct_files(tmp_path: Path) -> None:
     c = ResponseCache(tmp_path)
     for t in range(3):
-        c.put(_rec(_key(t), raw_response=f"r{t}"))
-    files = list(tmp_path.glob("*/*.json"))
-    assert len(files) == 3
-    assert [c.get(_key(t)).raw_response for t in range(3)] == ["r0", "r1", "r2"]  # type: ignore[union-attr]
+        assert c.put(_rec(_key(t))) is True  # identical raw_response on purpose
+    assert len(list(tmp_path.glob("*/*.json"))) == 3
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("task", Task.T2_CLASSIFICATION),
+        ("condition", Condition.ORACLE),
+        ("item_id", "letter-2"),
+        ("model", "m2"),
+        ("model_version", "m1@def"),
+        ("prompt_sha256", "c" * 64),
+        ("input_sha256", "d" * 64),
+        ("params", {"temperature": 0.7}),
+        ("trial_id", 1),
+    ],
+)
+def test_changing_any_key_field_changes_path(tmp_path: Path, field: str, value: object) -> None:
+    c = ResponseCache(tmp_path)
+    changed = _key().model_copy(update={field: value})
+    assert c.path_for(changed) != c.path_for(_key())
 
 
 def test_identical_put_is_noop_and_different_refused(tmp_path: Path) -> None:
@@ -113,6 +132,12 @@ def test_tamper_and_corruption_detected_never_deleted(tmp_path: Path) -> None:
     assert path.read_text() == "{not json"
 
 
+def _ledger_lines(directory: Path) -> list[str]:
+    return [
+        ln for f in sorted(directory.glob("ledger-*.jsonl")) for ln in f.read_text().splitlines()
+    ]
+
+
 def test_compute_cost_and_missing_prices() -> None:
     cfg = _cfg(price_in_per_mtok=3.0, price_out_per_mtok=15.0)
     assert compute_cost(cfg, 1_000_000, 500_000) == pytest.approx(10.5)
@@ -138,12 +163,12 @@ def test_ledger_appends_only_new_calls(tmp_path: Path) -> None:
     assert store.record_new(rec, cfg) is True
     assert store.record_new(rec, cfg) is False  # identical: nothing new
     assert store.get(rec.key) == rec  # a cache hit appends nothing
-    lines = (tmp_path / "ledger.jsonl").read_text().splitlines()
+    lines = _ledger_lines(tmp_path / "ledger")
     assert len(lines) == 1
     assert json.loads(lines[0])["cache_key"] == rec.cache_key
     with pytest.raises(CacheError):
         store.record_new(_rec(raw_response="other"), cfg)
-    assert len((tmp_path / "ledger.jsonl").read_text().splitlines()) == 1
+    assert len(_ledger_lines(tmp_path / "ledger")) == 1
 
 
 def test_ledger_append_is_o_append_single_write(
@@ -163,7 +188,7 @@ def test_ledger_append_is_o_append_single_write(
 
     monkeypatch.setattr(os, "open", spy_open)
     monkeypatch.setattr(os, "fsync", spy_fsync)
-    Ledger(tmp_path / "l.jsonl").append(make_entry(_rec(), _cfg()))
+    Ledger(tmp_path / "l").append(make_entry(_rec(), _cfg()))
     assert flags[0] & os.O_APPEND
     assert len(synced) == 1
 
@@ -175,7 +200,7 @@ def test_summarize_totals(tmp_path: Path) -> None:
     store.record_new(_rec(_key(0, model="big")), paid)
     store.record_new(_rec(_key(1, model="big")), paid)
     store.record_new(_rec(_key(0, model="m1", task=Task.T2_CLASSIFICATION)), local)
-    s = summarize_ledger(tmp_path / "ledger.jsonl")
+    s = summarize_ledger(tmp_path / "ledger")
     assert s.by_model["big"].calls == 2
     assert s.by_model["big"].cost_usd == pytest.approx(2 * (1.0 + 1.0))
     assert s.by_model["m1"].cost_usd == 0.0
@@ -187,13 +212,62 @@ def test_summarize_totals(tmp_path: Path) -> None:
 
 
 def test_summarize_missing_ledger_is_empty(tmp_path: Path) -> None:
-    s = summarize_ledger(tmp_path / "nope.jsonl")
+    s = summarize_ledger(tmp_path / "nope")
     assert s.total.calls == 0
     assert s.by_model == {}
 
 
 def test_summarize_rejects_corrupt_line(tmp_path: Path) -> None:
-    p = tmp_path / "l.jsonl"
-    p.write_text("garbage\n")
-    with pytest.raises(CacheError):
-        summarize_ledger(p)
+    (tmp_path / "ledger-h-1.jsonl").write_text("garbage\n")
+    with pytest.raises(LedgerError, match=r"ledger-h-1\.jsonl:1"):
+        summarize_ledger(tmp_path)
+
+
+def test_ledger_merges_files_and_dedupes_first_wins(tmp_path: Path) -> None:
+    e = make_entry(_rec(), _cfg())
+    dup = e.model_copy(update={"cost_usd": 99.0})
+    other = make_entry(_rec(_key(1)), _cfg())
+    (tmp_path / "ledger-a-1.jsonl").write_text(e.model_dump_json() + "\n")
+    (tmp_path / "ledger-b-2.jsonl").write_text(
+        dup.model_dump_json() + "\n" + other.model_dump_json() + "\n"
+    )
+    got = Ledger(tmp_path).entries()
+    assert [x.cache_key for x in got] == [e.cache_key, other.cache_key]
+    assert got[0].cost_usd == 0.0
+
+
+def _race_worker(args: tuple[str, str, object]) -> str:
+    root, variant, barrier = args
+    c = ResponseCache(Path(root))
+    rec = _rec(raw_response=variant)
+    barrier.wait()  # type: ignore[attr-defined]
+    try:
+        return "new" if c.put(rec) else "noop"
+    except CacheError:
+        return "err"
+
+
+@pytest.mark.parametrize("different", [False, True])
+def test_concurrent_put_exactly_one_winner(tmp_path: Path, different: bool) -> None:
+    ctx = multiprocessing.get_context("fork")
+    with ctx.Manager() as mgr, ctx.Pool(8) as pool:
+        for rnd in range(20):
+            root = tmp_path / f"r{rnd}"
+            barrier = mgr.Barrier(8)
+            variants = [f"v{i % 2}" if different else "A" for i in range(8)]
+            out = pool.map(_race_worker, [(str(root), v, barrier) for v in variants])
+            assert out.count("new") == 1
+            files = list(root.glob("*/*.json"))
+            assert len(files) == 1
+            winner = variants[out.index("new")]
+            assert files[0].read_bytes() == _rec(raw_response=winner).model_dump_json().encode()
+            if different:
+                assert out.count("err") == sum(v != winner for v in variants)
+            else:
+                assert out.count("noop") == 7
+            # ledgering only on a True put: one call per key
+            store = RunStore(root)
+            for o in out:
+                if o == "new":
+                    store.ledger.append(make_entry(_rec(raw_response=winner), _cfg()))
+            assert summarize_ledger(root / "ledger").total.calls == 1

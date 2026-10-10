@@ -13,7 +13,7 @@ from crl_bench.schemas import RunKey, RunRecord
 class RunStore:
     def __init__(self, root: Path = Path("runs")) -> None:
         self.cache = ResponseCache(root / "cache")
-        self.ledger = Ledger(root / "ledger.jsonl")
+        self.ledger = Ledger(root / "ledger")
 
     def get(self, key: RunKey) -> RunRecord | None:
         return self.cache.get(key)

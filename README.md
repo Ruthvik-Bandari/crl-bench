@@ -36,7 +36,7 @@ uv run crl-bench references letters    # resolve every citation in every letter;
 `make verify` and the citation resolver (`load_catalogs` + `resolve_text`, which PR 4 scores
 model output with) work on a clean clone: they read only committed files (`data/manifests/`,
 `data/catalogs/`, including the eCFR history in `data/catalogs/ecfr/`) and never touch the network.
-The git-ignored `data/raw/` and `data/interim/` are rebuilt from upstream.
+The git-ignored `data/raw/` and `data/interim/` are rebuilt from upstream. Like `data/`, the git-ignored `runs/` (response cache, per-writer cost ledger) is relative to the working directory, so run commands from the repo root.
 
 | command | clean clone | needs network | needs `data/interim` letters (PR 2 pipeline) |
 | --- | --- | --- | --- |

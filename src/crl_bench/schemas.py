@@ -161,6 +161,38 @@ class SnapshotMeta(_Model):
     manifest_sha256: Sha256
 
 
+class PdfRecord(_Model):
+    """One PDF from an openFDA archive, stored by content hash. Text-free."""
+
+    file_name: NonEmptyStr
+    source_archive: SourceArchive
+    member_sha256: Sha256
+    bytes: int = Field(gt=0)
+    # Every letter (included or excluded) whose source_file_name is this PDF, sorted.
+    letter_ids: list[NonEmptyStr]
+
+
+class PdfArchiveInfo(_Model):
+    source_archive: SourceArchive
+    url: NonEmptyStr
+    archive_sha256: Sha256
+    archive_bytes: int = Field(gt=0)
+    member_count: int = Field(ge=0)
+    non_pdf_members: int = Field(ge=0)
+
+
+class PdfSnapshotMeta(_Model):
+    """One frozen download of the openFDA PDF archives. Committed next to its manifest."""
+
+    source: Literal["openfda_crl_pdfs"]
+    letters_export_date: date
+    letters_manifest_sha256: Sha256
+    archives: list[PdfArchiveInfo]
+    downloaded_at: datetime
+    record_count: int = Field(ge=0)
+    manifest_sha256: Sha256
+
+
 class LetterRecord(_Model):
     """Metadata for one letter in a snapshot. Text lives outside git; its hash is here."""
 

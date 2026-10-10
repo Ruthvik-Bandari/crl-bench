@@ -1,0 +1,26 @@
+{
+  "source": "openfda_crl_pdfs",
+  "letters_export_date": "2026-10-05",
+  "letters_manifest_sha256": "cd787c43b0557d22782d3dfc0f2aae40a697abdba5d137b9826c4e2303c00304",
+  "archives": [
+    {
+      "source_archive": "approved",
+      "url": "https://download.open.fda.gov/approved_CRLs.zip",
+      "archive_sha256": "9136b168083d9b2d7ac71d31f13700e25bdc5d79e64634a9556671175a50d783",
+      "archive_bytes": 171978602,
+      "member_count": 216,
+      "non_pdf_members": 0
+    },
+    {
+      "source_archive": "unapproved",
+      "url": "https://download.open.fda.gov/unapproved_CRLs.zip",
+      "archive_sha256": "4b1d94117571a8d64f648e483f3c6d491f3d99cc7daa01f290836a316968ce3d",
+      "archive_bytes": 70075123,
+      "member_count": 148,
+      "non_pdf_members": 0
+    }
+  ],
+  "downloaded_at": "2026-10-10T05:33:34.231251Z",
+  "record_count": 364,
+  "manifest_sha256": "affe2ff3f936d571f6bfb073ca4c58f6498645550ca62b86e363faf906c2838a"
+}

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 
@@ -9,6 +11,7 @@ import typer
 
 from crl_bench import __version__
 from crl_bench.ingest.openfda import ingest_snapshot
+from crl_bench.ingest.pdfs import ingest_pdfs
 from crl_bench.schema_export import stale_schemas, write_schemas
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -32,6 +35,31 @@ def ingest_openfda(
     typer.echo(
         f"openFDA CRL export {meta.export_date}: {meta.record_count} records, "
         f"{meta.included_count} included, {excluded} excluded (sha256 {meta.archive_sha256[:12]})"
+    )
+
+
+@ingest_app.command("pdfs")
+def ingest_pdfs_command(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    letters_export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = (
+        "2026-10-05"
+    ),
+) -> None:
+    """Snapshot openFDA's two CRL PDF archives and map PDFs to letters."""
+    result = ingest_pdfs(raw_dir, manifest_dir, date.fromisoformat(letters_export))
+    counts = Counter(r.source_archive for r in result.records)
+    per_archive = ", ".join(
+        f"{a.source_archive.value}: {counts[a.source_archive]} PDFs "
+        f"({a.non_pdf_members} non-PDF members)"
+        for a in result.meta.archives
+    )
+    multi = sum(len(r.letter_ids) > 1 for r in result.records)
+    orphan = sum(not r.letter_ids for r in result.records)
+    typer.echo(
+        f"openFDA CRL PDFs for letters export {result.meta.letters_export_date}: "
+        f"{result.meta.record_count} PDFs ({per_archive}); {multi} hold more than one letter, "
+        f"{orphan} match no letter; {result.letters_without_pdf} letters have no PDF"
     )
 
 

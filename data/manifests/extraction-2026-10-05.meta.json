@@ -13,5 +13,5 @@
     "machine": "arm64",
     "python": "3.12.13"
   },
-  "manifest_sha256": "b393ffd133fba3fc84784f083c01e7708d0fd135b6c427c7326f5eb78f760066"
+  "manifest_sha256": "9b611ad55089d7e64fdc4fa3757cdbb0445649f263c117a4a7a252902f12566a"
 }

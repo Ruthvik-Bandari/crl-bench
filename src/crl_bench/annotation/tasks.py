@@ -21,7 +21,7 @@ from crl_bench.annotation.presegment import Proposal, presegment
 from crl_bench.catalogs.fda_guidance import load_guidance_records
 from crl_bench.hashing import sha256_text
 from crl_bench.io import atomic_write_text
-from crl_bench.schemas import ExtractedLetter, LetterRecord, LetterReference
+from crl_bench.schemas import ExtractedLetter, ExtractionQuality, LetterRecord, LetterReference
 
 # Label Studio control names; must match annotation/labelstudio/config.xml (a test checks).
 TO_NAME = "text"
@@ -55,29 +55,47 @@ class CanonicalLetter:
     letter_date: date | None
 
 
+def committed_text_hashes(manifest_dir: Path, export: str) -> dict[str, str]:
+    """letter_id -> canonical text sha256, from the committed (text-free) extraction manifest."""
+    path = manifest_dir / f"extraction-{export}.jsonl"
+    return {
+        q.letter_id: q.text_sha256
+        for q in (
+            ExtractionQuality.model_validate_json(x)
+            for x in path.read_text("utf-8").splitlines()
+            if x
+        )
+    }
+
+
 def load_canonical(
     manifest_dir: Path, interim_dir: Path, export: str, letter_ids: set[str] | None = None
 ) -> dict[str, CanonicalLetter]:
-    """Canonical extracted letters (with manifest dates), optionally only ``letter_ids``."""
+    """Canonical extracted letters (with manifest dates), optionally only ``letter_ids``.
+
+    The canonical text is anchored to the committed extraction manifest: each row's text must hash
+    to the manifest's ``text_sha256`` (and to its own recorded hash). It is NOT compared to
+    ``LetterRecord.text_sha256`` in the letters manifest: that hashes the RAW openFDA text, a
+    different string by design (the canonical text is PDF-derived and normalized, D-013).
+    """
     dates: dict[str, date | None] = {}
     manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
     for line in manifest.read_text("utf-8").splitlines():
         rec = LetterRecord.model_validate_json(line)
         dates[rec.letter_id] = rec.letter_date
+    committed = committed_text_hashes(manifest_dir, export)
     out: dict[str, CanonicalLetter] = {}
     with (interim_dir / "letters" / export / "extracted.jsonl").open(encoding="utf-8") as fh:
         for line in fh:
             row = ExtractedLetter.model_validate_json(line)
             if letter_ids is None or row.letter_id in letter_ids:
-                # Recompute against the extracted row only. LetterRecord.text_sha256 in the letters
-                # manifest hashes the RAW openFDA text, a different string by design (the canonical
-                # text is PDF-derived and normalized, D-013), so comparing to it rejects every
-                # real letter.
                 actual = sha256_text(row.text)
-                if actual != row.text_sha256:
+                expected = committed.get(row.letter_id)
+                if actual != row.text_sha256 or actual != expected:
                     raise TaskExportError(
                         f"letter {row.letter_id}: canonical text hashes to {actual}, but the "
-                        f"extracted row says {row.text_sha256}; re-run `crl-bench extract letters`"
+                        f"extracted row says {row.text_sha256} and the committed extraction "
+                        f"manifest says {expected}; re-run `crl-bench extract letters`"
                     )
                 out[row.letter_id] = CanonicalLetter(row, dates.get(row.letter_id))
     return out

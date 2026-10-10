@@ -287,6 +287,8 @@ class ExtractionQuality(_Model):
 
     letter_id: NonEmptyStr
     text_source: Literal["pdf", "openfda"]
+    # Hash of the canonical text (text-free anchor: gold and annotation check against this).
+    text_sha256: Sha256
     chars: int = Field(ge=0)
     openfda_chars: int = Field(ge=0)
     pdf_chars: int | None = Field(ge=0)  # None unless text_source == "pdf"

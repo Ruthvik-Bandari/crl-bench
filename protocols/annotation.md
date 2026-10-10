@@ -256,7 +256,7 @@ kappa at least 0.5 on the pilot (M1) and at least 0.6 on the full double-annotat
    reason, codebook_rule, codebook_version, decided_by. Item ids in the log: an item
    that matches an A1 deficiency (span IoU at least 0.5) is A1's `<letter>#dN`; a deficiency A1
    has and the final set lacks is also A1's id, with field `item` and final_label `removed`; one
-   only in the final set is A2's `#dN` if it matches an A2 deficiency, otherwise `<letter>#new<k>`
+   only in the final set is `<letter>#A2:dN` (A2's index) if it matches an A2 deficiency, otherwise `<letter>#new<k>`
    (k counts such items in the order of the final file), with field `item` and final_label `added`.
    `field` is a codebook field name (span, primary_category, secondary_category, unreadable,
    references, fda_requests, note) and `final_label` is the final value (a category value, `true` or

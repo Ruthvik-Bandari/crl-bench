@@ -756,6 +756,9 @@ def test_new_deficiency_that_matches_a2_uses_a2s_item_id(repo: Repo) -> None:
         repo, lid, lambda g: g.model_copy(update={"deficiencies": [_extra(g), *g.deficiencies]})
     )
     _write_log(repo, _row(f"{lid}#d2", "item", "", "COMPLETE RESPONSE", "added"))
+    with pytest.raises(FreezeError, match="no existing item"):  # bare #d2 is not an A1 item
+        repo.run(a2=a2, adj=adj)
+    _write_log(repo, _row(f"{lid}#A2:d2", "item", "", "COMPLETE RESPONSE", "added"))
     repo.run(a2=a2, adj=adj)
 
 

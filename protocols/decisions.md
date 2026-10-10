@@ -520,5 +520,6 @@ PR 5 (annotation). Task 5 appends the scoring definitions to this entry.
    must refer to an existing item, name a codebook field, be required by one of the above, and its
    `final_label` must equal the adjudicated value of that field. Letters not on the double list
    must equal A1. The log's `codebook_version` must equal the codebook's. Item ids follow the
-   codebook (section 6, step 4). The freeze commit force-adds `data/gold/` and is tagged
+   codebook (section 6, step 4): A1's `<letter>#dN`, `<letter>#A2:dN` for an addition matching an
+   A2 item, `<letter>#new<k>` otherwise; a bare `#dN` never means an A2 item. The freeze commit force-adds `data/gold/` and is tagged
    `gold-<v>`.

@@ -226,9 +226,9 @@ def _check_adjudication(
     Single letters must equal A1. For double letters, adjudicated deficiencies are matched to A1's
     by span IoU >= 0.5; every differing field of a matched pair needs a log row (item_id = A1's
     ``<letter>#dN``, field = codebook field name); every unmatched adjudicated deficiency (item_id
-    = A2's ``#dN`` when it matches an A2 item, else ``<letter>#new<k>``) and every unmatched A1
-    one (A1's id) needs a row with field ``item``; every disagreement ``compute_agreement`` finds
-    needs a row; a row is accepted only if one of those requires it, its item exists, and its
+    = ``<letter>#A2:dN`` when it matches an A2 item, else ``<letter>#new<k>``) and every
+    unmatched A1 one (A1's id) needs a row with field ``item``; every disagreement
+    ``compute_agreement`` finds needs a row; a row is accepted only if one of those requires it, its item exists, and its
     ``final_label`` equals the adjudicated value.
     """
     for lid, g in adj.items():
@@ -246,7 +246,11 @@ def _check_adjudication(
             )
         except AgreementError as exc:
             raise FreezeError(f"agreement could not be computed: {exc}") from exc
-        disagree = {d.item_a1 or d.item_a2 for d in res.disagreements if d.item_a1 or d.item_a2}
+        disagree = {
+            d.item_a1 or d.item_a2.replace("#d", "#A2:d")  # type: ignore[union-attr]
+            for d in res.disagreements
+            if d.item_a1 or d.item_a2
+        }
         disagree |= {*res.abstain_only_a1, *res.abstain_only_a2}
     else:
         disagree = set()
@@ -261,7 +265,7 @@ def _check_adjudication(
         for i in range(1, len(d1) + 1):
             state[f"{lid}#d{i}"] = (None, "removed")
         for j in range(1, len(d2) + 1):
-            state.setdefault(f"{lid}#d{j}", (None, "removed"))
+            state[f"{lid}#A2:d{j}"] = (None, "removed")
         for ai, dd in enumerate(da):
             if ai in m2:
                 state[f"{lid}#d{m2[ai] + 1}"] = (dd, state[f"{lid}#d{m2[ai] + 1}"][1])
@@ -273,7 +277,7 @@ def _check_adjudication(
                 for f in _diff_fields(dd, d1[i1]):
                     required[(item, f)] = _fmt(f, dd)
             elif ai in m2:
-                item = f"{lid}#d{m2[ai] + 1}"
+                item = f"{lid}#A2:d{m2[ai] + 1}"
                 state[item] = (dd, "added")
                 required[(item, ITEM)] = "added"
             else:

@@ -137,9 +137,7 @@ def _trim(text: str, start: int, end: int) -> tuple[int, int]:
 def find_references(text: str) -> list[RawReference]:
     spans: list[tuple[int, int, str, str | None, bool]] = []
 
-    def add(
-        kind: str, start: int, end: int, match: str | None = None, cont: bool = False
-    ) -> None:
+    def add(kind: str, start: int, end: int, match: str | None = None, cont: bool = False) -> None:
         start, end = _trim(text, start, end)
         if end > start:
             spans.append((start, end, kind, match, cont))

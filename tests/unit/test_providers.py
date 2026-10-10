@@ -414,3 +414,77 @@ def test_live_ollama_json_schema() -> None:
         print("live model_version:", resp.model_version)
     finally:
         provider.close()
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("http://localhost:11434/v1", "http://localhost:11434"),
+        ("http://localhost:11434/v1/", "http://localhost:11434"),
+        ("http://host/ollama/v1", "http://host/ollama"),
+    ],
+)
+def test_ollama_base_url_derivation(base_url: str, expected: str) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/api/tags"):
+            seen.append(str(request.url))
+            return httpx2.Response(200, json={"models": [{"name": "m1", "digest": DIGEST}]})
+        return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+
+    p = _provider(handler, raw=True, version_probe="ollama_digest", base_url=base_url)
+    p.resolve_model_version()
+    assert seen == [f"{expected}/api/tags"]
+
+
+@pytest.mark.parametrize(
+    "models",
+    [
+        ["not-a-dict"],
+        [{"name": "m1"}],
+        [{"name": "m1", "digest": ""}],
+        [{"name": "m1", "digest": 5}],
+        [{"name": "m1", "digest": "sha256:"}],
+        {"not": "a list"},
+    ],
+)
+def test_ollama_digest_malformed_entries_raise_provider_error(models: Any) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/tags":
+            return httpx2.Response(200, json={"models": models})
+        return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+
+    p = _provider(handler, raw=True, version_probe="ollama_digest")
+    with pytest.raises(ProviderError):
+        p.resolve_model_version()
+
+
+def test_failed_probe_is_retried_by_next_complete() -> None:
+    state = {"up": False}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/models"):
+            if not state["up"]:
+                return httpx2.Response(503, json={"error": "down"})
+            return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+        return httpx2.Response(200, json=_ok())
+
+    p = _provider(handler, raw=True, max_retries=0)
+    with pytest.raises(ProviderError):
+        p.complete(REQ)
+    assert p.served_model_id is None
+    state["up"] = True
+    assert p.complete(REQ).text == '{"ok": true}'
+    assert p.served_model_id == "m1"
+
+
+def test_context_manager_closes_owned_client_only() -> None:
+    injected = httpx2.Client(transport=httpx2.MockTransport(lambda _r: httpx2.Response(200)))
+    with OpenAICompatibleProvider(_config(), http_client=injected) as p:
+        assert isinstance(p, OpenAICompatibleProvider)
+    assert not injected.is_closed  # injected client survives
+    injected.close()
+    with OpenAICompatibleProvider(_config()) as owned:
+        http = owned._http
+    assert http.is_closed

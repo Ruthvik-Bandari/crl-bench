@@ -26,6 +26,7 @@ class OpenAICompatibleProvider:
     def __init__(self, config: ModelConfig, *, http_client: httpx2.Client | None = None) -> None:
         self._config = config
         self._key = config.resolve_api_key()
+        self._owns_http = http_client is None
         self._http = http_client or httpx2.Client(timeout=config.timeout_s)
         self._client = openai.OpenAI(
             base_url=config.base_url,
@@ -40,9 +41,17 @@ class OpenAICompatibleProvider:
     def __repr__(self) -> str:
         return f"OpenAICompatibleProvider(name={self._config.name!r})"
 
+    def __enter__(self) -> OpenAICompatibleProvider:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
     def close(self) -> None:
-        self._client.close()
-        self._http.close()
+        """Close the http client only if this provider created it (never an injected one)."""
+        if self._owns_http:
+            self._client.close()  # the SDK closes the http client it was handed
+            self._http.close()
 
     def _scrub(self, text: str) -> str:
         return text.replace(self._key, "***") if self._key else text
@@ -146,9 +155,14 @@ class OpenAICompatibleProvider:
             raise ProviderTimeout(f"{self._config.name}: /api/tags timed out") from None
         except (httpx2.HTTPError, ValueError, KeyError, TypeError):
             raise ProviderError(f"{self._config.name}: /api/tags failed or malformed") from None
+        if not isinstance(entries, list):
+            raise ProviderError(f"{self._config.name}: /api/tags failed or malformed")
         for entry in entries:
+            if not isinstance(entry, dict):
+                raise ProviderError(f"{self._config.name}: /api/tags failed or malformed")
             if self._config.model in (entry.get("name"), entry.get("model")):
                 digest = entry.get("digest")
-                if isinstance(digest, str) and digest:
+                if isinstance(digest, str) and digest.removeprefix("sha256:"):
                     return digest.removeprefix("sha256:")
+                raise ProviderError(f"{self._config.name}: /api/tags has no valid digest")
         raise ProviderError(f"{self._config.name}: {self._config.model!r} not in /api/tags")

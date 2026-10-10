@@ -17,7 +17,7 @@ htmlcov/
 data/*
 !data/manifests/
 !data/catalogs/
-runs/
+/runs/
 cache/
 indexes/
 *.pdf

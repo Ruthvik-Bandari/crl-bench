@@ -1,0 +1,58 @@
+<View>
+  <Header value="Letter $letter_id"/>
+  <Labels name="label" toName="text">
+    <Label value="DEFICIENCY" background="#2b6cb0"/>
+    <Label value="FDA_REQUEST" background="#c05621"/>
+  </Labels>
+  <Text name="text" value="$text" granularity="symbol" savetextresult="no"/>
+
+  <Relations>
+    <Relation value="request_of"/>
+  </Relations>
+
+  <!-- Per-region fields: shown when a DEFICIENCY region is selected. -->
+  <View visibleWhen="region-selected" whenLabelValue="DEFICIENCY">
+    <Header value="Primary category (required)"/>
+    <Choices name="primary_category" toName="text" perRegion="true" choice="single" required="true">
+      <Choice value="clinical_efficacy"/>
+      <Choice value="clinical_safety"/>
+      <Choice value="clinical_pharmacology_biopharmaceutics"/>
+      <Choice value="product_quality"/>
+      <Choice value="facility_inspections"/>
+      <Choice value="nonclinical"/>
+      <Choice value="device_human_factors"/>
+      <Choice value="study_conduct_data_integrity"/>
+      <Choice value="labeling"/>
+      <Choice value="regulatory_administrative"/>
+      <Choice value="other"/>
+    </Choices>
+    <Header value="Secondary category (optional, must differ from primary)"/>
+    <Choices name="secondary_category" toName="text" perRegion="true" choice="single">
+      <Choice value="clinical_efficacy"/>
+      <Choice value="clinical_safety"/>
+      <Choice value="clinical_pharmacology_biopharmaceutics"/>
+      <Choice value="product_quality"/>
+      <Choice value="facility_inspections"/>
+      <Choice value="nonclinical"/>
+      <Choice value="device_human_factors"/>
+      <Choice value="study_conduct_data_integrity"/>
+      <Choice value="labeling"/>
+      <Choice value="regulatory_administrative"/>
+      <Choice value="other"/>
+    </Choices>
+    <Choices name="unreadable" toName="text" perRegion="true" choice="multiple" showInline="true">
+      <Choice value="UNREADABLE"/>
+    </Choices>
+    <Header value="References, up to 3 lines: text | named_in_letter or annotator_chosen"/>
+    <TextArea name="references" toName="text" perRegion="true" rows="3" maxSubmissions="3"
+              editable="true" placeholder="21 CFR 211.68 | named_in_letter"/>
+    <Header value="Note (required for edge cases: start with the rule id, E1 to E8)"/>
+    <TextArea name="note" toName="text" perRegion="true" rows="2" editable="true"
+              placeholder="E3: cross-ref to item 2; no topic in the item text."/>
+  </View>
+
+  <!-- Letter level: only for an unreadable or incomplete letter. -->
+  <Header value="Abstain (unreadable or incomplete letter): ABSTAIN: plus one sentence"/>
+  <TextArea name="ABSTAIN" toName="text" rows="2" maxSubmissions="1" editable="true"
+            placeholder="ABSTAIN: the letter is not a complete response letter."/>
+</View>

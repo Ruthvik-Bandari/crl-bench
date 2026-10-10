@@ -611,3 +611,63 @@ class ReferencesMeta(_Model):
     letter_count: int = Field(ge=0)
     record_count: int = Field(ge=0)
     manifest_sha256: Sha256
+
+
+# --- Gold annotations (human labels; never produced by code) --------------------------------
+
+ReferenceSource = Literal["named_in_letter", "annotator_chosen"]
+ReferenceOrigin = Literal["prediction_accepted", "prediction_edited", "annotator_added"]
+AnnotatorAlias = Literal["A1", "A2"]
+
+
+class GoldReference(_Model):
+    """One governing reference on a gold deficiency, with its resolver result (D-003)."""
+
+    text: NonEmptyStr
+    source: ReferenceSource
+    origin: ReferenceOrigin  # computed by the import, never entered by the annotator
+    status: CitationStatus
+    targets: list[str]
+
+
+class GoldFdaRequest(_Model):
+    """One ask, a span inside its deficiency. ``quote == text[span.start:span.end]``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=False)
+
+    span: CharSpan
+    quote: NonEmptyStr
+
+
+class GoldDeficiency(_Model):
+    """One human-labeled deficiency. ``quote == text[span.start:span.end]`` (codebook section 2)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=False)
+
+    span: CharSpan
+    quote: NonEmptyStr
+    primary_category: Category
+    secondary_category: Category | None = None
+    unreadable: bool = False
+    references: Annotated[list[GoldReference], Field(max_length=3)] = Field(default_factory=list)
+    fda_requests: list[GoldFdaRequest] = Field(default_factory=list)
+    note: str = ""
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.secondary_category == self.primary_category:
+            raise ValueError("secondary_category must differ from primary_category")
+        for req in self.fda_requests:
+            if req.span.start < self.span.start or req.span.end > self.span.end:
+                raise ValueError("fda_request must lie inside its deficiency span")
+        return self
+
+
+class GoldLetter(_Model):
+    """One annotator's gold labels for one letter. Only the alias identifies the annotator."""
+
+    letter_id: NonEmptyStr
+    text_sha256: Sha256
+    annotator: AnnotatorAlias
+    deficiencies: list[GoldDeficiency]  # in letter order; item ids are ``<letter_id>#d<idx>``
+    abstain_note: str | None = None

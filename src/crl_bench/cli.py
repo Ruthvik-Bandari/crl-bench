@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -10,6 +11,13 @@ from typing import Annotated, NoReturn
 import typer
 
 from crl_bench import __version__
+from crl_bench.annotation.importer import AnnotationImportError, import_export
+from crl_bench.annotation.tasks import (
+    DEFAULT_OUT,
+    TaskExportError,
+    export_tasks,
+    load_canonical,
+)
 from crl_bench.catalogs.cfr import build_cfr_catalog
 from crl_bench.catalogs.citations import ich_codes_in, included_letters
 from crl_bench.catalogs.ecfr import EcfrClient, EcfrError
@@ -28,6 +36,7 @@ from crl_bench.ingest.download import DownloadError
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.ingest.snapshot import SnapshotError
+from crl_bench.io import write_jsonl
 from crl_bench.pilot import (
     DEFAULT_SEED,
     T1_PROMPT,
@@ -50,7 +59,7 @@ from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
-from crl_bench.references.resolve import CatalogsMissingError, load_catalogs
+from crl_bench.references.resolve import CatalogsMissingError, load_catalogs, resolve_text
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
@@ -433,6 +442,79 @@ def codebook_check(
             typer.echo(line, err=True)
         raise typer.Exit(code=1)
     typer.echo("codebook matches its sources")
+
+
+InterimDir = Annotated[Path, typer.Option(help="Canonical letter text (never committed).")]
+annotate_app = typer.Typer(no_args_is_help=True, help="Gold-set tooling for Label Studio.")
+app.add_typer(annotate_app, name="annotate")
+
+
+@annotate_app.command("export-tasks")
+def annotate_export_tasks(
+    letters: Annotated[
+        list[str] | None,
+        typer.Option("--letters", help="Letter id; repeat the option or comma-separate."),
+    ] = None,
+    split: Annotated[str | None, typer.Option(help="A split name (after `gold split`).")] = None,
+    out: Annotated[Path, typer.Option(help="Tasks JSON (git-ignored by default).")] = DEFAULT_OUT,
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text.")] = Path(
+        "data/interim"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Write Label Studio tasks: letter text plus rule-based predictions (never annotations)."""
+    if split is not None:
+        typer.echo(
+            "annotate export-tasks: --split is available after `gold split`; "
+            "pass --letters <id> ... for now",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        n = export_tasks(
+            [i for arg in letters or [] for i in arg.split(",") if i],
+            out,
+            manifest_dir=manifest_dir,
+            interim_dir=interim_dir,
+            export=export,
+        )
+    except (TaskExportError, FileNotFoundError) as exc:
+        _fail(exc, "annotate export-tasks")
+    typer.echo(f"wrote {n} tasks to {out}")
+
+
+@annotate_app.command("import")
+def annotate_import(
+    export_json: Annotated[Path, typer.Argument(help="Label Studio JSON export.")],
+    annotator_alias: Annotated[str, typer.Option(help="A1 or A2.")],
+    out: Annotated[Path, typer.Option(help="Gold letters JSONL.")],
+    catalog_dir: CatalogDir = Path("data/catalogs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text.")] = Path(
+        "data/interim"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Validate a Label Studio export against the codebook and write typed gold letters."""
+    if annotator_alias not in ("A1", "A2"):
+        typer.echo("annotate import: --annotator-alias must be A1 or A2", err=True)
+        raise typer.Exit(code=1)
+    try:
+        data = json.loads(export_json.read_text("utf-8"))
+        ids = {str(t.get("data", {}).get("letter_id")) for t in data}
+        canonical = load_canonical(manifest_dir, interim_dir, export, ids)
+        catalogs = load_catalogs(manifest_dir, catalog_dir)
+        gold, skipped = import_export(
+            data,
+            canonical,
+            annotator_alias,  # type: ignore[arg-type]
+            lambda text, on: resolve_text(text, on, catalogs),
+        )
+    except (AnnotationImportError, CatalogsMissingError, SnapshotError, FileNotFoundError) as exc:
+        _fail(exc, "annotate import")
+    write_jsonl(out, gold)
+    typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")
 
 
 @app.command()

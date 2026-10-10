@@ -1,0 +1,277 @@
+[
+ {
+  "id": 11,
+  "data": {
+   "text": "Dear Sponsor:\n\nCOMPLETE RESPONSE\n\nPRODUCT QUALITY\n\n1. Your stability data do not support the proposed shelf life. a. Submit 12-month stability\ndata for three batches. b. Justify the impurity\nReference ID: 1234567\nPage 2\nacceptance criterion.\nThese requirements follow 21 CFR 211.68 and ICH Q1A(R2).\n\n2. We cannot evaluate (b) (4) because (b) (4) (b) (4).\n\nFACILITY INSPECTIONS\n\n3. A recent inspection found cGMP problems at your site.\n\nWithin one year after the date of this letter, you are required to resubmit.\nSincerely,\n",
+   "letter_id": "crl-synthetic-20200101",
+   "text_sha256": "5cb74ca5039956fc2c0e829e4ae7eafb7b6ced01aa3354053fddfe718e6c5cf8"
+  },
+  "annotations": [
+   {
+    "id": 21,
+    "completed_by": {
+     "id": 3,
+     "email": "annotator@example.org",
+     "first_name": "Ann"
+    },
+    "was_cancelled": false,
+    "parent_prediction": 7001,
+    "lead_time": 51.2,
+    "created_at": "2026-10-11T10:00:00Z",
+    "result": [
+     {
+      "id": "a1",
+      "from_name": "label",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 51,
+       "end": 241,
+       "text": "1. Your stability data do not support the proposed shelf life. a. Submit 12-month stability\ndata for three batches. b. Justify the impurity\nReference ID: 1234567\nPage 2\nacceptance criterion.",
+       "labels": [
+        "DEFICIENCY"
+       ]
+      }
+     },
+     {
+      "id": "a1",
+      "from_name": "primary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 51,
+       "end": 241,
+       "text": "1. Your stability data do not support the proposed shelf life. a. Submit 12-month stability\ndata for three batches. b. Justify the impurity\nReference ID: 1234567\nPage 2\nacceptance criterion.",
+       "choices": [
+        "product_quality"
+       ]
+      }
+     },
+     {
+      "id": "a1",
+      "from_name": "secondary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 51,
+       "end": 241,
+       "text": "1. Your stability data do not support the proposed shelf life. a. Submit 12-month stability\ndata for three batches. b. Justify the impurity\nReference ID: 1234567\nPage 2\nacceptance criterion.",
+       "choices": [
+        "labeling"
+       ]
+      }
+     },
+     {
+      "id": "a1",
+      "from_name": "references",
+      "to_name": "text",
+      "type": "textarea",
+      "origin": "manual",
+      "value": {
+       "start": 51,
+       "end": 241,
+       "text": [
+        "21 CFR 211.68 | named_in_letter",
+        "ICH Q1A(R2) | annotator_chosen",
+        "Stability Testing of New Drug Substances | annotator_chosen"
+       ]
+      }
+     },
+     {
+      "id": "a1",
+      "from_name": "note",
+      "to_name": "text",
+      "type": "textarea",
+      "origin": "manual",
+      "value": {
+       "start": 51,
+       "end": 241,
+       "text": [
+        "E4: spans a page break."
+       ]
+      }
+     },
+     {
+      "id": "q1",
+      "from_name": "label",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 117,
+       "end": 166,
+       "text": "Submit 12-month stability\ndata for three batches.",
+       "labels": [
+        "FDA_REQUEST"
+       ]
+      }
+     },
+     {
+      "id": "q2",
+      "from_name": "label",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 170,
+       "end": 241,
+       "text": "Justify the impurity\nReference ID: 1234567\nPage 2\nacceptance criterion.",
+       "labels": [
+        "FDA_REQUEST"
+       ]
+      }
+     },
+     {
+      "from_id": "q1",
+      "to_id": "a1",
+      "type": "relation",
+      "direction": "right"
+     },
+     {
+      "from_id": "q2",
+      "to_id": "a1",
+      "type": "relation",
+      "direction": "right"
+     },
+     {
+      "id": "a2",
+      "from_name": "label",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 300,
+       "end": 354,
+       "text": "2. We cannot evaluate (b) (4) because (b) (4) (b) (4).",
+       "labels": [
+        "DEFICIENCY"
+       ]
+      }
+     },
+     {
+      "id": "a2",
+      "from_name": "primary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 300,
+       "end": 354,
+       "text": "2. We cannot evaluate (b) (4) because (b) (4) (b) (4).",
+       "choices": [
+        "other"
+       ]
+      }
+     },
+     {
+      "id": "a2",
+      "from_name": "unreadable",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 300,
+       "end": 354,
+       "text": "2. We cannot evaluate (b) (4) because (b) (4) (b) (4).",
+       "choices": [
+        "UNREADABLE"
+       ]
+      }
+     },
+     {
+      "id": "a2",
+      "from_name": "note",
+      "to_name": "text",
+      "type": "textarea",
+      "origin": "manual",
+      "value": {
+       "start": 300,
+       "end": 354,
+       "text": [
+        "E8: topic lost to redaction."
+       ]
+      }
+     },
+     {
+      "id": "a3",
+      "from_name": "label",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 378,
+       "end": 434,
+       "text": "3. A recent inspection found cGMP problems at your site.",
+       "labels": [
+        "DEFICIENCY"
+       ]
+      }
+     },
+     {
+      "id": "a3",
+      "from_name": "primary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 378,
+       "end": 434,
+       "text": "3. A recent inspection found cGMP problems at your site.",
+       "choices": [
+        "facility_inspections"
+       ]
+      }
+     },
+     {
+      "id": "abs",
+      "from_name": "ABSTAIN",
+      "to_name": "text",
+      "type": "textarea",
+      "value": {
+       "text": []
+      }
+     }
+    ]
+   }
+  ],
+  "predictions": [
+   {
+    "id": 7001,
+    "model_version": "silver-refs-v1",
+    "result": [
+     {
+      "id": "pre-1",
+      "from_name": "label",
+      "to_name": "text",
+      "type": "labels",
+      "value": {
+       "start": 51,
+       "end": 241,
+       "text": "1. Your stability data do not support the proposed shelf life. a. Submit 12-month stability\ndata for three batches. b. Justify the impurity\nReference ID: 1234567\nPage 2\nacceptance criterion.",
+       "labels": [
+        "DEFICIENCY"
+       ]
+      }
+     },
+     {
+      "id": "pre-1",
+      "from_name": "references",
+      "to_name": "text",
+      "type": "textarea",
+      "value": {
+       "start": 51,
+       "end": 241,
+       "text": [
+        "21 CFR 211.68 | named_in_letter",
+        "ICH Q1A (R2) | named_in_letter"
+       ]
+      }
+     }
+    ]
+   }
+  ]
+ }
+]

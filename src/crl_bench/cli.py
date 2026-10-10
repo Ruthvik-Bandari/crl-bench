@@ -15,6 +15,7 @@ from crl_bench.catalogs.citations import ich_codes_in, included_letters
 from crl_bench.catalogs.ecfr import EcfrClient, EcfrError
 from crl_bench.catalogs.fda_guidance import ingest_fda_guidance
 from crl_bench.catalogs.ich import SEED_PATH, IchCatalogError, build_ich_catalog
+from crl_bench.codebook import CodebookError, check_codebook
 from crl_bench.evaluation.pilot import write_gold_template
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
@@ -412,6 +413,26 @@ def pilot_export_template(
         _fail(exc, "pilot export-template")
     write_gold_template(out, ids)
     typer.echo(f"wrote {out} for {', '.join(ids)}")
+
+
+codebook_app = typer.Typer(no_args_is_help=True, help="Annotation codebook checks.")
+app.add_typer(codebook_app, name="codebook")
+
+
+@codebook_app.command("check")
+def codebook_check(
+    root: Annotated[Path, typer.Option(help="Repository root.")] = Path(),
+) -> None:
+    """Exit non-zero if a quoted codebook block drifts from D-015 or the model prompts."""
+    try:
+        errors = check_codebook(root)
+    except (CodebookError, FileNotFoundError) as exc:
+        _fail(exc, "codebook check")
+    if errors:
+        for line in errors:
+            typer.echo(line, err=True)
+        raise typer.Exit(code=1)
+    typer.echo("codebook matches its sources")
 
 
 @app.command()

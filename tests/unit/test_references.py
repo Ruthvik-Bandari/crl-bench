@@ -761,7 +761,7 @@ def test_section_continuation_quantity_is_not_emitted(text: str, cat: Catalogs) 
 
 
 @pytest.mark.parametrize(
-    "text, first",
+    ("text", "first"),
     [
         ("21 CFR 314 and 2024", "21 CFR 314"),
         ("21 CFR 314 \u2013 2024", "21 CFR 314"),

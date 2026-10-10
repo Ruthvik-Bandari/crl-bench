@@ -20,7 +20,7 @@ _NUM = r"\d{1,4}(?!\d|\.\d)"
 _NOT_CFR = r"(?!\s*C\.?\s*F\.?\s*R)"  # "21 CFR 25, 21 CFR 1271": "21" is a title, not a part
 # A bare continuation joins to the previous CFR citation: "210.3 and 211.22", "parts 210 or 211".
 _CONT_SEP = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|through)\s+)"
-# A number followed by a unit or quantity ("600.9 mL", "12 months") is a measurement, not a citation.
+# A number followed by a unit or quantity ("600.9 mL", "12 months") is a quantity, not a citation.
 _NOT_QTY = (
     r"(?!\s?(?:%|(?:mg|mcg|\u00b5g|g|kg|ml|l|percent|months?|weeks?|days?|years?|lots?|batches|"
     r"copies|units?|patients?|subjects?|sites?)(?![A-Za-z0-9])))"

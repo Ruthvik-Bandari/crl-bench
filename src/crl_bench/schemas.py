@@ -193,6 +193,22 @@ class PdfSnapshotMeta(_Model):
     manifest_sha256: Sha256
 
 
+class PageText(_Model):
+    """Text of one PDF page and how it was obtained. One JSONL row per page, in page order."""
+
+    pdf_sha256: Sha256
+    page_no: int = Field(ge=1)
+    method: Literal["text_layer", "ocr"]
+    text: str
+    layer_chars: int = Field(ge=0)
+    # None when the page was not OCR'd.
+    ocr_chars: int | None = Field(ge=0)
+    image_area_ratio: float = Field(ge=0, le=1)
+    fully_redacted: bool
+    extractor_version: NonEmptyStr
+    ocr_engine: NonEmptyStr | None
+
+
 class LetterRecord(_Model):
     """Metadata for one letter in a snapshot. Text lives outside git; its hash is here."""
 

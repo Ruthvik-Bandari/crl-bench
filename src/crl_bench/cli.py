@@ -10,15 +10,18 @@ from typing import Annotated
 import typer
 
 from crl_bench import __version__
+from crl_bench.extract.pages import OcrUnavailableError, TesseractEngine, extract_all
 from crl_bench.ingest.openfda import ingest_snapshot
-from crl_bench.ingest.pdfs import ingest_pdfs
+from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.schema_export import stale_schemas, write_schemas
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
 ingest_app = typer.Typer(no_args_is_help=True, help="Download and record source data.")
 app.add_typer(schemas_app, name="schemas")
+extract_app = typer.Typer(no_args_is_help=True, help="Extract text from stored sources.")
 app.add_typer(ingest_app, name="ingest")
+app.add_typer(extract_app, name="extract")
 
 SchemaDir = Annotated[Path, typer.Option(help="Directory holding the committed schemas.")]
 RawDir = Annotated[Path, typer.Option(help="Where raw downloads go (never committed).")]
@@ -60,6 +63,32 @@ def ingest_pdfs_command(
         f"openFDA CRL PDFs for letters export {result.meta.letters_export_date}: "
         f"{result.meta.record_count} PDFs ({per_archive}); {multi} hold more than one letter, "
         f"{orphan} match no letter; {result.letters_without_pdf} letters have no PDF"
+    )
+
+
+@extract_app.command("pages")
+def extract_pages_command(
+    raw_dir: RawDir = Path("data/raw"),
+    out_dir: Annotated[
+        Path, typer.Option(help="Where per-PDF page JSONL goes (never committed).")
+    ] = Path("data/interim/pages"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    letters_export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = (
+        "2026-10-05"
+    ),
+) -> None:
+    """Extract per-page text from stored PDFs, OCR'ing thin or image-heavy pages."""
+    try:
+        engine = TesseractEngine()
+    except OcrUnavailableError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    records = load_pdf_records(manifest_dir, date.fromisoformat(letters_export))
+    st = extract_all(records, raw_dir, out_dir, engine)
+    typer.echo(
+        f"PDFs: {st.pdfs_done} extracted, {st.pdfs_skipped} skipped; pages: {st.pages}; "
+        f"OCR'd pages: {st.ocr_pages}; pages using OCR text: {st.ocr_used_pages}; "
+        f"fully redacted pages: {st.fully_redacted_pages}; elapsed: {st.seconds:.1f}s"
     )
 
 

@@ -98,6 +98,23 @@ def _load_letters_manifest(
     return letters, sha
 
 
+def load_pdf_records(manifest_dir: Path, letters_export: date) -> list[PdfRecord]:
+    """Load the frozen PDF manifest, verifying its sha256 against the meta."""
+    manifest_path, meta_path = pdf_manifest_paths(manifest_dir, letters_export)
+    if not manifest_path.is_file() or not meta_path.is_file():
+        raise SnapshotError(f"PDF manifest for {letters_export} not found; run `ingest pdfs`")
+    manifest_bytes = manifest_path.read_bytes()
+    sha = sha256_bytes(manifest_bytes)
+    frozen = PdfSnapshotMeta.model_validate_json(meta_path.read_text("utf-8")).manifest_sha256
+    if sha != frozen:
+        raise SnapshotError(
+            f"PDF manifest sha256 {sha[:12]} does not match its meta ({frozen[:12]})"
+        )
+    return [
+        PdfRecord.model_validate_json(line) for line in manifest_bytes.decode("utf-8").splitlines()
+    ]
+
+
 def ingest_pdfs(
     raw_dir: Path,
     manifest_dir: Path,

@@ -14,7 +14,7 @@ import pytest
 from crl_bench.hashing import sha256_bytes
 from crl_bench.ingest import pdfs
 from crl_bench.ingest.download import Opener
-from crl_bench.ingest.pdfs import ARCHIVE_URLS, ingest_pdfs, pdf_manifest_paths
+from crl_bench.ingest.pdfs import ARCHIVE_URLS, ingest_pdfs, load_pdf_records, pdf_manifest_paths
 from crl_bench.ingest.snapshot import SnapshotError
 from crl_bench.io import write_jsonl
 from crl_bench.schemas import LetterRecord, PdfRecord, SnapshotMeta, SourceArchive
@@ -265,3 +265,13 @@ def test_changed_letters_manifest_is_refused_for_frozen_snapshot(dirs: tuple[Pat
     seed_letters(manifests, [*LETTERS, letter("l-z", SourceArchive.APPROVED, "zzz.pdf")])
     with pytest.raises(SnapshotError, match="letters manifest changed"):
         ingest_pdfs(raw, manifests, EXPORT, opener=web())
+
+
+def test_load_pdf_records_verifies_manifest_hash(dirs: tuple[Path, Path]) -> None:
+    raw, manifests = dirs
+    result = ingest_pdfs(raw, manifests, EXPORT, opener=web())
+    assert load_pdf_records(manifests, EXPORT) == result.records
+    manifest_path, _ = pdf_manifest_paths(manifests, EXPORT)
+    manifest_path.write_text(manifest_path.read_text("utf-8") + "\n", "utf-8")
+    with pytest.raises(SnapshotError, match="does not match its meta"):
+        load_pdf_records(manifests, EXPORT)

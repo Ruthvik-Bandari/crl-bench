@@ -20,6 +20,7 @@ runs/
 cache/
 indexes/
 *.pdf
+!tests/fixtures/pdfs/*.pdf
 
 # Secrets and local
 .env

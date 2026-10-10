@@ -1,7 +1,6 @@
 {
  "counts": {
   "dev_letters": 228,
-  "double_annotate": 44,
   "families": 335,
   "letters": 448,
   "test_letters": 220
@@ -180,54 +179,6 @@
   "fam-nda220304",
   "fam-nda220707"
  ],
- "dev_families_sha256": "33f3c02be7832a09c1bc3f34ed5a9adce11cdfa547d0ebffd38bfe4f50fca715",
- "double_annotate": [
-  "crl-bla125706-20230801",
-  "crl-bla761045-20160624",
-  "crl-bla761258-20240119",
-  "crl-bla761266-20250103",
-  "crl-bla761299-20221220",
-  "crl-bla761312-20230728",
-  "crl-bla761357-20240326",
-  "crl-bla761403-20260226",
-  "crl-nda202408-20140331",
-  "crl-nda204957-20190327",
-  "crl-nda205920-20161223",
-  "crl-nda206089-20141103",
-  "crl-nda207987-20151209",
-  "crl-nda208193-20170111",
-  "crl-nda208288-20170901",
-  "crl-nda208419-20180626",
-  "crl-nda209863-20171020",
-  "crl-nda209988-20180611",
-  "crl-nda210274-20201127",
-  "crl-nda210852-20201106",
-  "crl-nda210862-20251104",
-  "crl-nda210864-20191220",
-  "crl-nda212045-20200228",
-  "crl-nda212849-20200128",
-  "crl-nda213218-20200110",
-  "crl-nda213478-20200813",
-  "crl-nda213586-20220415",
-  "crl-nda214439-20210422",
-  "crl-nda214610-20241211",
-  "crl-nda214952-20220428",
-  "crl-nda215040-20230505",
-  "crl-nda215151-20230207",
-  "crl-nda215179-20210624",
-  "crl-nda215320-20220630",
-  "crl-nda215818-20260227",
-  "crl-nda216586-20250320",
-  "crl-nda217186-20230630",
-  "crl-nda217711-20250827",
-  "crl-nda218258-20240123",
-  "crl-nda218592-20250425",
-  "crl-nda218762-20240417",
-  "crl-nda218879-20250103",
-  "crl-nda219112-20250117",
-  "crl-nda219357-20241223"
- ],
- "double_frac": 0.2,
  "export": "2026-10-05",
  "forced_dev_families": [
   "fam-bla761148",
@@ -241,6 +192,11 @@
   "fam-nda215029",
   "fam-nda215291"
  ],
+ "inputs_sha256": {
+  "dev_families": "33f3c02be7832a09c1bc3f34ed5a9adce11cdfa547d0ebffd38bfe4f50fca715",
+  "extraction_manifest": "9b611ad55089d7e64fdc4fa3757cdbb0445649f263c117a4a7a252902f12566a",
+  "letters_manifest": "cd787c43b0557d22782d3dfc0f2aae40a697abdba5d137b9826c4e2303c00304"
+ },
  "letter_ids": {
   "dev": [
    "crl-bla125522-20150827",
@@ -695,13 +651,15 @@
    "crl-nda220544-20260702"
   ]
  },
- "rule": "family-level; dev families forced to dev; stratified by source_archive/text_source of each family's majority stratum; double_annotate drawn from test letters only",
+ "rule": "family-level; dev families forced to dev; stratified by source_archive/text_source of each family's majority stratum; families sorted then shuffled per stratum (strata in sorted order, one RNG); round-half-up(n * test_frac) families per stratum go to test",
  "seed": 20261010,
+ "seed_derivation": {
+  "families": "random.Random(f'20261010/families')"
+ },
  "strata": {
   "approved/openfda": {
    "dev_families": 32,
    "dev_letters": 73,
-   "double_letters": 15,
    "families": 63,
    "forced_dev_families": 2,
    "letters": 147,
@@ -711,7 +669,6 @@
   "approved/pdf": {
    "dev_families": 78,
    "dev_letters": 78,
-   "double_letters": 15,
    "families": 153,
    "forced_dev_families": 3,
    "letters": 153,
@@ -721,7 +678,6 @@
   "unapproved/pdf": {
    "dev_families": 62,
    "dev_letters": 77,
-   "double_letters": 14,
    "families": 119,
    "forced_dev_families": 5,
    "letters": 148,

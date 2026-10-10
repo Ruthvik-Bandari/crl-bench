@@ -14,12 +14,8 @@ import typer
 from crl_bench import __version__
 from crl_bench.annotation.freeze import FreezeError, freeze
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
-from crl_bench.annotation.split import (
-    SPLIT_DEFAULT_SEED,
-    SplitError,
-    split_letter_ids,
-    write_split,
-)
+from crl_bench.annotation.sample import split_letter_ids, write_sample
+from crl_bench.annotation.split import SPLIT_DEFAULT_SEED, SplitError, write_split
 from crl_bench.annotation.tasks import (
     DEFAULT_OUT,
     TaskExportError,
@@ -567,22 +563,63 @@ def gold_split(
     test_frac: Annotated[
         float, typer.Option(help="Fraction of families per stratum to test.")
     ] = 0.5,
-    double_frac: Annotated[
-        float, typer.Option(help="Fraction of TEST letters per stratum for double annotation.")
-    ] = 0.2,
+    force: Annotated[
+        bool, typer.Option("--force", help="Replace a different existing split (deliberate).")
+    ] = False,
     manifest_dir: ManifestDir = Path("data/manifests"),
 ) -> None:
-    """Split included usable letters into dev/test by family and fix the double-annotation list."""
+    """Split included usable letters into dev/test by family (stratified, seeded)."""
     try:
         path, result = write_split(
-            manifest_dir, export, seed=seed, test_frac=test_frac, double_frac=double_frac
+            manifest_dir, export, seed=seed, test_frac=test_frac, force=force
         )
     except (SplitError, FileNotFoundError, ValueError) as exc:
         _fail(exc, "gold split")
     c = result["counts"]
+    typer.echo(f"wrote {path}: {c['dev_letters']} dev and {c['test_letters']} test letters")
+    for key, row in result["strata"].items():
+        typer.echo(f"  {key}: {row}")
+
+
+@gold_app.command("sample")
+def gold_sample(
+    letters: Annotated[
+        int, typer.Option(help="Target sample size in letters (family-whole).")
+    ] = 80,
+    double_frac: Annotated[
+        float, typer.Option(help="Fraction of the SAMPLE per stratum for double annotation.")
+    ] = 0.2,
+    seed: Annotated[int, typer.Option(help="Shuffle seed.")] = SPLIT_DEFAULT_SEED,
+    extend_to: Annotated[
+        int | None, typer.Option(help="Append families up to N letters; never redraws.")
+    ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Re-draw over an existing sample (deliberate).")
+    ] = False,
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text.")] = Path(
+        "data/interim"
+    ),
+) -> None:
+    """Draw the gold sample (family-whole, stratified) and its double-annotation list."""
+    try:
+        path, result = write_sample(
+            manifest_dir,
+            interim_dir,
+            export,
+            letters=letters,
+            double_frac=double_frac,
+            seed=seed,
+            extend_to=extend_to,
+            force=force,
+        )
+    except (SplitError, TaskExportError, SnapshotError, FileNotFoundError, ValueError) as exc:
+        _fail(exc, "gold sample")
+    c = result["counts"]
     typer.echo(
-        f"wrote {path}: {c['dev_letters']} dev and {c['test_letters']} test letters, "
-        f"{c['double_annotate']} on the double-annotation list"
+        f"wrote {path}: {c['sample_letters']} letters in {c['sample_families']} families, "
+        f"{c['double_annotate']} double, {c['presegment_proposals']} presegmenter proposals"
     )
     for key, row in result["strata"].items():
         typer.echo(f"  {key}: {row}")
@@ -595,6 +632,9 @@ def gold_freeze(
     version: Annotated[str, typer.Option(help="Gold version, e.g. v1.")],
     out: Annotated[Path, typer.Option(help="Gold directory.")] = Path("data/gold"),
     a2: Annotated[Path | None, typer.Option(help="A2's gold letters (pre-adjudication).")] = None,
+    dev_gold: Annotated[
+        Path | None, typer.Option(help="Dev-split gold letters (no adjudication needed).")
+    ] = None,
     adjudication_log: Annotated[Path, typer.Option(help="Adjudication log CSV.")] = Path(
         "annotation/adjudication-log.csv"
     ),
@@ -620,16 +660,22 @@ def gold_freeze(
             export=export,
             adjudication_log=adjudication_log,
             codebook=codebook,
+            dev_gold=dev_gold,
         )
-    except (FreezeError, SplitError, TaskExportError, SnapshotError, FileNotFoundError) as exc:
+    except (
+        FreezeError,
+        SplitError,
+        TaskExportError,
+        SnapshotError,
+        FileNotFoundError,
+        ValueError,  # includes json.JSONDecodeError, UnicodeDecodeError and pydantic errors
+    ) as exc:
         _fail(exc, "gold freeze")
-    typer.echo(f"froze {meta['counts']['gold_letters']} gold letters as {out}/gold-{version}.jsonl")
-    if meta["counts"]["test_letters_missing_from_gold"]:
-        typer.echo(
-            f"warning: {meta['counts']['test_letters_missing_from_gold']} test-split letters "
-            "have no gold",
-            err=True,
-        )
+    c = meta["counts"]
+    typer.echo(
+        f"froze {c['test_gold_letters']} test and {c['dev_gold_letters']} dev gold letters as "
+        f"{out}/gold-{version}-test.jsonl, -dev.jsonl"
+    )
     typer.echo(f"commit (git add -f {out}) and then run: git tag gold-{version}")
 
 

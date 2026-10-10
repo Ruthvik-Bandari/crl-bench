@@ -156,6 +156,16 @@ def test_manifest_hash_of_raw_text_is_not_compared(tmp_path: Path) -> None:
     assert "crl-syn-20200101" in load_canonical(man, interim, "2026-10-05", {"crl-syn-20200101"})
 
 
+def test_canonical_text_must_match_the_committed_extraction_hash(tmp_path: Path) -> None:
+    man, interim = _repo(tmp_path)
+    q = man / "extraction-2026-10-05.jsonl"
+    row = json.loads(q.read_text())
+    row["text_sha256"] = sha256_text("a different canonical text")
+    q.write_text(json.dumps(row) + "\n")
+    with pytest.raises(TaskExportError, match="committed extraction manifest"):
+        load_canonical(man, interim, "2026-10-05", {"crl-syn-20200101"})
+
+
 def test_no_proposals_gives_no_prediction() -> None:
     assert build_task(letter("Dear Sponsor:\n"), [], {})["predictions"] == []
 
@@ -180,6 +190,21 @@ def _repo(tmp_path: Path) -> tuple[Path, Path]:
         "text_chars": len(TEXT),
     }
     (man / "openfda-crl-2026-10-05.jsonl").write_text(json.dumps(rec) + "\n")
+    quality = {
+        "letter_id": lt.letter_id,
+        "text_source": "openfda",
+        "text_sha256": lt.text_sha256,
+        "chars": len(TEXT),
+        "openfda_chars": len(TEXT),
+        "pdf_chars": None,
+        "redactions": 0,
+        "openfda_redactions": 0,
+        "ocr_pages": 0,
+        "pages": None,
+        "fully_redacted_pages": None,
+        "usable": True,
+    }
+    (man / "extraction-2026-10-05.jsonl").write_text(json.dumps(quality) + "\n")
     (man / "references-2026-10-05.jsonl").write_text(
         ref("21 CFR 211.68", "cfr", ["21 CFR 211.68"]).model_dump_json() + "\n"
     )

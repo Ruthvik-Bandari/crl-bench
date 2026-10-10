@@ -54,8 +54,15 @@ def _pick() -> list[str]:
 def test_export_then_import_three_real_letters(tmp_path: Path) -> None:
     ids = _pick()
     tasks_path, export_path, out = tmp_path / "t.json", tmp_path / "e.json", tmp_path / "g.jsonl"
+    dirs = [
+        "--manifest-dir",
+        str(MANIFESTS),
+        "--interim-dir",
+        str(ROOT / "data" / "interim"),
+    ]
     res = runner.invoke(
-        app, ["annotate", "export-tasks", "--letters", ",".join(ids), "--out", str(tasks_path)]
+        app,
+        ["annotate", "export-tasks", "--letters", ",".join(ids), "--out", str(tasks_path), *dirs],
     )
     assert res.exit_code == 0, res.output
     tasks = json.loads(tasks_path.read_text("utf-8"))
@@ -98,7 +105,18 @@ def test_export_then_import_three_real_letters(tmp_path: Path) -> None:
 
     res = runner.invoke(
         app,
-        ["annotate", "import", str(export_path), "--annotator-alias", "A1", "--out", str(out)],
+        [
+            "annotate",
+            "import",
+            str(export_path),
+            "--annotator-alias",
+            "A1",
+            "--out",
+            str(out),
+            *dirs,
+            "--catalog-dir",
+            str(ROOT / "data" / "catalogs"),
+        ],
     )
     assert res.exit_code == 0, res.output
     gold = [GoldLetter.model_validate_json(x) for x in out.read_text("utf-8").splitlines()]

@@ -1,4 +1,4 @@
-"""Family-level dev/test split and the seeded double-annotation list (D-006, D-015 item 10).
+"""Family-level dev/test split (D-006, D-015 item 10).
 
 Everything here is text-free: it reads the letters manifest, the extraction quality manifest and
 the dev-families manifest, and writes ``split-<export>.json``.
@@ -10,8 +10,9 @@ Rules (controller ruling, PR 5 Task 4):
   text_source) of each family's majority stratum (ties broken by the sorted stratum key). Within a
   stratum the families are sorted, shuffled with the seed, and ``round(n * test_frac)`` of them go
   to test. A family is never split across dev and test.
-* The double-annotation list is ``round(n * double_frac)`` letters per stratum, drawn from TEST
-  letters only (never dev, codebook section 6), with its own seeded shuffle.
+
+The double-annotation list is no longer part of the split: it is drawn from the gold sample
+(``annotation/sample.py``), which is itself a seeded family-whole subset of the TEST letters.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from crl_bench.io import atomic_write_text
 from crl_bench.schemas import ExtractionQuality, LetterRecord
 
 SPLIT_DEFAULT_SEED = 20261010
-SPLIT_NAMES = ("dev", "test", "double")
 
 
 class SplitError(ValueError):
@@ -81,10 +81,9 @@ def build_split(
     export: str,
     seed: int = SPLIT_DEFAULT_SEED,
     test_frac: float = 0.5,
-    double_frac: float = 0.2,
 ) -> dict[str, Any]:
-    if not (0 <= test_frac <= 1 and 0 <= double_frac <= 1):
-        raise SplitError("--test-frac and --double-frac must be between 0 and 1")
+    if not 0 <= test_frac <= 1:
+        raise SplitError("--test-frac must be between 0 and 1")
     letters = sorted(letters, key=lambda r: r.letter_id)
     by_family: dict[str, list[SplitLetter]] = defaultdict(list)
     for lt in letters:
@@ -112,15 +111,6 @@ def build_split(
     for lt in letters:
         letter_ids["test" if lt.family_id in test_fams else "dev"].append(lt.letter_id)
 
-    rng = random.Random(f"{seed}/double")  # noqa: S311 - sampling, not security
-    double: set[str] = set()
-    for key in sorted(strata_fams):
-        pool = sorted(
-            lt.letter_id for fam in strata_fams[key] if fam in test_fams for lt in by_family[fam]
-        )
-        rng.shuffle(pool)
-        double.update(pool[: _count(len(pool), double_frac)])
-
     strata: dict[str, Any] = {}
     for key in sorted(strata_fams):
         fams = strata_fams[key]
@@ -134,30 +124,26 @@ def build_split(
             "test_families": sum(f in test_fams for f in fams),
             "dev_letters": n_letters - test_l,
             "test_letters": test_l,
-            "double_letters": sum(
-                lt.letter_id in double for f in fams if f in test_fams for lt in by_family[f]
-            ),
         }
     return {
         "export": export,
         "seed": seed,
         "test_frac": test_frac,
-        "double_frac": double_frac,
+        "seed_derivation": {"families": f"random.Random(f'{seed}/families')"},
         "rule": "family-level; dev families forced to dev; stratified by source_archive/text_source"
-        " of each family's majority stratum; double_annotate drawn from test letters only",
+        " of each family's majority stratum; families sorted then shuffled per stratum (strata in"
+        " sorted order, one RNG); round-half-up(n * test_frac) families per stratum go to test",
         "forced_dev_families": sorted(dev_family_ids),
         "counts": {
             "families": len(by_family),
             "letters": len(letters),
             "dev_letters": len(letter_ids["dev"]),
             "test_letters": len(letter_ids["test"]),
-            "double_annotate": len(double),
         },
         "strata": strata,
         "dev_families": sorted(f for f in by_family if f not in test_fams),
         "test_families": sorted(test_fams),
         "letter_ids": letter_ids,
-        "double_annotate": sorted(double),
     }
 
 
@@ -167,8 +153,9 @@ def write_split(
     *,
     seed: int = SPLIT_DEFAULT_SEED,
     test_frac: float = 0.5,
-    double_frac: float = 0.2,
+    force: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
+    """Write ``split-<export>.json``; refuses to replace a different split unless ``force``."""
     dev_path = manifest_dir / f"dev-families-{export}.json"
     dev = json.loads(dev_path.read_text("utf-8"))
     result = build_split(
@@ -177,10 +164,19 @@ def write_split(
         export=export,
         seed=seed,
         test_frac=test_frac,
-        double_frac=double_frac,
     )
-    result["dev_families_sha256"] = sha256_file(dev_path)
+    result["inputs_sha256"] = {
+        "dev_families": sha256_file(dev_path),
+        "letters_manifest": sha256_file(manifest_dir / f"openfda-crl-{export}.jsonl"),
+        "extraction_manifest": sha256_file(manifest_dir / f"extraction-{export}.jsonl"),
+    }
     path = split_path(manifest_dir, export)
+    if path.is_file() and not force and json.loads(path.read_text("utf-8")) != result:
+        raise SplitError(
+            f"{path} exists and differs from the split these arguments produce (other seed, "
+            "fraction or inputs); nothing was written. The split is frozen once annotation "
+            "starts; pass --force only for a deliberate re-split"
+        )
     atomic_write_text(path, json.dumps(result, indent=1, sort_keys=True) + "\n")
     return path, result
 
@@ -191,12 +187,3 @@ def load_split(manifest_dir: Path, export: str) -> dict[str, Any]:
         raise SplitError(f"missing {path}; run `crl-bench gold split` first")
     data: dict[str, Any] = json.loads(path.read_text("utf-8"))
     return data
-
-
-def split_letter_ids(manifest_dir: Path, export: str, name: str) -> list[str]:
-    """Letter ids of ``dev``, ``test`` or ``double`` in manifest order."""
-    if name not in SPLIT_NAMES:
-        raise SplitError(f"--split must be one of {', '.join(SPLIT_NAMES)}, got {name!r}")
-    data = load_split(manifest_dir, export)
-    ids: list[str] = data["double_annotate"] if name == "double" else data["letter_ids"][name]
-    return ids

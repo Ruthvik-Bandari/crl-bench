@@ -558,6 +558,26 @@ def test_cli_import_end_to_end(
         )
     (interim / "letters" / "2026-10-05" / "extracted.jsonl").write_text("\n".join(lines) + "\n")
     (man / "openfda-crl-2026-10-05.jsonl").write_text("\n".join(recs) + "\n")
+    quality = [
+        json.dumps(
+            {
+                "letter_id": lid,
+                "text_source": "openfda",
+                "text_sha256": c.letter.text_sha256,
+                "chars": len(c.letter.text),
+                "openfda_chars": len(c.letter.text),
+                "pdf_chars": None,
+                "redactions": 0,
+                "openfda_redactions": 0,
+                "ocr_pages": 0,
+                "pages": None,
+                "fully_redacted_pages": None,
+                "usable": True,
+            }
+        )
+        for lid, c in canonical().items()
+    ]
+    (man / "extraction-2026-10-05.jsonl").write_text("\n".join(quality) + "\n")
     (man / "references-2026-10-05.jsonl").write_text(
         "".join(r.model_dump_json() + "\n" for v in silver().values() for r in v)
     )

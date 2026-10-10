@@ -432,8 +432,44 @@ def test_cfr_short_parts_and_suffix(cat: Catalogs) -> None:
     assert (r.status, r.reason) == (S.UNRESOLVED, "section suffix not recognized")
 
 
-def test_cfr_part_list_of_another_title_is_not_split() -> None:
-    assert spans("40 CFR parts 210 and 211") == [("cfr", "40 CFR parts 210")]
+def test_cfr_part_list_of_another_title_inherits_the_title() -> None:
+    refs = find_references("40 CFR parts 210 and 211")
+    assert [(r.raw, r.match_text) for r in refs] == [
+        ("40 CFR parts 210", "40 CFR parts 210"),
+        ("211", "40 CFR 211"),
+    ]
+
+
+def test_cfr_continuations_each_checked() -> None:
+    assert spans("21 CFR 210.3 and 211.22") == [("cfr", "21 CFR 210.3"), ("cfr", "211.22")]
+    assert spans("21 CFR parts 210 and 211") == [("cfr", "21 CFR parts 210"), ("cfr", "211")]
+    assert spans("21 CFR 314.50(d), 314.81, and 601.2") == [
+        ("cfr", "21 CFR 314.50(d)"),
+        ("cfr", "314.81"),
+        ("cfr", "601.2"),
+    ]
+    assert spans("\u00a7\u00a7 314.50 and 314.94") == [
+        ("cfr", "\u00a7\u00a7 314.50"),
+        ("cfr", "314.94"),
+    ]
+    assert spans("21 CFR 211.22 or 211.25 through 211.28") == [
+        ("cfr", "21 CFR 211.22"),
+        ("cfr", "211.25"),
+        ("cfr", "211.28"),
+    ]
+    assert [r.match_text for r in find_references("21 CFR 210.3 and 211.22")] == [
+        "21 CFR 210.3",
+        "211.22",
+    ]
+
+
+def test_cfr_continuation_negatives() -> None:
+    assert spans("Table 3 and 4") == []
+    assert spans("21 CFR 314.50 and 21 CFR 601.2, 2024") == [
+        ("cfr", "21 CFR 314.50"),
+        ("cfr", "21 CFR 601.2"),
+    ]
+    assert spans("21 CFR 314.50 and 5.5 mg") == [("cfr", "21 CFR 314.50")]
 
 
 def test_ich_ocr_spacing_exact_offsets() -> None:

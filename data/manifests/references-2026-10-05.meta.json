@@ -16,8 +16,8 @@
     "601": "6e2c9acb683b31e65ffc3fa1a1455831929eac0f7ca51b8c9019e0e7bad96f8e",
     "610": "96f41c5d29e2a7618548d3362be05e2ba03bf509680476b5d493a53cf421801a"
   },
-  "ich_manifest_sha256": "11e9f6290475d0bcdb12566dd71e052de501bdd3456a7992dd6ec22457d10b68",
+  "ich_manifest_sha256": "9a32c968ccce66373ae83ce64194686b40b3dc1ce463ed95141269b8fe4a2f96",
   "letter_count": 448,
-  "record_count": 2886,
-  "manifest_sha256": "55096d885314f434bacdd1f9d48b531547834de61a8eebd9515ebbadf5691f31"
+  "record_count": 2895,
+  "manifest_sha256": "6eee7eb5241e1f426f88dabaf5eaca036203259a0267674ffe84c72eca1a16b1"
 }

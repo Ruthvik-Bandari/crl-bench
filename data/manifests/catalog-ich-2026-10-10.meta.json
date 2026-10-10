@@ -1,7 +1,7 @@
 {
   "source": "ich_seed",
   "discovery": "seed list verified against database.ich.org PDFs; admin.ich.org API probed (9 requests): bundles guideline, guideline_item, accordion and basic_page are empty, /nodes?bundle=page lists 121 pages capped at 10 per response with the guideline lists inside nested paragraphs, so it was not used",
-  "seed_sha256": "4cfc7de9066f97e0b5ea7debbaba08b2a447237189826f02c6854b465e8a04bf",
+  "seed_sha256": "5c1e1ac99f104323da10e078ed5b375b284cf3111e130a074174019ca50486da",
   "fetch_date": "2026-10-10",
   "letters_export_date": "2026-10-05",
   "cited_codes": [
@@ -29,29 +29,15 @@
     "Q6B",
     "S7B"
   ],
-  "record_count": 87,
-  "verified_count": 67,
+  "record_count": 90,
+  "verified_count": 84,
   "unverified": {
-    "E11(R1)": "E11%28R1%29%20Guideline_Step4_2017_1018.pdf: HTTP Error 404: Not Found; E11%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "E19": "E19_Step4_Guideline_2022_0916.pdf: HTTP Error 404: Not Found; E19_Guideline_Step4_2022_0916.pdf: HTTP Error 404: Not Found; E19_Guideline.pdf: HTTP Error 404: Not Found",
     "E20": "ICH_E20_Step2_Draft_Guideline_2025_0625.pdf: HTTP Error 404: Not Found",
-    "E2B(R3)": "E2B%28R3%29%20Step%204_Guideline_2013_0720.pdf: HTTP Error 404: Not Found; E2B%28R3%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "E2C(R2)": "E2C%28R2%29%20Guideline_Step4_2012_1214.pdf: HTTP Error 404: Not Found; E2C%28R2%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "E2D(R1)": "ICH_E2D%28R1%29_Step4_Guideline_2025_0915.pdf: HTTP Error 404: Not Found; E2D%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "E5(R1)": "E5%28R1%29%20Guideline.pdf: HTTP Error 404: Not Found; E5%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "M10": "M10_Step4_Guideline_2022_0524.pdf: HTTP Error 404: Not Found; M10_Guideline.pdf: HTTP Error 404: Not Found",
-    "M13A": "ICH_M13A_Step4_Guideline_2024_0723.pdf: HTTP Error 404: Not Found; M13A_Step4_Guideline_2024_0723.pdf: HTTP Error 404: Not Found; M13A_Guideline.pdf: HTTP Error 404: Not Found",
-    "M4(R4)": "M4_R4__Granularity_Document.pdf: HTTP Error 404: Not Found; M4_R4_Guideline.pdf: HTTP Error 404: Not Found; M4%28R4%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "M7(R1)": "M7_R1_Addendum_Step_4_31Mar2017.pdf: HTTP Error 404: Not Found; M7%28R1%29%20Guideline.pdf: HTTP Error 404: Not Found; M7%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
+    "E2B(R3)": "E2B_R3__Guideline.pdf: HTTP Error 404: Not Found",
+    "M4(R4)": "M4_R4__Guideline.pdf: code M4(R4) not on page 1",
     "Q1(R2)": "no candidate PDF in the seed",
-    "Q13": "ICH_Q13_Step4_Guideline_2022_0714.pdf: HTTP Error 404: Not Found; Q13_Guideline.pdf: HTTP Error 404: Not Found",
     "Q3B(R1)": "no candidate PDF in the seed",
-    "Q3C(R5)": "Q3C%28R5%29%20Step%204.pdf: HTTP Error 404: Not Found; Q3C_R5_Step4.pdf: HTTP Error 404: Not Found; Q3C%28R5%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "Q3C(R8)": "Q3C-R8_Guideline_Step4_2021_0422.pdf: HTTP Error 404: Not Found; Q3C%28R8%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "S11": "S11_Step4_Guideline_2020_0310.pdf: HTTP Error 404: Not Found; S11_Guideline.pdf: HTTP Error 404: Not Found",
-    "S12": "S12_Step4_Guideline_2023_0314.pdf: HTTP Error 404: Not Found; S12_Guideline.pdf: HTTP Error 404: Not Found",
-    "S1B(R1)": "S1B-R1_Step4_Guideline_2022_0715.pdf: HTTP Error 404: Not Found; S1B%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
-    "S6(R1)": "S6_R1_Guideline.pdf: HTTP Error 404: Not Found; S6%28R1%29%20Guideline.pdf: HTTP Error 404: Not Found; S6%28R1%29_Guideline.pdf: HTTP Error 404: Not Found"
+    "Q3C(R5)": "Q3C_R5_Guideline.pdf: HTTP Error 404: Not Found"
   },
-  "manifest_sha256": "11e9f6290475d0bcdb12566dd71e052de501bdd3456a7992dd6ec22457d10b68"
+  "manifest_sha256": "9a32c968ccce66373ae83ce64194686b40b3dc1ce463ed95141269b8fe4a2f96"
 }

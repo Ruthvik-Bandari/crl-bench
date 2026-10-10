@@ -202,8 +202,8 @@ is never evidence of a bad citation.
   there (no `data/raw` needed), hashes them and refuses unless they equal the CFR meta's
   `versions_sha256`; the inventory pins the sha of the history it actually loaded.
   `catalog cfr` writes no versions file (cache or committed copy) until its frozen checks pass.
-- **ICH**: metadata and hashes only (copyright; PDFs stay in git-ignored `data/raw/`). 87 entries,
-  67 verified, discovered via a live-verified seed list (the admin API did not expose the catalog).
+- **ICH**: metadata and hashes only (copyright; PDFs stay in git-ignored `data/raw/`). 90 entries,
+  84 verified (6 unverified: E20, E2B(R3), M4(R4), Q1(R2), Q3B(R1), Q3C(R5)), discovered via a live-verified seed list (the admin API did not expose the catalog).
 
 **Status semantics as implemented (D-003 refinements).**
 - CFR: titles other than 21 and parts outside the covered list are `unresolved`. A section absent
@@ -245,16 +245,16 @@ an OCR-tolerant and year-aware retry is future work. `resolve()` is pure (no I/O
 the full extracted text (`match_text`, never serialized); the stored `raw` is clipped to 120
 characters.
 
-**Inventory, export 2026-10-05**: 448 letters, 2,886 references
+**Inventory, export 2026-10-05**: 448 letters, 2,895 references
 (`data/manifests/references-2026-10-05.jsonl` plus `.meta.json`, which pins the sha256 of the
 FDA guidance, CFR (and its eCFR versions) and ICH catalogs, the letters manifest and the extraction
 meta; if any input changes, `references letters` refuses until deliberately re-frozen).
-- cfr 1,905: 1,841 resolved, 64 unresolved (58 part not covered, 4 before eCFR history (the
+- cfr 1,914: 1,847 resolved, 67 unresolved (61 part not covered, 4 before eCFR history (the
   reserved 314.120), 1 title not covered, 1 section suffix).
-- ich 67: 35 resolved, 27 ambiguous (bare codes with several revisions), 5 unresolved (unverified entry).
+- ich 67: 37 resolved, 27 ambiguous (bare codes with several revisions), 3 unresolved (unverified entry).
 - fda_guidance 549: 427 resolved, 122 unresolved (50 distinct strings; none ambiguous).
 - statute 365: 276 resolved, 89 unresolved (section not in the table).
-- Total: 2,579 resolved, 27 ambiguous, 280 unresolved.
+- Total: 2,587 resolved, 27 ambiguous, 281 unresolved.
 - verified_invalid: **0**.
 `reports/reference-resolution.md` (deterministic, aggregates only) lists the top 30 targets per kind
 and the "Retrieval corpus seed" (guidance and ICH targets cited by >= 2 letters, plus all cited CFR
@@ -277,3 +277,16 @@ sections), which seeds the retrieval corpus in the next PR.
   found none), which adds 25 statute references, all resolved to FD&C Act 505-1 (2,861 to 2,886
   references). No other statute row and no ICH row changed.
   21 CFR 314.120 left the Retrieval corpus seed (CFR seed 50 to 49 sections).
+
+- PR 4 Task 0 re-freeze (deliberate; the ICH catalog meta and the references meta were deleted and
+  rebuilt). ICH: real database.ich.org filenames were found through search and each passed live
+  verification (HTTP 200, `application/pdf`, code and title word on page 1); 14 entries flipped
+  to verified (E11(R1), E19, E2C(R2), E2D(R1), E5(R1), M10, M13A, M7(R1), Q13, Q3C(R8), S11, S12,
+  S1B(R1), S6(R1)) and M11, M4Q(R1) and E2F were added (87 to 90 entries, 67 to 84 verified). M4(R4)
+  stays unverified: its PDF exists but page 1 reads "M4", not "M4(R4)". The extractor now emits
+  each bare section or part number joined to a CFR citation by "and", ",", "or" or "through"
+  ("21 CFR 210.3 and 211.22"), inheriting title and part context; 9 references were added (2,886
+  to 2,895; 6 resolved, 3 unresolved for parts 25 and 680, which are not covered), none
+  `verified_invalid`. Two existing ICH rows went from unresolved to resolved because their
+  entries are now verified (crl-nda212156-20200518, crl-nda215559-20221223). Real letters: 0
+  `verified_invalid`.

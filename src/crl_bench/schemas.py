@@ -129,6 +129,14 @@ class CharSpan(_Model):
         return self
 
 
+class RedactionSpan(_Model):
+    """A FOIA exemption marker found in text, e.g. ``(b)(4)``. Not an LLM output model."""
+
+    span: CharSpan
+    exemption: NonEmptyStr  # "b" + digit + optional subpart in original case: "b4", "b7C"
+    raw: NonEmptyStr  # exact matched text, equal to text[span.start:span.end]
+
+
 class ExclusionReason(StrEnum):
     """Why a source record is kept in the manifest but left out of the study population."""
 

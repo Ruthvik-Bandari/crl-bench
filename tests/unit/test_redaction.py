@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from crl_bench.extract.redaction import find_redactions, is_fully_redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "under 505(b)(2) pathway",
+        "under 505 (b)(2) pathway",
+        "see 351(a) and 351(b)(2)",
+        "per 314.50(b)(4) requirements",
+        "see § 601.2(b)(1) for details",
+        "chain 314.50(d)(b)(1) here",
+        "section 3A(b)(4) here",
+    ],
+)
+def test_statute_references_are_not_redactions(text: str) -> None:
+    assert find_redactions(text) == []
+
+
+@pytest.mark.parametrize(
+    ("marker", "exemption"),
+    [
+        ("(b) (4)", "b4"),
+        ("(b)(4)", "b4"),
+        ("( b ) ( 4 )", "b4"),
+        ("(D) (4)", "b4"),
+        ("(6) (4)", "b4"),
+        ("(B)(5)", "b5"),
+        ("(h)(9)", "b9"),
+        ("(b)(6)", "b6"),
+        ("(b)(7)(C)", "b7C"),
+        ("(b) (7) (C)", "b7C"),
+        ("(b)(7)(F)", "b7F"),
+    ],
+)
+def test_markers_detected_with_exact_offsets(marker: str, exemption: str) -> None:
+    text = f"Your {marker} facility, and {marker}."
+    first = text.index(marker)
+    second = text.rindex(marker)
+    got = find_redactions(text)
+    assert [(r.span.start, r.span.end, r.exemption, r.raw) for r in got] == [
+        (first, first + len(marker), exemption, marker),
+        (second, second + len(marker), exemption, marker),
+    ]
+
+
+def test_ordinary_words_and_punctuation_before_marker_do_not_exclude() -> None:
+    for prefix in ("your ", "at ", "the ", ", ", ": ", "", "\n"):
+        assert len(find_redactions(f"{prefix}(b)(4)")) == 1
+
+
+def test_two_spaces_before_marker_breaks_statute_attachment() -> None:
+    assert len(find_redactions("section 505  (b)(4)")) == 1
+
+
+@given(st.text(alphabet="()bD450h6C7 \nxyz§.", max_size=80))
+def test_spans_match_raw_sorted_non_overlapping(text: str) -> None:
+    last_end = 0
+    for r in find_redactions(text):
+        assert text[r.span.start : r.span.end] == r.raw
+        assert r.span.start >= last_end
+        last_end = r.span.end
+
+
+def test_property_alphabet_actually_finds_markers() -> None:
+    assert find_redactions("x\n(b) (4)\n(D)(5)")
+
+
+def test_fully_redacted_page() -> None:
+    assert is_fully_redacted("Page 5 — STN 125713 — Dr. X\n(b) (4)\n")
+
+
+def test_not_fully_redacted_with_real_paragraph() -> None:
+    text = (
+        "We have completed our review and have the following comments about "
+        "your (b) (4) facility and its inspection history."
+    )
+    assert not is_fully_redacted(text)
+
+
+def test_not_fully_redacted_without_marker() -> None:
+    assert not is_fully_redacted("Page 5 — STN 125713 — Dr. X\n\n")
+    assert not is_fully_redacted("")

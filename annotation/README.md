@@ -35,8 +35,8 @@ uv run crl-bench annotate export-tasks --letters crl-nda212479-20211222,crl-bla1
 Many letters get no suggestions; segment these by hand.
 Only numbered items are proposed by default; `--headings` also proposes unnumbered discipline
 sections (coarse, often several findings). Sections headed "additional comments" or "not
-approvability issues" are skipped (codebook E9). `--letters` takes ids (repeat the option or comma-separate). `--split <name>` becomes available
-after `crl-bench gold split`. In the project, Import and upload the tasks JSON. Each task has the
+approvability issues" are skipped (codebook E9). `--letters` takes ids (repeat the option or comma-separate). `--split dev|test|sample|double` exports the
+letters of a split from `crl-bench gold split` and `crl-bench gold sample`. In the project, Import and upload the tasks JSON. Each task has the
 letter text, `letter_id`, `text_sha256` and a prediction (model_version `presegmenter-v2`, or
 `silver-refs-v1` when letter-cited references are attached). Predictions are rule-based
 suggestions: accept, edit or delete each one. What you submit is yours.
@@ -73,5 +73,6 @@ git-ignored (`annotation/exports/`); do not commit them.
 - Predictions in Label Studio are rule-based, not model output.
 - The 3 pilot gold-template letters are development-family letters: labels on them are not blind
   and never count in test-set numbers.
-- Nobody picks letters for double annotation; use `crl-bench gold split`.
+- Nobody picks letters for annotation or double annotation; use `crl-bench gold sample` (the
+  gold sample, ~80 letters) and its double list (20% of the sample).
 - If a rule seems wrong, write a note (rule id E1 to E9) rather than improvising.

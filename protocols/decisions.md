@@ -472,3 +472,42 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
 text-free scored fixture and a sha-pinned raw-cache tarball; a gold-input T2/T3 condition with a
 `#g<idx>` id namespace; a helper for missing (item, trial) pairs; scoring a non-empty closed-book
 `citation_ids` as fabricated; a T3-only `max_tokens` key (today T2 covers the T2+T3 call).
+
+### D-016 · 2026-10-10 · adopted: Gold sample, dev/test gold, canonical anchoring
+PR 5 (annotation). Task 5 appends the scoring definitions to this entry.
+
+1. **Splits.** `crl-bench gold split` (D-006, D-015 item 10) splits the 448 included usable
+   letters by family into dev and test, stratified by source_archive x text_source of each family's
+   majority stratum, seeded; the 10 development families are always dev. The split manifest is
+   frozen once annotation starts: re-running with other arguments refuses without `--force`.
+2. **Gold sample.** Annotating all 220 test letters would be about 2.75x the proposal's workload
+   (80 letters, 16 double-annotated, 50 to 55 hours). Ruthvik therefore annotates a fixed sample:
+   `crl-bench gold sample --letters 80`, a seeded, family-whole, stratified subset of the test
+   letters (`data/manifests/gold-sample-2026-10-05.json`). It is a prefix of a pre-drawn
+   `family_order` (families shuffled per stratum, strata interleaved by largest remainder), so any
+   prefix keeps the stratum proportions. **N = 80 is fixed before the main round.**
+3. **Double list.** Anish annotates the double list: round(0.2 x sample letters) per stratum,
+   drawn from the SAMPLE (never dev letters), seeded and recorded in the sample manifest.
+4. **Extension rule.** The sample may grow only with `--extend-to N`, which appends further
+   families from the same `family_order`, keeps every existing letter and double-list entry, and
+   records the extension in the manifest. It never redraws. An extension is a decision-log entry
+   made before any model output is scored on the added letters.
+5. **Dev gold and test gold are separate artifacts.** `gold freeze` writes
+   `gold-<v>-test.jsonl` (adjudicated, sample letters only) and optionally `gold-<v>-dev.jsonl`
+   (dev letters, no adjudication needed), refuses any letter in both, and `load_gold(version,
+   split)` has no "all": it re-checks letter ids against the split manifest, whose hash must
+   equal the one in the meta. Rows carry no split field.
+6. **Test-unannotated letters.** Test letters outside the sample have no gold. They may be used
+   only for gold-free metrics (for example citation validity); no gold-dependent number is
+   reported on them.
+7. **Anchoring.** The committed extraction manifest records `text_sha256` of every canonical
+   text. `load_canonical` compares the extracted row with that committed hash, and the freeze
+   records the extractor version, the extraction meta and manifest hashes and a digest of the
+   sorted (letter_id, text_sha256) pairs, and refuses if the meta no longer pins the manifest.
+   The manifest hash in the letters manifest is of the RAW openFDA text and is never compared
+   (D-013).
+8. **Freeze checks.** Every deficiency and FDA-request span matches its quote in the canonical
+   text; every disagreement `compute_agreement` finds on a double letter has a row in the
+   adjudication log whose `codebook_version` equals the codebook's; where the log has no row,
+   the adjudicated labels equal A1's; A2 is exactly the double list; every sample letter is
+   present. The freeze commit force-adds `data/gold/` and is tagged `gold-<v>`.

@@ -1,6 +1,6 @@
 # CRL-Bench annotation codebook
 
-Codebook v1.2.
+Codebook v1.3.
 
 <!-- Blocks between VERBATIM markers are hand-copied from <file>:<anchor>; to update, copy the
 source text, prefix each line with '> ', and run `pytest tests/unit/test_codebook.py`
@@ -240,9 +240,10 @@ kappa at least 0.5 on the pilot (M1) and at least 0.6 on the full double-annotat
    independently, then discuss every disagreement. These are development-family letters: labels on
    them, including this round, are not blind and never count in test-set numbers (D-015 item 10).
    Rule changes from the discussion are written into this codebook with a version bump.
-2. **Main round.** Ruthvik annotates all included usable letters. Anish annotates a random 20%
-   from `crl-bench gold split` (seeded, stratified by archive x text_source, excluding development
-   families). Nobody picks letters for double annotation.
+2. **Main round.** Ruthvik annotates the gold sample (`crl-bench gold sample`: about 80 letters,
+   family-whole, stratified by archive x text_source, drawn from test families only, seeded and
+   fixed before the main round, D-016). Anish annotates the double list (20% of the sample, drawn
+   from the sample, never development families). Nobody picks letters for either list.
 3. **Blindness.** Anish annotates only through Label Studio and must not open `reports/`,
    `annotation/pilot-reference-audit*.csv` or `runs/` before the freeze tag. Ruthvik must not open
    model outputs for any non-development letter before the freeze. Neither sees the other's labels

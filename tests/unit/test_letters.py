@@ -224,6 +224,29 @@ def _run_export(tmp_path: Path, page_rows: list[PageText]) -> ExtractionResult:
     )
 
 
+def test_extract_letters_ignores_stored_fully_redacted_flag(tmp_path: Path) -> None:
+    red = "Page 1\n(b) (4)\n"
+    body = "x" * 600
+    # Stored flags deliberately contradict the page text; the outcome must not depend on them.
+    honest = [page(1, red, redacted=True), page(2, body, redacted=False)]
+    flipped = [page(1, red, redacted=False), page(2, body, redacted=True)]
+    outcomes = []
+    for name, rows in (("a", honest), ("b", flipped)):
+        res = _run_export(tmp_path / name, rows)
+        ext = next(
+            ExtractedLetter.model_validate_json(line)
+            for line in res.extracted_path.read_text("utf-8").splitlines()
+            if json.loads(line)["letter_id"] == "l1"
+        )
+        qual = next(
+            ExtractionQuality.model_validate_json(line)
+            for line in res.manifest_path.read_text("utf-8").splitlines()
+            if json.loads(line)["letter_id"] == "l1"
+        )
+        outcomes.append((ext.fully_redacted_pages, qual.fully_redacted_pages, qual.usable))
+    assert outcomes[0] == outcomes[1] == ([1], 1, True)
+
+
 def test_quality_rows_and_report_have_no_text(tmp_path: Path) -> None:
     assert "text" not in ExtractionQuality.model_fields
     res = _run_export(tmp_path, [page(1, "PDFBODY " * 80)])

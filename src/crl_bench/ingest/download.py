@@ -15,7 +15,16 @@ from urllib.parse import urlparse
 from crl_bench import __version__
 from crl_bench.hashing import sha256_file
 
-ALLOWED_HOSTS = frozenset({"api.fda.gov", "download.open.fda.gov"})
+ALLOWED_HOSTS = frozenset(
+    {
+        "api.fda.gov",
+        "download.open.fda.gov",
+        "www.fda.gov",
+        "www.ecfr.gov",
+        "database.ich.org",
+        "admin.ich.org",
+    }
+)
 _CHUNK = 1 << 20
 _TIMEOUT_S = 120
 

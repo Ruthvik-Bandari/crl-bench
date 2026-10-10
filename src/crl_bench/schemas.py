@@ -194,7 +194,12 @@ class PdfSnapshotMeta(_Model):
 
 
 class PageText(_Model):
-    """Text of one PDF page and how it was obtained. One JSONL row per page, in page order."""
+    """Text of one PDF page and how it was obtained. One JSONL row per page, in page order.
+
+    ``fully_redacted`` is a provisional flag computed on the raw page text at extraction time.
+    It is not authoritative: ``extract letters`` ignores it and recomputes redaction from the
+    normalized page text.
+    """
 
     pdf_sha256: Sha256
     page_no: int = Field(ge=1)

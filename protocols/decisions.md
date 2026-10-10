@@ -290,3 +290,13 @@ sections), which seeds the retrieval corpus in the next PR.
   `verified_invalid`. Two existing ICH rows went from unresolved to resolved because their
   entries are now verified (crl-nda212156-20200518, crl-nda215559-20221223). Real letters: 0
   `verified_invalid`.
+- Fix round 1 (continuations). A continuation is flagged (`RawReference.continuation`, serialized)
+  and is never `verified_invalid`: an absent section or part resolves as `unresolved`
+  ("continuation not verifiable"). Continuations use only "and", ",", "or" and "through" (no
+  dashes), skip a number followed by a unit or quantity word (mg, mL, %, months, lots, ...), and a
+  part-only continuation may not be a 19xx or 20xx year. The inventory has 12 continuation
+  references (9 resolved, 3 unresolved); no status changed, only the new field was added to every
+  row. The ICH re-freeze also changed 9 ambiguous rows' candidate lists (counted from the data;
+  the review had estimated 6 and 3): bare M7 gained M7(R1) in 5 rows and bare Q3C gained Q3C(R8) in
+  4 rows. The 2 unresolved-to-resolved ICH rows are M7(R1) and S1B(R1). The ICH catalog code does
+  not count its fetch attempts; the Task 0 run used about 23 live fetches (not recorded in the meta).

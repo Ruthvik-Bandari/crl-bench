@@ -15,6 +15,7 @@ from crl_bench.references.resolve import (
     load_catalogs,
     normalize_title,
     resolve,
+    resolve_all,
     resolve_text,
 )
 from crl_bench.schemas import CharSpan, CitationStatus, GuidanceRecord, IchRecord, RawReference
@@ -141,7 +142,10 @@ def make_history(tmp_path: Path) -> EcfrHistory:
     (cache / "versions-title-21-part-601.json").write_bytes(
         _versions([("601.3", "2016-12-23", False)])
     )
-    return EcfrHistory(EcfrClient(tmp_path, opener=_boom), parts=(314, 601))  # type: ignore[arg-type]
+    (cache / "versions-title-21-part-201.json").write_bytes(
+        _versions([("201.17", "2016-11-29", False), ("201.18", "2016-11-29", False)])
+    )
+    return EcfrHistory(EcfrClient(tmp_path, opener=_boom), parts=(201, 314, 601))  # type: ignore[arg-type]
 
 
 def rec(gid: str, title: str, issued: str | None = None) -> GuidanceRecord:
@@ -737,3 +741,59 @@ def test_clipped_storage_copy_without_match_text_is_never_matched(cat: Catalogs)
     res = resolve(ref("fda_guidance", raw), D, cat)
     assert res.status is S.UNRESOLVED
     assert "clipped" in res.reason
+
+
+# ---- CFR continuations: measurements and years are not citations ---------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "21 CFR 314.50 and 600.9 mL",
+        "21 CFR 314.50, 12.5 mg",
+        "21 CFR 314.50 and 50.5 mg",
+    ],
+)
+def test_section_continuation_quantity_is_not_emitted(text: str, cat: Catalogs) -> None:
+    got = resolve_all(text, date(2024, 1, 1), cat)
+    assert [r.ref.raw for r in got] == ["21 CFR 314.50"]
+    assert [r.status for r in got] == [S.RESOLVED]
+
+
+@pytest.mark.parametrize(
+    "text, first",
+    [
+        ("21 CFR 314 and 2024", "21 CFR 314"),
+        ("21 CFR 314 \u2013 2024", "21 CFR 314"),
+        ("21 CFR 314 \u2014 25", "21 CFR 314"),
+        ("21 CFR Part 11 and 12 months", "21 CFR Part 11"),
+    ],
+)
+def test_part_continuation_year_dash_quantity_is_not_emitted(
+    text: str, first: str, cat: Catalogs
+) -> None:
+    got = resolve_all(text, date(2024, 1, 1), cat)
+    assert [r.ref.raw for r in got] == [first]
+    assert not any(r.ref.continuation for r in got)
+
+
+def test_continuation_never_verified_invalid(cat: Catalogs) -> None:
+    got = resolve_all("21 CFR 314.50 and 314.999", date(2024, 1, 1), cat)
+    assert [r.ref.continuation for r in got] == [False, True]
+    assert got[1].status is S.UNRESOLVED
+    assert got[1].reason == "continuation not verifiable"
+    # the same section cited in full keeps its D-003 status
+    assert resolve_all("21 CFR 314.999", date(2024, 1, 1), cat)[0].status is S.VERIFIED_INVALID
+
+
+def test_continuation_other_title_and_real_shape(cat: Catalogs) -> None:
+    other = resolve_all("40 CFR parts 210 and 211", D, cat)
+    assert [(r.ref.continuation, r.status, r.reason) for r in other] == [
+        (False, S.UNRESOLVED, "title not covered"),
+        (True, S.UNRESOLVED, "title not covered"),
+    ]
+    real = resolve_all("21 CFR 201.17 and 201.18", D, cat)
+    assert [(r.ref.raw, r.ref.continuation, r.status) for r in real] == [
+        ("21 CFR 201.17", False, S.RESOLVED),
+        ("201.18", True, S.RESOLVED),
+    ]

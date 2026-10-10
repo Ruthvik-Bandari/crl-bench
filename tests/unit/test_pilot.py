@@ -142,6 +142,7 @@ def _cfg() -> ModelConfig:
         params={"temperature": 0.7, "seed": 0},  # type: ignore[arg-type]
         supports_json_schema=True,
         context_window=16384,
+        task_max_tokens={"T1": 4096, "T2": 1024},
     )
 
 
@@ -251,9 +252,19 @@ def test_gold_letters_are_stratified_and_seeded() -> None:
     assert gold_letters(strata, 5) == got
 
 
-def test_task_max_tokens_comes_from_config_with_pilot_defaults() -> None:
-    from crl_bench.pilot import task_max_tokens
+def test_pilot_sends_per_task_max_tokens_and_keys_record_them(tmp_path: Path) -> None:
+    chosen, texts = _letters(1)
+    cfg = _cfg()
+    store = RunStore(tmp_path / "r")
+    seen: list[int] = []
 
-    assert (task_max_tokens(_cfg(), "T1"), task_max_tokens(_cfg(), "T2")) == (4096, 1024)
-    big = _cfg().model_copy(update={"task_max_tokens": {"T1": 8192}})
-    assert (task_max_tokens(big, "T1"), task_max_tokens(big, "T2")) == (8192, 1024)
+    class Spy(FakePilotProvider):
+        def complete(self, req: ChatRequest) -> ChatResponse:
+            seen.append(req.params["max_tokens"])
+            return super().complete(req)
+
+    run = run_pilot(Spy(), cfg, chosen, texts, store, 1, None)
+    assert seen[0] == 4096
+    assert set(seen[1:]) == {1024}
+    assert {r.key.params["max_tokens"] for r in run.t1_records.values()} == {4096}
+    assert {r.key.params["max_tokens"] for r in run.t23_records.values()} == {1024}

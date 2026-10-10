@@ -366,7 +366,7 @@ def test_single_trial_at_temperature_zero_is_allowed(tmp_path: Path) -> None:
 def test_no_seed_sends_no_seed_param(tmp_path: Path) -> None:
     p = FakeProvider([GOOD])
     _batch(p, RunStore(tmp_path), 1, _cfg(params={"temperature": 0.0}))
-    assert p.requests[0].params == {}
+    assert p.requests[0].params == {"max_tokens": 4096}  # budget only, no seed
 
 
 def test_abstain_empty_string_payload_validates() -> None:
@@ -528,6 +528,34 @@ def test_chars_per_token_sanity_flags_suspected_truncation(tmp_path: Path) -> No
         Condition.CLOSED_BOOK, "d9", long_fields, ClassificationMappingOutput, 0, store,
     )  # fmt: skip
     assert ok.status == "ok"
+
+
+def test_task_max_tokens_is_sent_keyed_and_drives_the_overflow_rule(tmp_path: Path) -> None:
+    cfg = _cfg(
+        params={"temperature": 0.7, "seed": 1, "max_tokens": 4096},
+        context_window=5000,
+        task_max_tokens={"T2": 1000},
+    )
+    store = RunStore(tmp_path)
+    p = FakeProvider([_resp(input_tokens=3999)])  # < 5000 - 1000 (not 5000 - 4096)
+    rec = _run(p, store, cfg=cfg)
+    assert rec.status == "ok"
+    assert p.requests[0].params["max_tokens"] == 1000
+    assert rec.key.params["max_tokens"] == 1000
+    over = _run(FakeProvider([_resp(input_tokens=4000)]), store, trial=1, cfg=cfg)
+    assert over.status == "error"
+    assert "max_tokens 1000" in (over.error_reason or "")
+
+
+def test_without_task_max_tokens_the_key_and_request_use_params_max_tokens(tmp_path: Path) -> None:
+    cfg = _cfg(params={"temperature": 0.7, "seed": 1, "max_tokens": 777})
+    p = FakeProvider([GOOD])
+    rec = _run(p, RunStore(tmp_path), cfg=cfg)
+    assert rec.key.params["max_tokens"] == 777
+    assert p.requests[0].params["max_tokens"] == 777
+    # a different output budget is a different cache entry
+    other = _cfg(params={"temperature": 0.7, "seed": 1, "max_tokens": 888})
+    assert _run(FakeProvider([GOOD]), RunStore(tmp_path), cfg=other).key != rec.key
 
 
 @pytest.mark.live

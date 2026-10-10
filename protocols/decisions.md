@@ -331,15 +331,20 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
 
    Reading: "verbatim" means tier 1, 2 or 2h (exact, whitespace-normalized, or modulo whole
    page-furniture lines such as Reference ID, "Page N" and agency address lines). After the
-   matcher fix no quote is unmatched in either run; every non-verbatim quote is explained by a
-   flagged model behavior. Before the 2h tier, v2 showed 12.2% no-match. The reviewer's cause
-   breakdown for those quotes: 2 pure header skip, 2 header skip plus another cause, 3 OCR repair
-   by the model, 2 silent elision, 1 punctuation, 0 hallucinated, all with at least 99%
-   ordered-token coverage of the letter.
-   Fidelity is therefore a tie after the matcher fix (82.1% v1, 81.6% v2), and v2 is kept because
-   it follows its own rules better: ellipses 3 to 0, header stitches 2 to 0. The T1 schema target
-   holds on 10 letters only; 10 is too few to call a rate. Deficiency counts depend on the unit
-   rule (item 8): v2 gives more, finer items.
+   matcher fix no quote is unmatched in either run (0 of 39 and 0 of 49); the 7 (v1) and 9 (v2)
+   tier-3 quotes are each explained by a flagged model behavior. The cause breakdown covers the
+   8 v2 no-match quotes of the round-1 report (16.3%, 8 of 49; an earlier draft said 12.2%, which
+   was an error): 2 pure header skip, 2 header skip plus another cause, 3 OCR repair by the model,
+   2 silent elision, 1 punctuation, 0 hallucinated, all with at least 99% ordered-token coverage
+   of the letter. These are counts of causes, not of distinct quotes: two quotes carry a header
+   skip plus another cause, so they appear under both.
+   Fidelity is a tie after the matcher fix: 82.1% (v1) vs 81.6% (v2) verbatim, 0% no-match for
+   both. v2 is kept because it emits no ellipses (the ellipsis flag falls from 1 quote to 0) and
+   it segments items more finely (49 deficiencies vs 39); that finer segmentation is better is
+   unproven without gold labels. The `header_stitch` flag is 0 in both reports because tier 2h
+   absorbs the header-skip quotes in both runs, so that is not a v2 improvement. The T1 schema
+   target holds on 10 letters only; 10 is too few to call a rate. Deficiency counts depend on
+   the unit rule (item 8).
    **Reference caveat.** Closed-book FDA guidance titles (v2: 16 rows, 15 not in the catalog;
    v1: 17 of 17) and ICH codes absent from the catalog (v2: 9) are reported as `unverifiable`,
    never as bad. The guidance catalog is current-only, so a title missing from it may be
@@ -391,7 +396,12 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    output cap). Full runs use the 32k entry `ollama-crl-qwen2.5-14b-32k`
    (`configs/ollama/crl-qwen2.5-14b-32k.Modelfile`, `num_ctx 32768`, `context_window: 32768`,
    per-task `task_max_tokens`: T1 8192, T2+T3 1024; vLLM equivalent `--max-model-len 32768`, see
-   `docs/HPC.md`). That entry is configured but not executed yet.
+   `docs/HPC.md`). That entry is configured but not executed yet. The per-task output budget
+   (`task_max_tokens`, keys T1 and T2) is applied by the runner, not the pilot: the effective
+   `max_tokens` (the task entry, else `params.max_tokens`) is sent with every request, drives the
+   overflow rule, and is recorded in the run key's params, so a different output budget is a
+   different cache entry. The 16k entry now states its budgets (`{T1: 4096, T2: 1024}`); its
+   cached pilot keys are unchanged.
 8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it; it restates the T1
    prompt, so annotators and the model segment the same way).**
    - A deficiency is one item as FDA presents it, usually a numbered or headed item. One numbered

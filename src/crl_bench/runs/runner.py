@@ -112,6 +112,14 @@ def _validate(output_model: type[BaseModel], text: str) -> str | None:
     return None
 
 
+def effective_max_tokens(cfg: ModelConfig, task: Task) -> int:
+    """Output budget for ``task``: ``task_max_tokens[task]`` if set, else ``params.max_tokens``.
+
+    It is sent with every request, bounds the input (context-overflow rule), and is part of the
+    run key's params, so changing the output budget never reuses a cached answer."""
+    return cfg.task_max_tokens.get(task.value, cfg.params.max_tokens)
+
+
 def build_key(
     cfg: ModelConfig,
     template: PromptTemplate,
@@ -126,6 +134,7 @@ def build_key(
     """``params`` = config params with the per-trial effective seed, plus ``trial_id``."""
     params: dict[str, float | int | str | bool | None] = {
         **cfg.params.model_dump(),
+        "max_tokens": effective_max_tokens(cfg, task),
         "seed": seed,
         "trial_id": trial_id,
     }
@@ -203,10 +212,13 @@ def execute_item(
     if hit is not None:
         return ItemOutcome(hit, cached=True, provider_calls=0)
 
+    max_tokens = effective_max_tokens(model_cfg, task)
     system = _system_for(model_cfg, template, output_model)
     user = render(template, **fields)
     schema = output_model.model_json_schema()
-    req_params = {} if seed is None else {"seed": seed}
+    req_params: dict[str, int] = {"max_tokens": max_tokens}
+    if seed is not None:
+        req_params["seed"] = seed
     calls: list[ChatResponse] = []
 
     def call(kind: CallKind, user_msg: str) -> ChatResponse | str:
@@ -235,10 +247,10 @@ def execute_item(
             log.warning("%s: ledger append failed: %s", tag, exc)
             return f"ledger append failed: {exc}"
         window = model_cfg.context_window
-        if window is not None and resp.input_tokens >= window - model_cfg.params.max_tokens:
+        if window is not None and resp.input_tokens >= window - max_tokens:
             return (
                 f"context overflow: {resp.input_tokens} input tokens >= context window "
-                f"{window} - max_tokens {model_cfg.params.max_tokens}; the prompt may have "
+                f"{window} - max_tokens {max_tokens}; the prompt may have "
                 "been truncated by the server"
             )
         chars = sum(len(v) for v in fields.values())

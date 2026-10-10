@@ -29,7 +29,13 @@ from crl_bench.providers.base import Provider
 from crl_bench.providers.config import ModelConfig
 from crl_bench.references.resolve import Catalogs
 from crl_bench.runs.ledger import Ledger, LedgerEntry
-from crl_bench.runs.runner import BatchItem, BatchSummary, build_key, run_batch
+from crl_bench.runs.runner import (
+    BatchItem,
+    BatchSummary,
+    build_key,
+    effective_max_tokens,
+    run_batch,
+)
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import (
     ClassificationMappingOutput,
@@ -46,18 +52,10 @@ from crl_bench.schemas import (
 DEFAULT_SEED: Final = 20261010
 T1_PROMPT: Final = "t1_extraction.v2"
 T23_PROMPT: Final = "t2t3_classify_map_closed.v1"
-T1_MAX_TOKENS: Final = 4096
-T23_MAX_TOKENS: Final = 1024
 SCHEMA_PASS_TARGET: Final = 0.95
 TASK_LABEL: Final = {Task.T1_EXTRACTION: "T1", Task.T2_CLASSIFICATION: "T2+T3"}
 PARAGRAPH_NOT_CHECKED: Final = "paragraph not checked"
 MAX_REASON_CHARS: Final = 120
-
-
-def task_max_tokens(cfg: ModelConfig, task: str) -> int:
-    """Per-task output budget: the config's ``task_max_tokens`` entry, else the pilot default."""
-    default = T1_MAX_TOKENS if task == "T1" else T23_MAX_TOKENS
-    return cfg.task_max_tokens.get(task, default)
 
 
 class SelectionError(ValueError):
@@ -284,12 +282,6 @@ class PilotRun:
     excluded: dict[str, str]  # letter_id -> reason, no T1 result (e.g. context overflow)
 
 
-def _with_max_tokens(cfg: ModelConfig, max_tokens: int) -> ModelConfig:
-    return cfg.model_copy(
-        update={"params": cfg.params.model_copy(update={"max_tokens": max_tokens})}
-    )
-
-
 def _seed(cfg: ModelConfig, trial: int) -> int | None:
     return None if cfg.params.seed is None else cfg.params.seed + trial
 
@@ -315,8 +307,6 @@ def run_pilot(
     version = provider.resolve_model_version()
     t1_template = load_prompt(t1_prompt, prompts_dir)
     t23_template = load_prompt(T23_PROMPT, prompts_dir)
-    cfg1 = _with_max_tokens(cfg, task_max_tokens(cfg, "T1"))
-    cfg23 = _with_max_tokens(cfg, task_max_tokens(cfg, "T2"))
 
     def lookup(
         c: ModelConfig, t: PromptTemplate, task: Task, item: BatchItem, trial: int
@@ -337,7 +327,7 @@ def run_pilot(
     t1_items = [BatchItem(c.letter_id, {"letter_text": texts[c.letter_id]}) for c in chosen]
     t1_summary = run_batch(
         provider,
-        cfg1,
+        cfg,
         t1_template,
         Task.T1_EXTRACTION,
         Condition.CLOSED_BOOK,
@@ -350,7 +340,7 @@ def run_pilot(
     t1_records: dict[tuple[str, int], RunRecord] = {}
     for item in t1_items:
         for trial in range(trials):
-            rec = lookup(cfg1, t1_template, Task.T1_EXTRACTION, item, trial)
+            rec = lookup(cfg, t1_template, Task.T1_EXTRACTION, item, trial)
             if rec is not None:
                 t1_records[(item.item_id, trial)] = rec
 
@@ -369,7 +359,7 @@ def run_pilot(
             deficiency_texts[item_id] = d.quote
     t23_summary = run_batch(
         provider,
-        cfg23,
+        cfg,
         t23_template,
         Task.T2_CLASSIFICATION,
         Condition.CLOSED_BOOK,
@@ -382,14 +372,14 @@ def run_pilot(
     t23_records: dict[tuple[str, int], RunRecord] = {}
     for item in t23_items:
         for trial in range(trials):
-            rec = lookup(cfg23, t23_template, Task.T2_CLASSIFICATION, item, trial)
+            rec = lookup(cfg, t23_template, Task.T2_CLASSIFICATION, item, trial)
             if rec is not None:
                 t23_records[(item.item_id, trial)] = rec
 
     keys: set[str] = set()
     for mc, t, task, items in (
-        (cfg1, t1_template, Task.T1_EXTRACTION, t1_items),
-        (cfg23, t23_template, Task.T2_CLASSIFICATION, t23_items),
+        (cfg, t1_template, Task.T1_EXTRACTION, t1_items),
+        (cfg, t23_template, Task.T2_CLASSIFICATION, t23_items),
     ):
         for item in items:
             for trial in range(trials):
@@ -503,10 +493,9 @@ def render_report(
         f"trial_id), trials {run.trials}"
     )
     w(f"- letters export {export}; selection seed {seed}; {len(run.candidates)} letters")
-    w(
-        f"- max_tokens: T1 {task_max_tokens(cfg, 'T1')}, T2+T3 {task_max_tokens(cfg, 'T2')}; "
-        f"context window {cfg.context_window}"
-    )
+    t1_budget = effective_max_tokens(cfg, Task.T1_EXTRACTION)
+    t23_budget = effective_max_tokens(cfg, Task.T2_CLASSIFICATION)
+    w(f"- max_tokens: T1 {t1_budget}, T2+T3 {t23_budget}; context window {cfg.context_window}")
     w(f"- prompt `{run.t1_template.name}` sha256 `{run.t1_template.sha256}`")
     w(f"- prompt `{run.t23_template.name}` sha256 `{run.t23_template.sha256}`")
     w("- cost: local model, no hosted API keys")
@@ -745,8 +734,8 @@ def render_report(
     window = cfg.context_window
     if window is not None:
         for task, mt in (
-            (Task.T1_EXTRACTION, task_max_tokens(cfg, "T1")),
-            (Task.T2_CLASSIFICATION, task_max_tokens(cfg, "T2")),
+            (Task.T1_EXTRACTION, effective_max_tokens(cfg, Task.T1_EXTRACTION)),
+            (Task.T2_CLASSIFICATION, effective_max_tokens(cfg, Task.T2_CLASSIFICATION)),
         ):
             mx = max((e.input_tokens for e in ents if e.task == task.value), default=0)
             w(

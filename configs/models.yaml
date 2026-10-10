@@ -40,6 +40,7 @@ ollama-crl-qwen2.5-14b-16k:
   supports_json_schema: true
   version_probe: ollama_digest
   context_window: 16384
+  task_max_tokens: {T1: 4096, T2: 1024}  # T2 covers the T2+T3 call
 
 # Full runs: 32k context (the longest letter needs about 10.4k input tokens and a T1 answer can
 # exceed 4096 tokens), so T1 gets 8192 output tokens. Create the model once with

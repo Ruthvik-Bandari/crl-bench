@@ -165,6 +165,7 @@ name = "crl-bench"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx2" },
     { name = "openai" },
     { name = "pillow" },
     { name = "pydantic" },
@@ -188,7 +189,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "openai", specifier = ">=3.28.0" },
+    { name = "httpx2", specifier = ">=2.13" },
+    { name = "openai", specifier = ">=3.28,<4" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "pydantic", specifier = ">=2.9,<3" },
     { name = "pypdfium2", specifier = ">=5.14.0" },

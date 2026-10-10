@@ -2,6 +2,9 @@
 
 Retries (429, 5xx, timeouts, connection errors, with backoff) are delegated to the SDK's
 ``max_retries``; other 4xx responses raise immediately.
+
+Errors wrapping SDK exceptions use ``from None`` so request headers (the Authorization
+key) are unreachable through ``__cause__``.
 """
 
 from __future__ import annotations
@@ -9,27 +12,30 @@ from __future__ import annotations
 import time
 from typing import Any
 
-import httpx2 as httpx
+import httpx2
 import openai
 
 from crl_bench.providers.base import ChatRequest, ChatResponse, ProviderError, ProviderTimeout
 from crl_bench.providers.config import ModelConfig
 
 _NO_KEY = "not-needed"  # the SDK requires a non-empty key; local servers ignore it
+_DIGEST_CHARS = 12
 
 
 class OpenAICompatibleProvider:
-    def __init__(self, config: ModelConfig, *, http_client: httpx.Client | None = None) -> None:
+    def __init__(self, config: ModelConfig, *, http_client: httpx2.Client | None = None) -> None:
         self._config = config
         self._key = config.resolve_api_key()
+        self._http = http_client or httpx2.Client(timeout=config.timeout_s)
         self._client = openai.OpenAI(
             base_url=config.base_url,
             api_key=self._key or _NO_KEY,
-            http_client=http_client,
+            http_client=self._http,
             timeout=config.timeout_s,
             max_retries=config.max_retries,
         )
         self.served_model_id: str | None = None
+        self.pinned_version: str | None = None  # digest/revision version, when available
 
     def __repr__(self) -> str:
         return f"OpenAICompatibleProvider(name={self._config.name!r})"
@@ -58,51 +64,87 @@ class OpenAICompatibleProvider:
         }
 
     def complete(self, req: ChatRequest) -> ChatResponse:
+        if self.served_model_id is None:
+            self.resolve_model_version()
         started = time.monotonic()
         try:
             resp = self._client.chat.completions.create(**self._body(req))
-        except openai.APITimeoutError as exc:
+        except openai.APITimeoutError:
             raise ProviderTimeout(
                 f"{self._config.name}: timed out after {self._config.timeout_s}s"
-            ) from exc
+            ) from None
         except openai.APIStatusError as exc:
             raise ProviderError(
                 self._scrub(f"{self._config.name}: HTTP {exc.status_code}: {exc.message}")
-            ) from exc
+            ) from None
         except openai.APIError as exc:
-            raise ProviderError(self._scrub(f"{self._config.name}: {exc.message}")) from exc
+            raise ProviderError(self._scrub(f"{self._config.name}: {exc.message}")) from None
         latency = time.monotonic() - started
         if not resp.choices:
             raise ProviderError(f"{self._config.name}: response has no choices")
         choice = resp.choices[0]
-        version = resp.model
-        if resp.system_fingerprint:
-            version = f"{version}@{resp.system_fingerprint}"
         usage = resp.usage
         return ChatResponse(
             text=choice.message.content or "",
             input_tokens=usage.prompt_tokens if usage else 0,
             output_tokens=usage.completion_tokens if usage else 0,
-            model_version=version,
+            model_version=self._version_for(resp),
             latency_s=latency,
             finish_reason=choice.finish_reason,
         )
 
+    def _version_for(self, resp: Any) -> str:
+        if self.pinned_version is not None:
+            return self.pinned_version
+        version = str(resp.model)
+        if resp.system_fingerprint:
+            version = f"{version}@{resp.system_fingerprint}"
+        return version
+
     def resolve_model_version(self) -> str:
-        """Query ``GET {base_url}/models`` once and record the served model id."""
+        """Pin the model identity once: query the server and record the version.
+
+        ``version_probe="ollama_digest"`` -> ``<model>@sha256:<12 hex>`` from ``/api/tags``.
+        Otherwise ``<model>@<revision>`` if configured. With neither, the version is
+        ``<response model>@<system_fingerprint>`` (when present), taken per response.
+        """
         if self.served_model_id is not None:
-            return self.served_model_id
+            return self.pinned_version or self.served_model_id
         try:
             ids = [m.id for m in self._client.models.list()]
-        except openai.APITimeoutError as exc:
-            raise ProviderTimeout(f"{self._config.name}: /models timed out") from exc
+        except openai.APITimeoutError:
+            raise ProviderTimeout(f"{self._config.name}: /models timed out") from None
         except openai.APIError as exc:
             raise ProviderError(
                 self._scrub(f"{self._config.name}: /models: {exc.message}")
-            ) from exc
+            ) from None
         if self._config.model not in ids:
             raise ProviderError(
                 f"{self._config.name}: server does not serve {self._config.model!r} (has {ids})"
             )
+        if self._config.version_probe == "ollama_digest":
+            digest = self._ollama_digest()[:_DIGEST_CHARS]
+            self.pinned_version = f"{self._config.model}@sha256:{digest}"
+        elif self._config.revision:
+            self.pinned_version = f"{self._config.model}@{self._config.revision}"
         self.served_model_id = self._config.model
-        return self.served_model_id
+        return self.pinned_version or self.served_model_id
+
+    def _ollama_digest(self) -> str:
+        root = self._config.base_url.rstrip("/")
+        root = root.removesuffix("/v1")
+        headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
+        try:
+            r = self._http.get(f"{root}/api/tags", headers=headers)
+            r.raise_for_status()
+            entries = r.json()["models"]
+        except httpx2.TimeoutException:
+            raise ProviderTimeout(f"{self._config.name}: /api/tags timed out") from None
+        except (httpx2.HTTPError, ValueError, KeyError, TypeError):
+            raise ProviderError(f"{self._config.name}: /api/tags failed or malformed") from None
+        for entry in entries:
+            if self._config.model in (entry.get("name"), entry.get("model")):
+                digest = entry.get("digest")
+                if isinstance(digest, str) and digest:
+                    return digest.removeprefix("sha256:")
+        raise ProviderError(f"{self._config.name}: {self._config.model!r} not in /api/tags")

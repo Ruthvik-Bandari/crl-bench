@@ -35,6 +35,10 @@ class ModelConfig(BaseModel):
     timeout_s: float = Field(default=300.0, gt=0)
     max_retries: int = Field(default=2, ge=0)
     supports_json_schema: bool = False
+    # How to pin the weights' identity: "ollama_digest" reads the digest from /api/tags.
+    version_probe: Literal["ollama_digest"] | None = None
+    # Explicit revision (e.g. a HF commit on vLLM); used when there is no probe.
+    revision: str | None = None
     # USD per million tokens; None means a local model, costing 0.0.
     price_in_per_mtok: float | None = Field(default=None, ge=0)
     price_out_per_mtok: float | None = Field(default=None, ge=0)

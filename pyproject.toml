@@ -11,7 +11,8 @@ authors = [
     { name = "Anish Indurthy" },
 ]
 dependencies = [
-    "openai>=3.28.0",
+    "httpx2>=2.13",
+    "openai>=3.28,<4",
     "pillow>=12.3.0",
     "pydantic>=2.9,<3",
     "pypdfium2>=5.14.0",

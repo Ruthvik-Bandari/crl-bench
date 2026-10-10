@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx2 as httpx
+import httpx2
 import pytest
 from pydantic import ValidationError
 
@@ -15,6 +15,7 @@ from crl_bench.providers.config import ModelConfig, load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 
 SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+MODELS_YAML = Path(__file__).resolve().parents[2] / "configs" / "models.yaml"
 REQ = ChatRequest(system="sys", user="usr", json_schema=SCHEMA)
 
 
@@ -50,19 +51,36 @@ def _ok(**over: Any) -> dict[str, Any]:
     return {**body, **over}
 
 
+DIGEST = "7cdf5a0187d5" + "0" * 52
+
+
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("openai._base_client.time.sleep", lambda _s: None)
+
+
 def _provider(
-    handler: Callable[[httpx.Request], httpx.Response], **over: Any
+    handler: Callable[[httpx2.Request], httpx2.Response], *, raw: bool = False, **over: Any
 ) -> OpenAICompatibleProvider:
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    """Build a provider. Unless ``raw``, /models and /api/tags get default answers."""
+
+    def routed(request: httpx2.Request) -> httpx2.Response:
+        if not raw and request.url.path.endswith("/models"):
+            return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+        if not raw and request.url.path == "/api/tags":
+            return httpx2.Response(200, json={"models": [{"name": "m1", "digest": DIGEST}]})
+        return handler(request)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(routed))
     return OpenAICompatibleProvider(_config(**over), http_client=client)
 
 
 def test_json_schema_request_body_and_parsing() -> None:
-    seen: list[httpx.Request] = []
+    seen: list[httpx2.Request] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        return httpx.Response(200, json=_ok())
+        return httpx2.Response(200, json=_ok())
 
     resp = _provider(handler, params={"temperature": 0.0, "max_tokens": 77, "seed": 3}).complete(
         REQ
@@ -90,9 +108,9 @@ def test_json_schema_request_body_and_parsing() -> None:
 def test_json_object_mode_and_request_param_override() -> None:
     bodies: list[dict[str, Any]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         bodies.append(json.loads(request.content))
-        return httpx.Response(200, json=_ok(system_fingerprint=None))
+        return httpx2.Response(200, json=_ok(system_fingerprint=None))
 
     resp = _provider(handler, supports_json_schema=False).complete(
         ChatRequest(system="s", user="u", json_schema=SCHEMA, params={"max_tokens": 9})
@@ -103,7 +121,7 @@ def test_json_object_mode_and_request_param_override() -> None:
 
 
 def test_missing_usage_defaults_to_zero() -> None:
-    p = _provider(lambda _r: httpx.Response(200, json=_ok(usage=None)))
+    p = _provider(lambda _r: httpx2.Response(200, json=_ok(usage=None)))
     resp = p.complete(REQ)
     assert (resp.input_tokens, resp.output_tokens) == (0, 0)
 
@@ -111,11 +129,11 @@ def test_missing_usage_defaults_to_zero() -> None:
 def test_retries_500_then_succeeds() -> None:
     calls: list[int] = []
 
-    def handler(_r: httpx.Request) -> httpx.Response:
+    def handler(_r: httpx2.Request) -> httpx2.Response:
         calls.append(1)
         if len(calls) == 1:
-            return httpx.Response(500, json={"error": {"message": "boom"}})
-        return httpx.Response(200, json=_ok())
+            return httpx2.Response(500, json={"error": {"message": "boom"}})
+        return httpx2.Response(200, json=_ok())
 
     assert _provider(handler).complete(REQ).text == '{"ok": true}'
     assert len(calls) == 2
@@ -124,9 +142,9 @@ def test_retries_500_then_succeeds() -> None:
 def test_400_raises_without_retry() -> None:
     calls: list[int] = []
 
-    def handler(_r: httpx.Request) -> httpx.Response:
+    def handler(_r: httpx2.Request) -> httpx2.Response:
         calls.append(1)
-        return httpx.Response(400, json={"error": {"message": "bad schema"}})
+        return httpx2.Response(400, json={"error": {"message": "bad schema"}})
 
     with pytest.raises(ProviderError, match="HTTP 400") as info:
         _provider(handler).complete(REQ)
@@ -135,15 +153,15 @@ def test_400_raises_without_retry() -> None:
 
 
 def test_timeout_raises_provider_timeout() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ReadTimeout("slow", request=request)
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("slow", request=request)
 
     with pytest.raises(ProviderTimeout):
         _provider(handler, max_retries=0).complete(REQ)
 
 
 def test_persistent_500_raises_provider_error() -> None:
-    p = _provider(lambda _r: httpx.Response(503, json={}), max_retries=0)
+    p = _provider(lambda _r: httpx2.Response(503, json={}), max_retries=0)
     with pytest.raises(ProviderError, match="HTTP 503"):
         p.complete(REQ)
 
@@ -153,9 +171,9 @@ def test_api_key_read_from_env_and_never_leaked(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("CRL_TEST_KEY", secret)
     auth: list[str] = []
 
-    def ok(request: httpx.Request) -> httpx.Response:
+    def ok(request: httpx2.Request) -> httpx2.Response:
         auth.append(request.headers["authorization"])
-        return httpx.Response(200, json=_ok())
+        return httpx2.Response(200, json=_ok())
 
     provider = _provider(ok, api_key_env="CRL_TEST_KEY")
     provider.complete(REQ)
@@ -166,8 +184,8 @@ def test_api_key_read_from_env_and_never_leaked(monkeypatch: pytest.MonkeyPatch)
     assert secret not in repr(provider)
 
     # An upstream error that echoes the key must be scrubbed from the ProviderError.
-    def echo(_r: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, json={"error": {"message": f"bad key {secret}"}})
+    def echo(_r: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(401, json={"error": {"message": f"bad key {secret}"}})
 
     with pytest.raises(ProviderError) as info:
         _provider(echo, api_key_env="CRL_TEST_KEY").complete(REQ)
@@ -184,9 +202,9 @@ def test_missing_env_var_error_names_variable_only(monkeypatch: pytest.MonkeyPat
 def test_no_key_sends_placeholder() -> None:
     auth: list[str] = []
 
-    def ok(request: httpx.Request) -> httpx.Response:
+    def ok(request: httpx2.Request) -> httpx2.Response:
         auth.append(request.headers["authorization"])
-        return httpx.Response(200, json=_ok())
+        return httpx2.Response(200, json=_ok())
 
     _provider(ok).complete(REQ)
     assert auth == ["Bearer not-needed"]
@@ -195,12 +213,12 @@ def test_no_key_sends_placeholder() -> None:
 def test_resolve_model_version_queries_models_once() -> None:
     calls: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         calls.append(request.url.path)
         data = [{"id": "other", "object": "model"}, {"id": "m1", "object": "model"}]
-        return httpx.Response(200, json={"object": "list", "data": data})
+        return httpx2.Response(200, json={"object": "list", "data": data})
 
-    p = _provider(handler)
+    p = _provider(handler, raw=True)
     assert p.resolve_model_version() == "m1"
     assert p.resolve_model_version() == "m1"
     assert calls == ["/v1/models"]
@@ -208,18 +226,156 @@ def test_resolve_model_version_queries_models_once() -> None:
 
 
 def test_resolve_model_version_rejects_unserved_model() -> None:
-    p = _provider(lambda _r: httpx.Response(200, json={"object": "list", "data": []}))
+    p = _provider(lambda _r: httpx2.Response(200, json={"object": "list", "data": []}), raw=True)
     with pytest.raises(ProviderError, match="does not serve"):
         p.resolve_model_version()
 
 
+def test_ollama_digest_probe_happy_path() -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/tags":
+            models = [
+                {"name": "other:1b", "model": "other:1b", "digest": "f" * 64},
+                {"name": "m1", "model": "m1", "digest": DIGEST},
+            ]
+            return httpx2.Response(200, json={"models": models})
+        if request.url.path.endswith("/models"):
+            return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+        return httpx2.Response(200, json=_ok())
+
+    p = _provider(handler, raw=True, version_probe="ollama_digest")
+    assert p.resolve_model_version() == "m1@sha256:7cdf5a0187d5"
+    resp = p.complete(REQ)
+    assert resp.model_version == "m1@sha256:7cdf5a0187d5"  # not the fp_abc fingerprint
+    assert paths.count("/api/tags") == 1  # resolved once, reused by complete()
+
+
+def test_complete_resolves_lazily_with_digest() -> None:
+    p = _provider(lambda _r: httpx2.Response(200, json=_ok()), version_probe="ollama_digest")
+    assert p.served_model_id is None
+    assert p.complete(REQ).model_version == "m1@sha256:7cdf5a0187d5"
+    assert p.served_model_id == "m1"
+
+
+def test_ollama_digest_probe_missing_model() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/tags":
+            return httpx2.Response(200, json={"models": [{"name": "zzz", "digest": "a" * 64}]})
+        return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+
+    p = _provider(handler, raw=True, version_probe="ollama_digest")
+    with pytest.raises(ProviderError, match="not in /api/tags"):
+        p.resolve_model_version()
+    assert p.served_model_id is None  # a failed probe is not "resolved"
+
+
+def test_ollama_digest_probe_http_failure() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/tags":
+            return httpx2.Response(500, json={})
+        return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+
+    p = _provider(handler, raw=True, version_probe="ollama_digest")
+    with pytest.raises(ProviderError, match="/api/tags failed"):
+        p.resolve_model_version()
+
+
+def test_revision_pins_version_without_probe() -> None:
+    p = _provider(lambda _r: httpx2.Response(200, json=_ok()), revision="abc123")
+    assert p.complete(REQ).model_version == "m1@abc123"
+
+
+def test_models_failures_are_provider_errors_and_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "sk-test-SECRET-123"  # noqa: S105
+    monkeypatch.setenv("CRL_TEST_KEY", secret)
+
+    def http_500(_r: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500, json={"error": {"message": f"echo {secret}"}})
+
+    def slow(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("slow", request=request)
+
+    with pytest.raises(ProviderError) as e1:
+        _provider(http_500, raw=True, api_key_env="CRL_TEST_KEY", max_retries=0).complete(REQ)
+    assert secret not in str(e1.value)
+    assert e1.value.__cause__ is None
+    with pytest.raises(ProviderTimeout) as e2:
+        _provider(slow, raw=True, api_key_env="CRL_TEST_KEY", max_retries=0).complete(REQ)
+    assert secret not in str(e2.value)
+
+
+def test_429_then_200_retries() -> None:
+    calls: list[int] = []
+
+    def handler(_r: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx2.Response(429, json={"error": {"message": "slow down"}})
+        return httpx2.Response(200, json=_ok())
+
+    assert _provider(handler).complete(REQ).text == '{"ok": true}'
+    assert len(calls) == 2
+
+
+def test_timeout_then_success() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx2.ReadTimeout("slow", request=request)
+        return httpx2.Response(200, json=_ok())
+
+    assert _provider(handler, max_retries=1).complete(REQ).text == '{"ok": true}'
+    assert len(calls) == 2
+
+
+def test_connection_error_is_provider_error_and_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "sk-test-SECRET-123"  # noqa: S105
+    monkeypatch.setenv("CRL_TEST_KEY", secret)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError(f"refused {secret}", request=request)
+
+    with pytest.raises(ProviderError) as info:
+        _provider(handler, api_key_env="CRL_TEST_KEY", max_retries=0).complete(REQ)
+    assert not isinstance(info.value, ProviderTimeout)
+    assert secret not in str(info.value)
+    assert info.value.__cause__ is None
+
+
+def test_empty_choices_raises() -> None:
+    p = _provider(lambda _r: httpx2.Response(200, json=_ok(choices=[])))
+    with pytest.raises(ProviderError, match="no choices"):
+        p.complete(REQ)
+
+
+def test_none_content_becomes_empty_text() -> None:
+    choice = {
+        "index": 0,
+        "message": {"role": "assistant", "content": None},
+        "finish_reason": "length",
+    }
+    resp = _provider(lambda _r: httpx2.Response(200, json=_ok(choices=[choice]))).complete(REQ)
+    assert resp.text == ""
+    assert resp.finish_reason == "length"
+
+
 def test_shipped_models_yaml_loads() -> None:
-    models = load_models(Path("configs/models.yaml"))
+    models = load_models(MODELS_YAML)
     assert set(models) == {"ollama-qwen2.5-14b", "ollama-llama3.1-8b"}
     for cfg in models.values():
         assert cfg.base_url == "http://localhost:11434/v1"
         assert cfg.api_key_env is None
         assert cfg.price_in_per_mtok is None
+        assert cfg.version_probe == "ollama_digest"
 
 
 def test_load_models_rejects_unknown_field(tmp_path: Path) -> None:
@@ -240,9 +396,9 @@ def test_model_config_rejects_bad_provider() -> None:
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("CRL_BENCH_LIVE") != "1", reason="set CRL_BENCH_LIVE=1")
 def test_live_ollama_json_schema() -> None:
-    cfg = load_models(Path("configs/models.yaml"))["ollama-qwen2.5-14b"]
+    cfg = load_models(MODELS_YAML)["ollama-qwen2.5-14b"]
     provider = OpenAICompatibleProvider(cfg)
-    assert provider.resolve_model_version() == "qwen2.5:14b"
+    assert provider.resolve_model_version() == "qwen2.5:14b@sha256:7cdf5a0187d5"
     resp = provider.complete(
         ChatRequest(
             system="Reply with JSON only.",
@@ -253,4 +409,5 @@ def test_live_ollama_json_schema() -> None:
     )
     assert json.loads(resp.text) == {"ok": True}
     assert resp.output_tokens > 0
-    assert resp.model_version.startswith("qwen2.5:14b")
+    assert resp.model_version == "qwen2.5:14b@sha256:7cdf5a0187d5"
+    print("live model_version:", resp.model_version)

@@ -71,7 +71,7 @@ def test_task_data_and_prediction_shape() -> None:
         "letter_id": "crl-syn-20200101",
         "text_sha256": sha256_text(TEXT),
         "presegment_mode": "numbered",
-        "presegment_version": "presegmenter-v1",
+        "presegment_version": "presegmenter-v2",
     }
     assert build_task(letter(), [], {}, headings=True)["data"]["presegment_mode"] == (
         "numbered+headings"

@@ -163,4 +163,17 @@ def test_numbered_proposals_over_the_real_letters_do_not_regress() -> None:
     total = 0
     for line in path.read_text("utf-8").splitlines():
         total += len(presegment(json.loads(line)["text"]))
-    assert total >= 1200  # 989 after the round-1 regression, 1292 before it
+    assert total >= 1200  # 989 after the round-1 regression, 1271, then 1399 with letterhead fix
+
+
+def test_letterhead_complete_response_closes_at_the_first_numbered_item() -> None:
+    # Title before the salutation, first deficiency has no discipline heading (nda209529-shaped).
+    t = (
+        "NDA 209529\nCOMPLETE RESPONSE\nAcme Pharma\nDear Ms. Smith:\n"
+        "We cannot approve this application in its present form.\nDeficiencies:\n"
+        "1. During a recent inspection our investigator observed objectionable conditions.\n"
+        "2. The drug substance is not adequately controlled.\n\n"
+        "SAFETY UPDATE\n\n1. Describe any significant changes.\n"
+    )
+    assert [s[:2] for s in spans(t)] == ["1.", "2."]
+    assert not any("Describe any significant" in s for s in spans(t))  # body sections still skip

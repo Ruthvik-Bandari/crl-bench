@@ -37,7 +37,7 @@ Only numbered items are proposed by default; `--headings` also proposes unnumber
 sections (coarse, often several findings). Sections headed "additional comments" or "not
 approvability issues" are skipped (codebook E9). `--letters` takes ids (repeat the option or comma-separate). `--split <name>` becomes available
 after `crl-bench gold split`. In the project, Import and upload the tasks JSON. Each task has the
-letter text, `letter_id`, `text_sha256` and a prediction (model_version `presegmenter-v1`, or
+letter text, `letter_id`, `text_sha256` and a prediction (model_version `presegmenter-v2`, or
 `silver-refs-v1` when letter-cited references are attached). Predictions are rule-based
 suggestions: accept, edit or delete each one. What you submit is yours.
 

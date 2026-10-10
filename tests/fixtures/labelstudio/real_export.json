@@ -312,7 +312,7 @@
    "letter_id": "crl-synthetic-a-20200304",
    "text_sha256": "12601b71aca873ac47b5b2387fd908c832b387602f5bf3cb7b7f151ed59286a5",
    "presegment_mode": "numbered",
-   "presegment_version": "presegmenter-v1"
+   "presegment_version": "presegmenter-v2"
   },
   "meta": {},
   "created_at": "2026-10-10T21:55:58.024335Z",
@@ -369,7 +369,7 @@
    "letter_id": "crl-synthetic-b-20200304",
    "text_sha256": "4d2e6bbf12b24c3375ab234a9c21c5d3b628d7e0bac3cc10d3524819911950ab",
    "presegment_mode": "numbered",
-   "presegment_version": "presegmenter-v1"
+   "presegment_version": "presegmenter-v2"
   },
   "meta": {},
   "created_at": "2026-10-10T21:55:58.024362Z",

@@ -203,7 +203,7 @@ def test_baseline_is_rebuilt_with_the_exported_mode_and_version(run: Run) -> Non
     t["data"]["presegment_version"] = "presegmenter-v0"
     with pytest.raises(AnnotationImportError, match="pre-segmenter presegmenter-v0"):
         run(t)
-    t["data"]["presegment_version"] = "presegmenter-v1"
+    t["data"]["presegment_version"] = "presegmenter-v2"
     # Mode is honored: with headings the rebuild also holds the unnumbered sections.
     from crl_bench.annotation.tasks import build_prediction
 
@@ -217,6 +217,100 @@ def test_baseline_is_rebuilt_with_the_exported_mode_and_version(run: Run) -> Non
     t["data"]["presegment_mode"] = "bogus"
     with pytest.raises(AnnotationImportError, match="presegment_mode"):
         run(t)
+
+
+HEADED = (
+    "Dear Sponsor:\n\nPRODUCT QUALITY\n\n"
+    "1. Your stability data do not support the shelf life, as required by 21 CFR 211.166.\n\n"
+    "NONCLINICAL\n\n"
+    "The nonclinical package has no impurity study, so a qualification under 21 CFR 314.50 is "
+    "needed.\n\nSincerely,\n"
+)
+
+
+def headed_task(mode: str) -> tuple[dict[str, Any], dict[str, CanonicalLetter], dict[str, Any]]:
+    """A task over HEADED where the annotator's one deficiency is the unnumbered NONCLINICAL
+    section, carrying the reference the pre-segmenter's heading mode proposes for it."""
+    from crl_bench.schemas import CharSpan, RawReference
+
+    lid = "crl-synthetic-headed-20200304"
+    letter = ExtractedLetter(
+        letter_id=lid,
+        text_source="openfda",
+        text=HEADED,
+        text_sha256=sha256_text(HEADED),
+        page_spans=[],
+        redactions=[],
+        fully_redacted_pages=None,
+        extractor_version="synthetic",
+    )
+    a = HEADED.index("21 CFR 211.166")
+    b = HEADED.index("21 CFR 314.50")
+    refs = {
+        lid: [
+            LetterReference(
+                ref=RawReference(
+                    kind="cfr", span=CharSpan(start=x, end=x + 14), raw=HEADED[x : x + 14]
+                ),
+                status=CitationStatus.RESOLVED,
+                targets=[HEADED[x : x + 14]],
+                reason="synthetic",
+                letter_id=lid,
+            )
+            for x in (a, b)
+        ]
+    }
+    start = HEADED.index("The nonclinical")
+    end = HEADED.index("is needed.") + len("is needed.")
+    value = {"start": start, "end": end, "text": HEADED[start:end]}
+    t = task_a()
+    t["data"].update(
+        {
+            "letter_id": lid,
+            "text": HEADED,
+            "text_sha256": letter.text_sha256,
+            "presegment_mode": mode,
+        }
+    )
+    t["predictions"] = [1]
+    t["annotations"][0]["result"] = [
+        {"id": "d", "from_name": "deficiency", "to_name": "text", "type": "labels",
+         "value": {**value, "labels": ["DEFICIENCY"]}},
+        {"id": "d", "from_name": "primary_category", "to_name": "text", "type": "choices",
+         "value": {**value, "choices": ["nonclinical"]}},
+        {"id": "d", "from_name": "references", "to_name": "text", "type": "textarea",
+         "value": {**value, "text": ["21 CFR 314.50 | named_in_letter"]}},
+    ]  # fmt: skip
+    return t, {lid: CanonicalLetter(letter, None)}, refs
+
+
+def test_each_recorded_presegment_mode_yields_its_own_origin_baseline() -> None:
+    from crl_bench.annotation.tasks import build_prediction
+
+    t, canon, refs = headed_task("numbered")
+    lid = t["data"]["letter_id"]
+    plain = build_prediction(HEADED, refs[lid], {}, headings=False)
+    heads = build_prediction(HEADED, refs[lid], {}, headings=True)
+    assert plain is not None
+    assert heads is not None
+    kinds = [r["value"]["text"][:12] for r in plain["result"] if r["type"] == "labels"]
+    hkinds = [r["value"]["text"][:12] for r in heads["result"] if r["type"] == "labels"]
+    assert plain != heads
+    assert kinds == ["1. Your stab"]
+    assert hkinds == ["1. Your stab", "The nonclini"]  # the headings baseline adds the section
+
+    origins = {}
+    for mode in ("numbered", "numbered+headings"):
+        task, canon, refs = headed_task(mode)
+        gold = parse_task(task, canon, "A1", fake_resolver, refs, {})
+        assert gold is not None
+        (d,) = gold.deficiencies
+        assert d.quote.startswith("The nonclinical")
+        origins[mode] = [r.origin for r in d.references]
+    assert origins == {
+        "numbered": ["annotator_added"],  # no numbered proposal covers the section
+        "numbered+headings": ["prediction_accepted"],
+    }
 
 
 def test_predictions_shown_but_not_rebuildable_fails_loudly() -> None:

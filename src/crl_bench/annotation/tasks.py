@@ -3,7 +3,7 @@
 Each task carries ``data = {text, letter_id, text_sha256}`` and one prediction whose regions are the
 rule-based pre-segmenter's DEFICIENCY proposals, with silver (letter-cited) references attached as
 per-region text where a cited reference lies inside a proposed region. Predictions are tagged
-``presegmenter-v1`` (regions only) or ``silver-refs-v1`` (regions with silver references), never a
+``presegmenter-v2`` (regions only) or ``silver-refs-v1`` (regions with silver references), never a
 model name. An annotator accepts, edits or deletes them; what they submit is theirs.
 """
 
@@ -35,7 +35,7 @@ NOTE = "note"
 ABSTAIN = "ABSTAIN"
 RELATION = "relation"
 
-PRESEGMENT_VERSION = "presegmenter-v1"  # bump when presegment.py changes what it proposes
+PRESEGMENT_VERSION = "presegmenter-v2"  # bump when presegment.py changes what it proposes
 MODEL_PRESEGMENTER = PRESEGMENT_VERSION
 MODE_NUMBERED = "numbered"
 MODE_HEADINGS = "numbered+headings"

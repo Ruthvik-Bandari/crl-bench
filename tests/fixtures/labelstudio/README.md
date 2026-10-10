@@ -11,6 +11,6 @@ Fixtures for the Label Studio import.
   UI writes, not clicked in the browser.
 
 Post-hoc edit (fix round 2): `data.presegment_mode` ("numbered") and `data.presegment_version`
-("presegmenter-v1") were added by hand to both tasks of `real_export.json`. The tasks were exported
+("presegmenter-v2") were added by hand to both tasks of `real_export.json`. The tasks were exported
 with the default mode, but the fields did not exist when Label Studio produced this file; the
 Label Studio round trip was not re-run.

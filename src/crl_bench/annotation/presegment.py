@@ -205,16 +205,31 @@ def _demote_embedded(lines: list[_Line]) -> list[_Line]:
     return out
 
 
-def _excluded_flags(lines: list[_Line]) -> list[bool]:
-    """Per line: True inside a standard-language section (``EXCLUDED_SECTIONS``)."""
+_SALUTATION = re.compile(r"Dear\b", re.IGNORECASE)
+
+
+def _excluded_flags(lines: list[_Line], text: str) -> list[bool]:
+    """Per line: True inside a standard-language section (``EXCLUDED_SECTIONS``).
+
+    A "COMPLETE RESPONSE" heading before the salutation is the letterhead title, not a section of
+    standard language: it closes at the first numbered item or discipline heading, so a letter whose
+    first deficiency has no discipline heading is still proposed.
+    """
     flags: list[bool] = []
     inside = False
+    letterhead = False  # inside the excluded section opened by a title before "Dear"
+    salutation_seen = False
     for ln in lines:
+        if _SALUTATION.match(text[ln.content_start : ln.content_end]):
+            salutation_seen = True
         if ln.kind in ("head", "disc"):
             h = (ln.heading or "").lower()
             inside = h in EXCLUDED_SECTIONS or bool(_NON_DEFICIENCY_HEADING.search(h))
+            letterhead = inside and h == "complete response" and not salutation_seen
         elif ln.kind == "close":
-            inside = False
+            inside = letterhead = False
+        elif ln.kind == "num" and letterhead:
+            inside = letterhead = False
         flags.append(inside)
     return flags
 
@@ -260,7 +275,7 @@ def presegment(text: str, *, headings: bool = False) -> list[Proposal]:
     ``headings=True`` (they are coarse and often hold several findings).
     """
     lines = _classify(text)
-    skip = _excluded_flags(lines)
+    skip = _excluded_flags(lines, text)
     items = _accepted_items(lines, skip)
     stops = {i for i, ln in enumerate(lines) if ln.kind in ("head", "disc", "sub", "close")} | items
     out: list[Proposal] = []

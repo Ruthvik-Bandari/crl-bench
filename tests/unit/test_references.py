@@ -18,6 +18,7 @@ from crl_bench.references.resolve import (
     resolve_text,
 )
 from crl_bench.schemas import CharSpan, CitationStatus, GuidanceRecord, IchRecord, RawReference
+from tests.conftest import CommittedGuidance
 
 S = CitationStatus
 
@@ -173,6 +174,10 @@ def ich(code: str, verified: bool = True) -> IchRecord:
 
 @pytest.fixture
 def cat(tmp_path: Path) -> Catalogs:
+    return build_cat(tmp_path)
+
+
+def build_cat(tmp_path: Path) -> Catalogs:
     return Catalogs(
         guidance=[
             rec(
@@ -528,36 +533,20 @@ def test_exact_title_wins_over_its_sibling(tmp_path: Path) -> None:
 def test_all_caps_query_still_matches(tmp_path: Path) -> None:
     cat = sibling_catalog(tmp_path, ["Formal Meetings Between FDA and Sponsors of PDUFA Products"])
     r = resolve_text("FORMAL MEETINGS BETWEEN FDA AND SPONSORS OF PDUFA PRODUCTS", D, cat)
-    assert r.status is S.RESOLVED
+    assert (r.status, r.targets) == (S.RESOLVED, ["g0"])
+    wrong = resolve_text("FORMAL MEETINGS BETWEEN FDA AND SPONSORS OF MDUFA PRODUCTS", D, cat)
+    assert wrong.status is S.UNRESOLVED
 
 
 def test_ich_map_is_precomputed(cat: Catalogs) -> None:
     assert cat.ich_by_code["Q1B"].code == "Q1B"
 
 
-def test_leave_one_out_over_committed_catalog_siblings(tmp_path: Path) -> None:
+def test_leave_one_out_over_committed_catalog_siblings(
+    tmp_path: Path, committed_guidance: CommittedGuidance
+) -> None:
     """Resolving one sibling's exact title with that sibling removed never yields the other."""
-    from difflib import SequenceMatcher
-
-    from crl_bench.catalogs.fda_guidance import load_guidance_records
-
-    manifest = Path(__file__).resolve().parents[2] / "data" / "manifests"
-    records = load_guidance_records(manifest)  # committed, offline
-    norm = [normalize_title(r.title) for r in records]
-    matcher = SequenceMatcher(autojunk=False)
-    pairs: list[tuple[int, int]] = []
-    for i, a in enumerate(norm):
-        matcher.set_seq2(a)
-        for j in range(i + 1, len(norm)):
-            if norm[j] == a:
-                continue  # draft/final twins: handled by the dated tie-break, not this test
-            matcher.set_seq1(norm[j])
-            if (
-                matcher.real_quick_ratio() >= 0.92
-                and matcher.quick_ratio() >= 0.92
-                and matcher.ratio() >= 0.92
-            ):
-                pairs.append((i, j))
+    records, pairs = committed_guidance.records, committed_guidance.sibling_pairs
     assert pairs, "the committed catalog is expected to contain sibling titles"
     history = make_history(tmp_path)
     bad: list[tuple[str, str]] = []
@@ -589,30 +578,14 @@ def _via_extractor(title: str, on: date | None, cat: Catalogs):  # type: ignore[
     return resolve(refs[0], on, cat)
 
 
-def _sibling_pairs(cat: Catalogs) -> list[tuple[GuidanceRecord, GuidanceRecord]]:
-    from difflib import SequenceMatcher
-
-    items = [(normalize_title(r.title), r) for r in cat.guidance]
-    matcher = SequenceMatcher(autojunk=False)
-    pairs = []
-    for i, (a, ra) in enumerate(items):
-        matcher.set_seq2(a)
-        for b, rb in items[i + 1 :]:
-            if a == b:
-                continue
-            matcher.set_seq1(b)
-            if (
-                matcher.real_quick_ratio() >= 0.92
-                and matcher.quick_ratio() >= 0.92
-                and matcher.ratio() >= 0.92
-            ):
-                pairs.append((ra, rb))
-    return pairs
-
-
-def test_leave_one_out_through_the_extractor(tmp_path: Path) -> None:
+def test_leave_one_out_through_the_extractor(
+    tmp_path: Path, committed_guidance: CommittedGuidance
+) -> None:
     cat = _committed_catalog(tmp_path)
-    pairs = _sibling_pairs(cat)
+    pairs = [
+        (committed_guidance.records[i], committed_guidance.records[j])
+        for i, j in committed_guidance.sibling_pairs
+    ]
     assert pairs
     byid = {r.guidance_id: r for r in cat.guidance}
     bad = []

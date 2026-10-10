@@ -45,8 +45,13 @@ def _manifest_sha(path: Path) -> str:
     return str(json.loads(path.read_text("utf-8"))["manifest_sha256"])
 
 
-def _input_meta(manifest_dir: Path, export: str, rows: list[LetterReference]) -> ReferencesMeta:
-    """The pinned inputs; counts and the manifest sha are filled in by the caller's rows."""
+def _input_meta(
+    manifest_dir: Path, export: str, rows: list[LetterReference], catalogs: Catalogs
+) -> ReferencesMeta:
+    """The pinned inputs; counts and the manifest sha are filled in by the caller's rows.
+
+    The eCFR versions sha is the one of the history actually loaded, not copied from a meta.
+    """
     guidance = sorted(manifest_dir.glob("catalog-fda-guidance-*.meta.json"))
     ich = sorted(manifest_dir.glob("catalog-ich-*.meta.json"))
     if len(guidance) != 1 or len(ich) != 1:
@@ -60,7 +65,7 @@ def _input_meta(manifest_dir: Path, export: str, rows: list[LetterReference]) ->
         extraction_meta_sha256=sha256_file(manifest_dir / f"extraction-{export}.meta.json"),
         guidance_manifest_sha256=_manifest_sha(guidance[0]),
         cfr_manifest_sha256=cfr["manifest_sha256"],
-        ecfr_versions_sha256=cfr["versions_sha256"],
+        ecfr_versions_sha256=dict(catalogs.ecfr.versions_sha256),
         ich_manifest_sha256=_manifest_sha(ich[0]),
         letter_count=len({r.letter_id for r in rows}),
         record_count=len(rows),
@@ -249,16 +254,16 @@ def _reason_key(item: tuple[tuple[str, str], int]) -> tuple[int, int, str]:
 
 
 def build_inventory(
-    raw_dir: Path,
+    catalog_dir: Path,
     manifest_dir: Path,
     interim_dir: Path,
     report_path: Path,
     export: str,
 ) -> InventoryResult:
     manifest_path, meta_path = inventory_paths(manifest_dir, export)
-    catalogs = load_catalogs(manifest_dir, raw_dir)
+    catalogs = load_catalogs(manifest_dir, catalog_dir)
     rows, letters = build_rows(manifest_dir, interim_dir, export, catalogs)
-    meta = _input_meta(manifest_dir, export, rows)
+    meta = _input_meta(manifest_dir, export, rows, catalogs)
     if meta_path.is_file():
         previous = ReferencesMeta.model_validate_json(meta_path.read_text("utf-8"))
         inputs = ReferencesMeta.model_fields.keys() - {"letter_count", "record_count"}

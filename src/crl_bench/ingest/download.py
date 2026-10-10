@@ -22,7 +22,6 @@ ALLOWED_HOSTS = frozenset(
         "www.fda.gov",
         "www.ecfr.gov",
         "database.ich.org",
-        "admin.ich.org",
     }
 )
 _CHUNK = 1 << 20

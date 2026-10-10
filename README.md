@@ -32,6 +32,29 @@ uv run crl-bench catalog ich           # verified ICH guideline catalog (metadat
 uv run crl-bench references letters    # resolve every citation in every letter; write the inventory and report
 ```
 
+## Reproducibility
+`make verify` and the citation resolver (`load_catalogs` + `resolve_text`, which PR 4 scores
+model output with) work on a clean clone: they read only committed files (`data/manifests/`,
+`data/catalogs/`, including the eCFR history in `data/catalogs/ecfr/`) and never touch the network.
+The git-ignored `data/raw/` and `data/interim/` are rebuilt from upstream.
+
+| command | clean clone | needs network | needs `data/interim` letters (PR 2 pipeline) |
+| --- | --- | --- | --- |
+| `make verify`, `crl-bench schemas check` | works offline | no | no |
+| `load_catalogs` / `resolve_text` / `resolve_all` | works offline | no | no |
+| `references letters` | no (needs the letters) | no | yes |
+| `ingest openfda`, `ingest pdfs` | no | yes (openFDA archives) | no |
+| `extract pages`, `extract letters` | no (needs `data/raw` PDFs and Tesseract) | no | produces them |
+| `catalog fda-guidance` | needs network | yes (reuses `data/raw` if its sha matches) | no |
+| `catalog ich` | needs network | yes (ICH PDFs; reuses `data/raw` if its sha matches) | yes |
+| `catalog cfr` | needs network | yes (eCFR; reuses `data/raw/ecfr` if cached) | yes |
+
+Upstream sources drift (FDA's guidance list changes, eCFR gets amended), and every catalog is
+frozen by a sha256 in its `.meta.json`. Re-fetching a catalog can therefore fail its frozen-sha
+check **by design**: the command stops before writing anything, and the fix is a deliberate
+re-freeze (delete the meta, rebuild, review the changed rows, record it in `protocols/decisions.md`),
+never an overwrite. A missing input prints one line naming the command that produces it.
+
 ## Layout
 ```
 src/crl_bench/   schemas (source of truth), hashing, CLI; pipeline stages land here

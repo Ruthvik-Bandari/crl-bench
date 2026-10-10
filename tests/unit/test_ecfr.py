@@ -159,3 +159,29 @@ def test_section_text_paragraph_labels() -> None:
         "(b)(1)",
     ]
     assert sec.paragraphs[0].text == "Letter. FDA will send one."
+
+
+def test_dates_after_the_fetch_date_clamp_to_it(tmp_path: Path) -> None:
+    fake = Fake()
+    for part in CFR_PARTS:
+        VERSIONS.setdefault(str(part), [version(f"{part}.1", "2016-12-23")])
+    h = EcfrHistory(client(tmp_path, fake), fetch_date=date(2026, 10, 10))
+    late = h.exists("314.50", date(2030, 1, 1))
+    assert (late.exists, late.clamped, late.after_freeze) == (True, True, True)
+    assert late.as_of == date(2026, 10, 10)
+    gone = h.exists("314.77", date(2030, 1, 1))  # absent: unknown, never False
+    assert (gone.exists, gone.after_freeze) == (None, True)
+    assert h.exists("314.77", date(2026, 10, 10)).exists is False  # the fetch date is not clamped
+    # without a fetch date there is no upper clamp
+    assert EcfrHistory(client(tmp_path, fake)).exists("314.77", date(2030, 1, 1)).exists is False
+
+
+def test_pending_versions_are_not_cached_until_committed(tmp_path: Path) -> None:
+    fake = Fake()
+    c = client(tmp_path, fake)
+    c.versions_bytes(208)
+    assert not (tmp_path / "ecfr").exists()
+    assert c.versions_bytes(208) == c.versions_bytes(208)  # held in memory, one request
+    assert len(fake.calls) == 1
+    c.commit_versions()
+    assert (tmp_path / "ecfr" / "versions-title-21-part-208.json").is_file()

@@ -12,7 +12,7 @@ a reference and a date, never a letter, so PR 4 can score model-generated citati
 from __future__ import annotations
 
 import re
-from collections import Counter
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from difflib import SequenceMatcher
@@ -24,7 +24,14 @@ from crl_bench.catalogs.ecfr import EcfrClient, EcfrError, EcfrHistory
 from crl_bench.catalogs.fda_guidance import load_guidance_records
 from crl_bench.catalogs.ich import load_ich_records
 from crl_bench.ingest.snapshot import SnapshotError
+from crl_bench.references.extract import (
+    CFR_PART_PATTERN,
+    CFR_SECTION_PATTERN,
+    STATUTE_PATTERN,
+    find_references,
+)
 from crl_bench.schemas import (
+    CfrCatalogMeta,
     CharSpan,
     CitationStatus,
     GuidanceRecord,
@@ -37,12 +44,14 @@ GUIDANCE_THRESHOLD = 0.92
 GUIDANCE_MARGIN = 0.02  # a winner must beat the runner-up by this much
 ICH_GAP = 5  # an unlisted ICH base number must exceed the family's catalog maximum by more
 _MAX_RAW = 120
+_MAX_QUERY = 2000  # a citation longer than this is never a title; bounds the normalization cache
 # FD&C and PHS Act sections that CRLs actually cite. Exact match only; anything else is unresolved.
 STATUTES: dict[str, str] = {
     "505": "FD&C Act 505",
     "505(b)(1)": "FD&C Act 505(b)(1)",
     "505(b)(2)": "FD&C Act 505(b)(2)",
     "505(j)": "FD&C Act 505(j)",
+    "505-1": "FD&C Act 505-1",  # REMS; the only hyphenated section in the table
     "351(a)": "PHS Act 351(a)",
     "351(k)": "PHS Act 351(k)",
     "502": "FD&C Act 502",
@@ -56,9 +65,14 @@ class Catalogs:
     ecfr: EcfrHistory
     ich: list[IchRecord]
     ich_by_code: dict[str, IchRecord] = field(init=False, repr=False, compare=False)
+    # Catalog-side matching data, computed once per catalog rather than once per query.
+    norm_titles: list[str] = field(init=False, repr=False, compare=False)
+    discs: list[frozenset[str]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "ich_by_code", {r.code: r for r in self.ich})
+        object.__setattr__(self, "norm_titles", [normalize_title(r.title) for r in self.guidance])
+        object.__setattr__(self, "discs", [discriminators(r.title) for r in self.guidance])
 
 
 class CatalogsMissingError(RuntimeError):
@@ -69,8 +83,12 @@ def _offline(url: str, headers: object) -> None:
     raise EcfrError(f"not cached: {url}")
 
 
-def load_catalogs(manifest_dir: Path, raw_dir: Path) -> Catalogs:
-    """Load every catalog offline; a missing piece names the command that creates it."""
+def load_catalogs(manifest_dir: Path, catalog_dir: Path) -> Catalogs:
+    """Load every catalog offline from committed files; a missing piece names its command.
+
+    The eCFR history is read from ``catalog_dir/ecfr`` and must hash to the ``versions_sha256``
+    pinned by the frozen CFR catalog meta; a tampered or drifted file raises ``SnapshotError``.
+    """
     try:
         guidance = load_guidance_records(manifest_dir)
     except (SnapshotError, OSError) as exc:
@@ -79,12 +97,33 @@ def load_catalogs(manifest_dir: Path, raw_dir: Path) -> Catalogs:
         ich = load_ich_records(manifest_dir)
     except (SnapshotError, OSError) as exc:
         raise CatalogsMissingError(f"{exc}; run `crl-bench catalog ich`") from exc
+    metas = sorted(manifest_dir.glob("catalog-cfr-*.meta.json"))
+    if len(metas) != 1:
+        raise CatalogsMissingError(
+            f"expected exactly one frozen CFR catalog meta in {manifest_dir}, found {len(metas)}; "
+            "run `crl-bench catalog cfr`"
+        )
+    meta = CfrCatalogMeta.model_validate_json(metas[0].read_text("utf-8"))
     try:
-        history = EcfrHistory(EcfrClient(raw_dir, opener=_offline))  # type: ignore[arg-type]
+        history = EcfrHistory(
+            EcfrClient(catalog_dir, opener=_offline),  # type: ignore[arg-type]
+            fetch_date=meta.fetch_date,
+        )
     except EcfrError as exc:
         raise CatalogsMissingError(
-            f"eCFR history is not cached ({exc}); run `crl-bench catalog cfr`"
+            f"eCFR history is missing from {catalog_dir / 'ecfr'} ({exc}); restore the committed "
+            "files or run `crl-bench catalog cfr`"
         ) from exc
+    if history.versions_sha256 != meta.versions_sha256:
+        changed = sorted(
+            p
+            for p in meta.versions_sha256.keys() | history.versions_sha256.keys()
+            if meta.versions_sha256.get(p) != history.versions_sha256.get(p)
+        )
+        raise SnapshotError(
+            f"eCFR history under {catalog_dir / 'ecfr'} does not match {metas[0].name} "
+            f"(parts {changed}); restore the committed files"
+        )
     return Catalogs(guidance, history, ich)
 
 
@@ -124,10 +163,11 @@ def _resolve_cfr(ref: RawReference, text: str, on: date | None, cat: Catalogs) -
         return _result(ref, CitationStatus.UNRESOLVED, [], "section suffix not recognized")
     if on is None:
         return _result(ref, CitationStatus.UNRESOLVED, [], "no date to evaluate eCFR history")
-    section = f"{part}.{rest}"
+    section = f"{part}.{rest.lstrip('0') or '0'}"  # "600.03" and "314.050" name 600.3, 314.50
     ex = cat.ecfr.exists(section, on)
     if ex.exists is None:
-        return _result(ref, CitationStatus.UNRESOLVED, [], "before eCFR history")
+        why = "after catalog freeze" if ex.after_freeze else "before eCFR history"
+        return _result(ref, CitationStatus.UNRESOLVED, [], why)
     if not ex.exists:
         return _result(
             ref,
@@ -136,6 +176,8 @@ def _resolve_cfr(ref: RawReference, text: str, on: date | None, cat: Catalogs) -
             "section absent from eCFR as of the given date",
         )
     reason = "paragraph not checked" if paras else "section exists in eCFR as of the given date"
+    if ex.after_freeze:
+        reason = "section exists in eCFR as of the catalog freeze (date after freeze)"
     return _result(ref, CitationStatus.RESOLVED, [f"21 CFR {section}"], reason)
 
 
@@ -239,29 +281,37 @@ def discriminators(title: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def _same_discriminators(query: str, candidate: str) -> bool:
-    cand = discriminators(candidate)
-    if any(c.islower() for c in query):
+def _same_discriminators(query: str, cand: frozenset[str]) -> bool:
+    """``cand`` is the catalog title's discriminators (computed on its original case)."""
+    if any(c.islower() for c in query) and any(c.isupper() for c in query):
         return discriminators(query) == cand
-    # An all-caps query carries no case signal: every discriminator of the candidate must
-    # at least appear among the query's words.
+    # A single-case query (all caps or all lowercase) carries no case signal, so the catalog
+    # side decides: every discriminator of the candidate must appear among the query's words
+    # (case-insensitively), and the query must not carry a digit token the candidate lacks.
     words = {w.casefold() for w in re.findall(r"[A-Za-z0-9]+", query)}
-    return all(d.removeprefix("rom:") in words for d in cand)
+    words |= {w[:-1] for w in words if w.endswith("s")}  # "ANDAs"
+    if not all(d.removeprefix("rom:").casefold() in words for d in cand):
+        return False
+    return all(w in cand for w in words if any(c.isdigit() for c in w))
 
 
 _STOPWORDS = frozenset(["the", "a", "an", "of", "for", "and", "or", "in", "on", "to", "with", "by"])
 
 
 def _only_stopwords_differ(query: str, candidate: str) -> bool:
-    """Same words, give or take articles/prepositions.
+    """Same words in the same order, give or take articles/prepositions.
 
     Similarity >= 0.92 alone cannot separate siblings that differ by one word ("Abbreviated" vs
     "Special 510(k) Program", "Allergic" vs "Nonallergic Rhinitis"); any other word difference
     leaves the title unresolved, which is never harmful.
     """
-    a, b = query.split(), candidate.split()
-    diff = (Counter(a) - Counter(b)) + (Counter(b) - Counter(a))
-    return all(w in _STOPWORDS for w in diff)
+    # Order matters: a transposed title ("Skin Bacterial Acute ...") is not the cited title.
+    return [w for w in query.split() if w not in _STOPWORDS] == [
+        w for w in candidate.split() if w not in _STOPWORDS
+    ]
+
+
+_FOOTNOTE = re.compile(r"(?<=[A-Za-z])\d{1,2}$")
 
 
 def _resolve_guidance(
@@ -269,20 +319,27 @@ def _resolve_guidance(
 ) -> ResolvedReference:
     # A "(YYYY)" in the title is part of it ("... Juice HACCP Regulation (2003)"): the year is a
     # discriminator, so dropping it to find a match would resolve to the undated sibling.
-    return _match_guidance(ref, text, on, cat)
+    res = _match_guidance(ref, text, on, cat)
+    if res.status is CitationStatus.UNRESOLVED and _FOOTNOTE.search(text):
+        # A footnote digit glued to the last word ("Products4"). Tried only after the title as
+        # written failed, so a title that really ends in digits still matches as itself.
+        retry = _match_guidance(ref, _FOOTNOTE.sub("", text), on, cat)
+        if retry.status is not CitationStatus.UNRESOLVED:
+            return retry
+    return res
 
 
 def _match_guidance(
     ref: RawReference, text: str, on: date | None, cat: Catalogs
 ) -> ResolvedReference:
+    text = text[:_MAX_QUERY]
     q = normalize_title(text)
     if len(q) < 8:
         return _result(ref, CitationStatus.UNRESOLVED, [], "title too short to match")
     matcher = SequenceMatcher(autojunk=False)
     matcher.set_seq2(q)  # seq2 statistics are cached across the catalog scan
-    cands: list[tuple[float, str, GuidanceRecord]] = []
-    for rec in cat.guidance:
-        t = normalize_title(rec.title)
+    cands: list[tuple[float, str, GuidanceRecord, frozenset[str]]] = []
+    for rec, t, disc in zip(cat.guidance, cat.norm_titles, cat.discs, strict=True):
         matcher.set_seq1(t)
         # Cheap upper bounds first; ratio() itself is the only authoritative score.
         if matcher.real_quick_ratio() < GUIDANCE_THRESHOLD:
@@ -291,10 +348,10 @@ def _match_guidance(
             continue
         score = matcher.ratio()
         if score >= GUIDANCE_THRESHOLD and _only_stopwords_differ(q, t):
-            cands.append((score, normalize_title(rec.title), rec))
+            cands.append((score, t, rec, disc))
     if not cands:
         return _result(ref, CitationStatus.UNRESOLVED, [], "no catalog title similar enough")
-    survivors = [c for c in cands if _same_discriminators(text, c[2].title)]
+    survivors = [c[:3] for c in cands if _same_discriminators(text, c[3])]
     if not survivors:
         return _result(
             ref, CitationStatus.UNRESOLVED, [], "similar titles differ in a distinguishing word"
@@ -324,16 +381,37 @@ def _match_guidance(
 
 # ---- statutes ------------------------------------------------------------------------------
 
-_STATUTE_SEC = re.compile(r"\d{3}[A-Za-z]?(?:\([A-Za-z0-9]+\))*")
+# A section number stands alone: no digit or hyphen on either side. The hyphen form ("505-1")
+# is read as one token and is accepted only when the statute table lists it.
+_STATUTE_SEC = re.compile(r"(?<![\d-])\d{3}(?:-\d+)?[A-Za-z]?(?:\([A-Za-z0-9]+\))*(?![\d-])")
+_FDC_ACT = re.compile(
+    r"FD&C|\bFDCA\b|Federal\s+Food,?\s+Drug,?\s+and\s+Cosmetic(?:\s+Act)?", re.IGNORECASE
+)
+_PHS_ACT = re.compile(r"\bPHS\b|Public\s+Health\s+Service", re.IGNORECASE)
+_KNOWN_ACT = re.compile(
+    r"Federal\s+Food,?\s+Drug,?\s+and\s+Cosmetic\s+Act|FD&C\s+Act|\bFDCA\b"
+    r"|Public\s+Health\s+Service\s+Act|PHS\s+Act",
+    re.IGNORECASE,
+)
+_ANY_ACT = re.compile(r"\b[A-Z][A-Za-z.&\- ]+ Act\b")
+_BARE_ACT = re.compile(r"\bthe\s+Act\b", re.IGNORECASE)
+_BARE_ACT_NAMES = frozenset(["The Act", "This Act", "That Act"])
 
 
 def _resolve_statute(ref: RawReference, text: str) -> ResolvedReference:
     m = _STATUTE_SEC.search(text)
     if m is None:
         return _result(ref, CitationStatus.UNRESOLVED, [], "no statute section found")
-    sec = m.group().casefold()
-    phs = bool(re.search(r"PHS|Public\s+Health", text))
-    target = STATUTES.get(sec)
+    others = [
+        a.group() for a in _ANY_ACT.finditer(_KNOWN_ACT.sub(" ", text))
+    ]  # any other named Act
+    if [a for a in others if a not in _BARE_ACT_NAMES]:
+        return _result(ref, CitationStatus.UNRESOLVED, [], "act not covered")
+    phs = _PHS_ACT.search(text) is not None
+    fdc = _FDC_ACT.search(text) is not None or (_BARE_ACT.search(text) is not None and not phs)
+    if phs == fdc:  # no act named, or both
+        return _result(ref, CitationStatus.UNRESOLVED, [], "act not identified")
+    target = STATUTES.get(m.group().casefold())
     if target is None or target.startswith("PHS") != phs:
         return _result(ref, CitationStatus.UNRESOLVED, [], "section not in the statute table")
     return _result(ref, CitationStatus.RESOLVED, [target], "statute table match")
@@ -356,30 +434,96 @@ def resolve(ref: RawReference, letter_date: date | None, catalogs: Catalogs) -> 
     return _resolve_statute(ref, text)
 
 
-_CFR_MARK = re.compile(r"C\.?\s*F\.?\s*R|§", re.I)
-_STATUTE_MARK = re.compile(r"(?:\bsections?\b|\bAct\b)", re.I)
+def resolve_all(text: str, on: date | None, catalogs: Catalogs) -> list[ResolvedReference]:
+    """Find every citation in free text and resolve each ("21 CFR 210.3 and 211.22")."""
+    return [resolve(ref, on, catalogs) for ref in find_references(text)]
+
+
+# ---- free-standing citation strings ---------------------------------------------------------
+
+_MD_LINK = re.compile(r"\[([^\[\]]+)\]\([^()\s]*\)")
+_LEAD_NOISE = re.compile(
+    r"^(?:see\s+|FDA\s+Guidance\s*:\s*|Guidance\s+for\s+Industry\s*:\s*)", re.I
+)
+_WRAPS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'", "“": "”"}
+_WRAPS |= {"\u2018": "\u2019", "\u00ab": "\u00bb"}
 _ICH_MARK = re.compile(r"\bICH\b", re.I)
+_STATUTE_FULL = re.compile(STATUTE_PATTERN.pattern, re.IGNORECASE)
+_LOOSE_STATUTE = re.compile(r"\b[Ss]ections?\s+\d{3}")
+
+
+def _unwrap(s: str) -> str:
+    """Drop one pair of brackets or quotes that encloses the whole string."""
+    if len(s) < 2 or _WRAPS.get(s[0]) != s[-1]:
+        return s
+    inner = s[1:-1]
+    if s[0] in "\"'":
+        return inner.strip() if s[0] not in inner else s
+    depth = 0
+    for ch in inner:
+        depth += ch == s[0]
+        depth -= ch == s[-1]
+        if depth < 0:  # the opening bracket closed early: not one enclosing pair
+            return s
+    return inner.strip() if depth == 0 else s
+
+
+def _clean(raw: str) -> str:
+    """Pre-normalize a free-standing citation: NFKC, no markdown/quotes/prefixes/trailing stops."""
+    s = unicodedata.normalize("NFKC", raw)
+    s = _MD_LINK.sub(r"\1", s)
+    s = re.sub(r"[*`]+", "", s)
+    s = re.sub(r"^(_+)(\S.*?)\1$", r"\2", s)  # _italic_ (a title may itself contain "_")
+    s = " ".join(s.split())
+    while True:
+        before = s
+        s = _unwrap(s)
+        s = _LEAD_NOISE.sub("", s).strip()
+        s = s.rstrip(".,;:").rstrip()
+        if s == before:
+            return s
 
 
 def classify(raw: str) -> str:
-    """Kind of a free-standing citation string. Needs an explicit marker, else a guidance title.
+    """Kind of a free-standing citation string.
 
-    CFR / C.F.R. / § means cfr; "ICH" (and a parsable code) means ich; "section"/"Act" with a
-    three-digit section number means statute. Bare "314.999", "E99" or "S 30" are guidance
-    strings, so they can never come out verified_invalid.
+    Only a string that is, whole, a CFR or statute citation (the extractor's own patterns,
+    after stripping "See", markdown, quotes and a trailing stop) is routed to ``cfr`` or
+    ``statute``; a guidance title that merely mentions "21 CFR 314.50" or "Section 503A ...
+    Act" is a guidance string. "ICH" with a parsable code means ich. Bare "314.999", "E99" or
+    "S 30" are guidance strings, so they can never come out verified_invalid.
     """
-    if _CFR_MARK.search(raw):
+    s = _clean(raw)
+    if CFR_SECTION_PATTERN.fullmatch(s) or CFR_PART_PATTERN.fullmatch(s):
         return "cfr"
-    if _ICH_MARK.search(raw):
+    if _STATUTE_FULL.fullmatch(s):
+        return "statute"
+    if _ICH_MARK.search(s):
         try:
-            normalize_ich_code(re.sub(r"\s+", "", _ICH_HEAD.sub("", raw, count=1)))
+            normalize_ich_code(re.sub(r"\s+", "", _ICH_HEAD.sub("", s, count=1)))
         except ValueError:
             pass
         else:
             return "ich"
-    if _STATUTE_MARK.search(raw) and re.search(r"\b\d{3}[A-Za-z]?\b", raw):
-        return "statute"
     return "fda_guidance"
+
+
+def _embedded_note(text: str, on: date | None, cat: Catalogs) -> str:
+    """How the CFR or statute citation inside an unresolved guidance string resolves."""
+    inner = [r for r in find_references(text) if r.kind in ("cfr", "statute")]
+    if inner:
+        ref = inner[0]
+    elif _LOOSE_STATUTE.search(text) and re.search(r"\bAct\b", text):
+        ref = RawReference(
+            kind="statute",
+            span=CharSpan(start=0, end=len(text)),
+            raw=text[:_MAX_RAW],
+            match_text=text,
+        )
+    else:
+        return ""
+    res = resolve(ref, on, cat)
+    return f"; embedded {ref.kind} citation {ref.raw[:60]!r}: {res.status.value} ({res.reason})"
 
 
 def resolve_text(
@@ -387,15 +531,30 @@ def resolve_text(
 ) -> ResolvedReference:
     """Resolve a citation string that did not come from a letter (e.g. a model's output).
 
-    ``raw`` is truncated to 120 characters only for the stored field; matching uses all of it.
+    ``raw`` is pre-normalized (see ``_clean``). It is truncated to 120 characters only for the
+    stored field; matching uses all of it. A string that is a guidance title which merely
+    contains a CFR or statute citation is matched as a guidance title, and the embedded
+    citation's status is added to ``reason`` without ever changing the status.
     """
-    text = raw.strip()
+    text = _clean(raw)
+    if not text:
+        ref = RawReference(
+            kind=kind or "fda_guidance",  # type: ignore[arg-type]
+            span=CharSpan(start=0, end=7),
+            raw="(empty)",
+        )
+        return _result(ref, CitationStatus.UNRESOLVED, [], "empty citation")
     kind = kind or classify(text)
-    stored = text[:_MAX_RAW].rstrip() or " "
+    stored = text[:_MAX_RAW].rstrip()
     ref = RawReference(
         kind=kind,  # type: ignore[arg-type]
         span=CharSpan(start=0, end=len(stored)),
         raw=stored,
         match_text=text,
     )
-    return resolve(ref, on, catalogs)
+    res = resolve(ref, on, catalogs)
+    if kind == "fda_guidance" and res.status is CitationStatus.UNRESOLVED:
+        note = _embedded_note(text, on, catalogs)
+        if note:
+            res = _result(ref, res.status, res.targets, res.reason + note)
+    return res

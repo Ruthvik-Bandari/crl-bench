@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
 
@@ -45,6 +45,34 @@ app.add_typer(references_app, name="references")
 SchemaDir = Annotated[Path, typer.Option(help="Directory holding the committed schemas.")]
 RawDir = Annotated[Path, typer.Option(help="Where raw downloads go (never committed).")]
 ManifestDir = Annotated[Path, typer.Option(help="Where committed manifests go.")]
+CatalogDir = Annotated[
+    Path, typer.Option(help="Committed catalog inputs (the eCFR history lives here).")
+]
+
+
+_PRODUCERS = (  # path fragment -> the command that produces that input
+    ("extracted.jsonl", "`crl-bench extract letters` (after `ingest pdfs` and `extract pages`)"),
+    ("data/interim", "`crl-bench extract letters` (after `ingest pdfs` and `extract pages`)"),
+    ("openfda-crl-pdfs", "`crl-bench ingest pdfs`"),
+    ("openfda-crl-", "`crl-bench ingest openfda`"),
+    ("extraction-", "`crl-bench extract letters`"),
+    ("catalog-fda-guidance", "`crl-bench catalog fda-guidance`"),
+    ("catalog-ich", "`crl-bench catalog ich`"),
+    ("catalog-cfr", "`crl-bench catalog cfr`"),
+    ("ecfr", "`crl-bench catalog cfr`"),
+)
+
+
+def _fail(exc: Exception, command: str) -> NoReturn:
+    """One-line error, no traceback; a missing file names the command that produces it."""
+    if isinstance(exc, FileNotFoundError) and exc.filename is not None:
+        path = str(exc.filename)
+        maker = next((cmd for frag, cmd in _PRODUCERS if frag in path), "the command that makes it")
+        message = f"{command}: missing input {path}; produce it with {maker}"
+    else:
+        message = f"{command}: {exc}"
+    typer.echo(" ".join(message.split()), err=True)
+    raise typer.Exit(code=1) from exc
 
 
 @ingest_app.command("openfda")
@@ -90,7 +118,10 @@ def catalog_fda_guidance(
     raw_dir: RawDir = Path("data/raw"), manifest_dir: ManifestDir = Path("data/manifests")
 ) -> None:
     """Snapshot FDA's official (current-only) guidance catalog."""
-    meta = ingest_fda_guidance(raw_dir, manifest_dir).meta
+    try:
+        meta = ingest_fda_guidance(raw_dir, manifest_dir).meta
+    except (SnapshotError, DownloadError, FileNotFoundError) as exc:
+        _fail(exc, "catalog fda-guidance")
     typer.echo(
         f"FDA guidance catalog {meta.fetch_date}: {meta.record_count} records "
         f"({meta.final_count} final, {meta.draft_count} draft), "
@@ -107,6 +138,7 @@ def catalog_cfr(
     interim_dir: Annotated[Path, typer.Option(help="Canonical letter text (never committed).")] = (
         Path("data/interim")
     ),
+    catalog_dir: CatalogDir = Path("data/catalogs"),
     letters_export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = (
         "2026-10-05"
     ),
@@ -114,11 +146,15 @@ def catalog_cfr(
     """Snapshot, as of each letter date, whether the CFR sections the letters cite exist."""
     try:
         res = build_cfr_catalog(
-            raw_dir, manifest_dir, interim_dir, letters_export, EcfrClient(raw_dir)
+            raw_dir,
+            manifest_dir,
+            interim_dir,
+            letters_export,
+            EcfrClient(raw_dir),
+            catalog_dir=catalog_dir,
         )
-    except (EcfrError, SnapshotError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
+    except (EcfrError, SnapshotError, DownloadError, FileNotFoundError) as exc:
+        _fail(exc, "catalog cfr")
     m = res.meta
     typer.echo(
         f"eCFR catalog for letters export {m.letters_export_date}: {len(m.parts)} parts, "
@@ -144,18 +180,17 @@ def catalog_ich(
     ),
 ) -> None:
     """Build the verified ICH guideline catalog; it must cover every code the letters cite."""
-    cited = {
-        code
-        for letter in included_letters(manifest_dir, interim_dir, letters_export)
-        for code in ich_codes_in(letter.text)
-    }
     try:
+        cited = {
+            code
+            for letter in included_letters(manifest_dir, interim_dir, letters_export)
+            for code in ich_codes_in(letter.text)
+        }
         meta, _ = build_ich_catalog(
             raw_dir, manifest_dir, seed, cited, date.fromisoformat(letters_export)
         )
-    except (IchCatalogError, SnapshotError, DownloadError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
+    except (IchCatalogError, SnapshotError, DownloadError, FileNotFoundError) as exc:
+        _fail(exc, "catalog ich")
     typer.echo(
         f"ICH catalog {meta.fetch_date}: {meta.record_count} codes, "
         f"{meta.verified_count} verified, "
@@ -167,7 +202,7 @@ def catalog_ich(
 
 @references_app.command("letters")
 def references_letters(
-    raw_dir: RawDir = Path("data/raw"),
+    catalog_dir: CatalogDir = Path("data/catalogs"),
     manifest_dir: ManifestDir = Path("data/manifests"),
     interim_dir: Annotated[Path, typer.Option(help="Canonical letter text (never committed).")] = (
         Path("data/interim")
@@ -179,10 +214,9 @@ def references_letters(
 ) -> None:
     """Resolve every citation in every included letter; write the inventory and report."""
     try:
-        res = build_inventory(raw_dir, manifest_dir, interim_dir, report_path, export)
-    except (CatalogsMissingError, SnapshotError, OSError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
+        res = build_inventory(catalog_dir, manifest_dir, interim_dir, report_path, export)
+    except (CatalogsMissingError, SnapshotError, DownloadError, FileNotFoundError) as exc:
+        _fail(exc, "references letters")
     by = Counter(r.status.value for r in res.rows)
     typer.echo(
         f"{res.meta.letter_count} letters, {res.meta.record_count} references: "

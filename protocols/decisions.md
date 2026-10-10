@@ -187,7 +187,18 @@ is never evidence of a bad citation.
 - **eCFR versioner**, point-in-time: title 21, parts 201, 208, 210, 211, 312, 314, 320, 600, 601, 610.
   History starts per part (2016-11-29 for 201, 208, 210, 211, 600, 601, 610; 2016-12-23 for 312, 314,
   320). A date before a part's own start is clamped to it and `exists` is `None` (unknown), never
-  absent. The CFR catalog has 1,309 (section, date) rows, all existing, 207 clamped.
+  absent; a date after the catalog's fetch date (2026-10-10) is likewise clamped to it
+  ("after catalog freeze"), so absence there is unresolved, never invalid. A section that existed
+  at the history start still resolves when its date is clamped. eCFR lists `[Reserved]` sections as
+  versions with `removed=false`; a version whose name contains "[Reserved]" counts as removed, and
+  range ids such as `610.11-610.11a` are never sections. The CFR catalog has 1,309 (section, date)
+  rows: 1,305 exist and 4 are unknown (the reserved 314.120 in 2002-2008 letters, clamped); 207 are
+  clamped.
+- **The eCFR history is committed and pinned**: the 10 versions files (public domain, about 164 KB)
+  live in `data/catalogs/ecfr/versions-title-21-part-<p>.json`. `load_catalogs` reads them from
+  there (no `data/raw` needed), hashes them and refuses unless they equal the CFR meta's
+  `versions_sha256`; the inventory pins the sha of the history it actually loaded.
+  `catalog cfr` writes no versions file (cache or committed copy) until its frozen checks pass.
 - **ICH**: metadata and hashes only (copyright; PDFs stay in git-ignored `data/raw/`). 87 entries,
   67 verified, discovered via a live-verified seed list (the admin API did not expose the catalog).
 
@@ -200,25 +211,47 @@ is never evidence of a bad citation.
   `verified_invalid` only for a base number beyond the family's catalog maximum + 5 (and the
   reference carries "ICH"); continuation-only codes ("ICH Q3D, M50") are never invalid;
   unverified entries are never targets. A bare code with several verified revisions is `ambiguous`.
+  ICH resolution is not date-aware: a catalog code (e.g. E6(R3)) resolves for any letter date.
 - FDA guidance is never `verified_invalid`. Statutes come from a small table (FD&C 505, 505(b)(1),
-  505(b)(2), 505(j), 502, 501(a)(2)(B); PHS 351(a), 351(k)); anything else is `unresolved`.
+  505(b)(2), 505(j), 505-1, 502, 501(a)(2)(B); PHS 351(a), 351(k)); anything else is `unresolved`.
+  Act matching: the section number must stand alone (no adjacent digit or hyphen; the hyphen form
+  exists only for the table's own `505-1`); an FD&C target needs "FD&C", "FDCA", "Federal Food,
+  Drug, and Cosmetic" or a bare "the Act" with no other Act named; a PHS target needs "PHS" or
+  "Public Health Service"; any other named Act ("Clean Air Act", "Social Security Act") gives
+  `unresolved` ("act not covered").
+- Free-standing strings (`resolve_text`, `classify`): only a string that is, whole, a CFR or statute
+  citation (the extractor's patterns, after stripping "See", markdown, quotes and a trailing stop)
+  is routed to `cfr`/`statute`. Everything else, including guidance titles that mention "21 CFR ..."
+  or "Section 503A ... Act", goes to guidance matching first; if that is unresolved, the embedded
+  citation's status is appended to `reason` and never changes the status. Input is pre-normalized
+  (NFKC, markdown and quote stripping, `[Title](url)`, leading "FDA Guidance:" /
+  "Guidance for Industry:" / "See", trailing `.,;:`, a glued footnote digit as a fallback only when
+  the title as written fails). Lowercase-only titles match case-insensitively; the acronym and
+  roman-numeral filter then uses the catalog title's own discriminators. CFR section numbers
+  with leading zeros are canonicalized (600.03 is 600.3). Empty input is `unresolved` ("empty
+  citation"). `resolve_all(text, on, catalogs)` resolves every citation `find_references` finds
+  in free text.
 
 **Guidance matching** is built for precision: difflib similarity >= 0.92 on normalized titles,
 then the discriminating-token filter (digits, roman numerals, acronyms) and a 0.02 margin over the
-runner-up, then the stopword-only-difference rule (the titles must be near-exact after
-normalization). OCR typos and year-suffixed titles ("... (2017)") therefore end up `unresolved`;
+runner-up. The stopword-only-difference rule (the titles must be near-exact after normalization)
+applies at the candidate stage, before the discriminator filter and the margin, not last. The
+non-stopword words must also come in the same order, so a transposed title is unresolved (a probe
+of 2,606 transposed real titles went from 1,282 resolved to 1). OCR typos and year-suffixed titles ("... (2017)") therefore end up `unresolved`;
 an OCR-tolerant and year-aware retry is future work. `resolve()` is pure (no I/O) and matches on
 the full extracted text (`match_text`, never serialized); the stored `raw` is clipped to 120
 characters.
 
-**Inventory, export 2026-10-05**: 448 letters, 2,861 references
+**Inventory, export 2026-10-05**: 448 letters, 2,886 references
 (`data/manifests/references-2026-10-05.jsonl` plus `.meta.json`, which pins the sha256 of the
 FDA guidance, CFR (and its eCFR versions) and ICH catalogs, the letters manifest and the extraction
 meta; if any input changes, `references letters` refuses until deliberately re-frozen).
-- cfr 1,905: 1,845 resolved, 60 unresolved (58 part not covered, 1 title not covered, 1 section suffix).
+- cfr 1,905: 1,841 resolved, 64 unresolved (58 part not covered, 4 before eCFR history (the
+  reserved 314.120), 1 title not covered, 1 section suffix).
 - ich 67: 35 resolved, 27 ambiguous (bare codes with several revisions), 5 unresolved (unverified entry).
-- fda_guidance 549: 424 resolved, 125 unresolved (52 distinct strings; none ambiguous).
-- statute 340: 251 resolved, 89 unresolved (section not in the table).
+- fda_guidance 549: 427 resolved, 122 unresolved (50 distinct strings; none ambiguous).
+- statute 365: 276 resolved, 89 unresolved (section not in the table).
+- Total: 2,579 resolved, 27 ambiguous, 280 unresolved.
 - verified_invalid: **0**.
 `reports/reference-resolution.md` (deterministic, aggregates only) lists the top 30 targets per kind
 and the "Retrieval corpus seed" (guidance and ICH targets cited by >= 2 letters, plus all cited CFR
@@ -229,5 +262,15 @@ sections), which seeds the retrieval corpus in the next PR.
 - The twin draft/final tie-break uses `issue_date` (the one dated on or before the letter date).
 - 0 `verified_invalid` in real letters is expected: FDA letters cite real authorities. The status is
   exercised by synthetic tests, not by this corpus.
-- The largest unresolved guidance group is the "Formal Meetings" family (PDUFA/BsUFA title
-  variants), which the precision-first matcher leaves unresolved.
+- The largest unresolved guidance group is the "Formal Meetings" family: mostly historical or
+  renamed titles absent from the current-only catalog (the PDUFA/BsUFA ambiguity), with OCR cases a
+  minority. The precision-first matcher leaves them unresolved.
+- Final-review re-freeze (deliberate; the CFR and references metas were deleted and rebuilt):
+  counts above are after it. Changed rows: the 4 reserved-section rows (21 CFR 314.120 in the
+  2002-2008 letters crl-nda021164-20020315, crl-nda021164-20040623, crl-nda021164-20071102 and
+  crl-nda022075-20080225) went from resolved to unresolved ("before eCFR history"), and 3
+  guidance references with a glued footnote digit ("Labeling for Biosimilar Products3" twice,
+  "... PDUFA Products4" once) went from unresolved to resolved. The extractor now reads the hyphenated REMS section "Section 505-1 of the FD&C Act" (before, it
+  found none), which adds 25 statute references, all resolved to FD&C Act 505-1 (2,861 to 2,886
+  references). No other statute row and no ICH row changed.
+  21 CFR 314.120 left the Retrieval corpus seed (CFR seed 50 to 49 sections).

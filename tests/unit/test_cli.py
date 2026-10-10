@@ -40,11 +40,14 @@ def test_references_letters_reports_missing_catalogs(tmp_path: Path) -> None:
             "letters",
             "--manifest-dir",
             str(tmp_path),
-            "--raw-dir",
+            "--catalog-dir",
             str(tmp_path),
             "--report-path",
             str(tmp_path / "r.md"),
         ],
     )
     assert result.exit_code == 1
+    assert "catalog fda-guidance" in result.stderr  # names the command that makes the input
+    assert "Traceback" not in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
     assert not (tmp_path / "r.md").exists()

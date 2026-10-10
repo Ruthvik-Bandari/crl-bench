@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 
@@ -57,20 +58,24 @@ def fake_inputs(manifests: Path) -> None:
 
 
 class Run:
+    catalogs: Catalogs
+
     def __init__(self, tmp_path: Path) -> None:
         self.manifests, self.interim = write_letters(tmp_path, LETTERS)
         fake_inputs(self.manifests)
-        self.raw = tmp_path / "raw"
+        self.catalog_dir = tmp_path / "catalogs"
         self.report = tmp_path / "r.md"
 
     def __call__(self) -> inventory.InventoryResult:
-        return build_inventory(self.raw, self.manifests, self.interim, self.report, EXPORT)
+        return build_inventory(self.catalog_dir, self.manifests, self.interim, self.report, EXPORT)
 
 
 @pytest.fixture
 def run(tmp_path: Path, cat: Catalogs, monkeypatch: pytest.MonkeyPatch) -> Run:  # noqa: F811
     monkeypatch.setattr(inventory, "load_catalogs", lambda m, r: cat)
-    return Run(tmp_path)
+    made = Run(tmp_path)
+    made.catalogs = cat
+    return made
 
 
 def test_rows_sorted_with_letter_id_and_no_match_text(cat: Catalogs, tmp_path: Path) -> None:  # noqa: F811
@@ -109,7 +114,11 @@ def test_report_sections_and_determinism(cat: Catalogs, tmp_path: Path) -> None:
     seed = report.split("## 7. Retrieval corpus seed")[1]
     assert "| Q1A(R2) |" in seed
     assert "21 CFR 314.50 | Content and format | 2 |" in seed
-    assert "20" + "26-" not in report  # no timestamps
+    assert not re.search(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", report)  # no timestamps
+
+
+def cat_versions_sha(run: Run) -> dict[str, str]:
+    return dict(run.catalogs.ecfr.versions_sha256)
 
 
 def test_inventory_freeze_and_rerun_is_byte_identical(run: Run) -> None:
@@ -121,6 +130,9 @@ def test_inventory_freeze_and_rerun_is_byte_identical(run: Run) -> None:
     assert (manifest.read_bytes(), meta.read_bytes(), run.report.read_bytes()) == before
     assert first.meta.record_count == len(first.rows) > 0
     assert first.meta.letter_count == 2
+    # the pinned eCFR sha comes from the loaded history, not from the cfr meta file
+    assert first.meta.ecfr_versions_sha256 == cat_versions_sha(run)
+    assert first.meta.ecfr_versions_sha256 != {"314": "0" * 64}  # what the fake meta file says
 
 
 def test_inventory_refuses_when_an_input_catalog_changes(run: Run) -> None:

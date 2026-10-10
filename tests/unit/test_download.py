@@ -49,6 +49,7 @@ class _Boom(io.BytesIO):
         "https://www.ecfr.gov.evil.com/api/x",
         "https://database.ich.org.evil.com/x.pdf",
         "https://admin.ich.org.evil.com/api/v1/nodes",
+        "https://admin.ich.org/api/v1/nodes?bundle=guideline",  # no longer allowed (unused)
         "https://ich.org/x.pdf",
         "http://www.fda.gov/files/x.json",
         "http://www.ecfr.gov/api/x",
@@ -73,7 +74,6 @@ def test_userinfo_does_not_change_the_real_host() -> None:
         "https://www.fda.gov/files/api/datatables/static/search-for-guidance.json",
         "https://www.ecfr.gov/api/versioner/v1/titles.json",
         "https://database.ich.org/sites/default/files/Q1A%28R2%29%20Guideline.pdf",
-        "https://admin.ich.org/api/v1/nodes?bundle=guideline",
     ],
 )
 def test_accepts_new_regulatory_hosts(url: str) -> None:

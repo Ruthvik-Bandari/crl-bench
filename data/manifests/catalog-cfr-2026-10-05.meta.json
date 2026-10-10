@@ -30,10 +30,10 @@
   "sections_cited": 53,
   "sections_needed": 44,
   "record_count": 1309,
-  "exists_count": 1309,
+  "exists_count": 1305,
   "absent_count": 0,
-  "unknown_count": 0,
+  "unknown_count": 4,
   "clamped_count": 207,
-  "texts_fetched": 47,
-  "manifest_sha256": "e14b5c1d49e3c4656fd47609f33b5e0c0a1257e77a362fb814ee48105b2dc394"
+  "texts_fetched": 46,
+  "manifest_sha256": "0d920f18024b843089c31a90ebb4f14d9245e650a5bb637d54d63868bfb80af9"
 }

@@ -477,10 +477,10 @@
 {"section_id":"314.110","as_of":"2026-07-09","clamped":false,"exists":true,"heading":"Complete response letter to the applicant.","xml_sha256":"f7c487ee241bd57f20416b9caa6c4b002976a85b7f0bd790771c021db3f9c2ec"}
 {"section_id":"314.110","as_of":"2026-07-21","clamped":false,"exists":true,"heading":"Complete response letter to the applicant.","xml_sha256":"f7c487ee241bd57f20416b9caa6c4b002976a85b7f0bd790771c021db3f9c2ec"}
 {"section_id":"314.110","as_of":"2026-08-07","clamped":false,"exists":true,"heading":"Complete response letter to the applicant.","xml_sha256":"f7c487ee241bd57f20416b9caa6c4b002976a85b7f0bd790771c021db3f9c2ec"}
-{"section_id":"314.120","as_of":"2002-03-15","clamped":true,"exists":true,"heading":"[Reserved]","xml_sha256":"6d9fb69831f31dabbb45b4215411602b9d1389bbea3a3e6a0d03bec3b86f270e"}
-{"section_id":"314.120","as_of":"2004-06-23","clamped":true,"exists":true,"heading":"[Reserved]","xml_sha256":"6d9fb69831f31dabbb45b4215411602b9d1389bbea3a3e6a0d03bec3b86f270e"}
-{"section_id":"314.120","as_of":"2007-11-02","clamped":true,"exists":true,"heading":"[Reserved]","xml_sha256":"6d9fb69831f31dabbb45b4215411602b9d1389bbea3a3e6a0d03bec3b86f270e"}
-{"section_id":"314.120","as_of":"2008-02-25","clamped":true,"exists":true,"heading":"[Reserved]","xml_sha256":"6d9fb69831f31dabbb45b4215411602b9d1389bbea3a3e6a0d03bec3b86f270e"}
+{"section_id":"314.120","as_of":"2002-03-15","clamped":true,"exists":null,"heading":null,"xml_sha256":null}
+{"section_id":"314.120","as_of":"2004-06-23","clamped":true,"exists":null,"heading":null,"xml_sha256":null}
+{"section_id":"314.120","as_of":"2007-11-02","clamped":true,"exists":null,"heading":null,"xml_sha256":null}
+{"section_id":"314.120","as_of":"2008-02-25","clamped":true,"exists":null,"heading":null,"xml_sha256":null}
 {"section_id":"314.125","as_of":"2002-03-15","clamped":true,"exists":true,"heading":"Refusal to approve an NDA.","xml_sha256":"bdc75de00d0c606063c571bdddccf5bb55de893697699aaa10b8fd7f97c5f918"}
 {"section_id":"314.125","as_of":"2004-06-23","clamped":true,"exists":true,"heading":"Refusal to approve an NDA.","xml_sha256":"bdc75de00d0c606063c571bdddccf5bb55de893697699aaa10b8fd7f97c5f918"}
 {"section_id":"314.125","as_of":"2007-11-02","clamped":true,"exists":true,"heading":"Refusal to approve an NDA.","xml_sha256":"bdc75de00d0c606063c571bdddccf5bb55de893697699aaa10b8fd7f97c5f918"}

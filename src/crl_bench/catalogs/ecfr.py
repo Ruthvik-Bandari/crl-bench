@@ -11,12 +11,12 @@ Parts outside ``CFR_PARTS`` are not covered at all: a reference into them can sa
 
 from __future__ import annotations
 
-import gzip
 import json
 import re
 import time
 import urllib.error
 import xml.etree.ElementTree as ET
+import zlib
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -34,6 +34,7 @@ BASE = "https://www.ecfr.gov/api/versioner/v1"
 CFR_PARTS: tuple[int, ...] = (201, 208, 210, 211, 312, 314, 320, 600, 601, 610)
 MIN_INTERVAL_S = 0.5
 _RETRIES = 3
+MAX_RESPONSE_BYTES = 20 * 1024 * 1024  # cap on one response, compressed and decompressed
 
 HeaderOpener = Callable[[str, Mapping[str, str]], AbstractContextManager[IO[bytes]]]
 
@@ -80,12 +81,14 @@ class Existence:
     as_of: date  # the date actually evaluated (the earliest history date when clamped)
     clamped: bool
     version_date: date | None  # date of the governing version; None when there is none
+    after_freeze: bool = False  # clamped because the date lies after the catalog fetch date
 
 
 @dataclass(frozen=True, slots=True)
 class _Version:
     date: date
-    removed: bool
+    removed: bool  # eCFR's own flag, or a "[Reserved]" name: a reserved section does not exist
+    name: str
 
 
 class EcfrClient:
@@ -106,6 +109,7 @@ class EcfrClient:
         self._sleep = sleep
         self._clock = clock
         self._last: float | None = None
+        self._pending: dict[str, bytes] = {}  # versions fetched but not yet written
 
     def _fetch(self, url: str) -> bytes:
         for attempt in range(_RETRIES):
@@ -116,7 +120,9 @@ class EcfrClient:
             self._last = self._clock()
             try:
                 with self._opener(url, {"Accept-Encoding": "gzip"}) as response:
-                    data = response.read()
+                    data = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise EcfrError(f"{url}: response exceeds {MAX_RESPONSE_BYTES} bytes")
             except urllib.error.HTTPError as exc:
                 if exc.code < 500 or attempt == _RETRIES - 1:
                     raise EcfrError(f"{url}: HTTP {exc.code}") from exc
@@ -126,21 +132,33 @@ class EcfrClient:
                     raise EcfrError(f"{url}: {exc}") from exc
                 self._sleep(2.0 * (attempt + 1))
             else:
-                return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+                return _gunzip(url, data) if data[:2] == b"\x1f\x8b" else data
         raise AssertionError("unreachable")  # pragma: no cover
 
-    def _cached(self, name: str, url: str) -> bytes:
+    def _cached(self, name: str, url: str, *, defer: bool = False) -> bytes:
         path = self._dir / name
         if path.is_file():
             return path.read_bytes()
+        if name in self._pending:
+            return self._pending[name]
         data = self._fetch(url)
-        atomic_write_bytes(path, data)
+        if defer:  # the caller commits it once its frozen-catalog checks have passed
+            self._pending[name] = data
+        else:
+            atomic_write_bytes(path, data)
         return data
 
     def versions_bytes(self, part: int) -> bytes:
+        """Versions of one part. A fetch is held in memory until ``commit_versions``."""
         return self._cached(
-            f"versions-title-21-part-{part}.json", f"{BASE}/versions/title-21.json?part={part}"
+            versions_name(part), f"{BASE}/versions/title-21.json?part={part}", defer=True
         )
+
+    def commit_versions(self) -> None:
+        """Write the versions fetched so far into the cache (after the frozen guard passed)."""
+        for name, data in self._pending.items():
+            atomic_write_bytes(self._dir / name, data)
+        self._pending.clear()
 
     def section_xml(self, as_of: date, section: str) -> bytes:
         part = part_of(section)
@@ -151,14 +169,34 @@ class EcfrClient:
         return parse_section(section_xml=self.section_xml(as_of, section), as_of=as_of)
 
 
+def versions_name(part: int) -> str:
+    return f"versions-title-21-part-{part}.json"
+
+
+def _gunzip(url: str, data: bytes) -> bytes:
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = inflater.decompress(data, MAX_RESPONSE_BYTES + 1)
+    except zlib.error as exc:
+        raise EcfrError(f"{url}: bad gzip data: {exc}") from exc
+    if len(out) > MAX_RESPONSE_BYTES:
+        raise EcfrError(f"{url}: decompressed response exceeds {MAX_RESPONSE_BYTES} bytes")
+    return out
+
+
 def _parse_versions(data: bytes) -> list[tuple[str, _Version]]:
     try:
         rows = json.loads(data)["content_versions"]
-        return [
-            (r["identifier"], _Version(date.fromisoformat(r["date"]), bool(r["removed"])))
-            for r in rows
-            if r.get("type") == "section"
-        ]
+        out: list[tuple[str, _Version]] = []
+        for r in rows:
+            ident = r["identifier"]
+            # "610.11-610.11a" is a range of sections, never a section a citation can name.
+            if r.get("type") != "section" or "-" in ident:
+                continue
+            name = str(r.get("name") or "")
+            removed = bool(r["removed"]) or "[reserved]" in name.casefold()
+            out.append((ident, _Version(date.fromisoformat(r["date"]), removed, name)))
+        return out
     except (KeyError, TypeError, ValueError) as exc:
         raise EcfrError(f"unexpected versions response: {exc!r}") from exc
 
@@ -171,13 +209,23 @@ class EcfrHistory:
     starts 2016-11-29, and a 314 section dated in between is unknown, not absent.
     """
 
-    def __init__(self, client: EcfrClient, parts: tuple[int, ...] = CFR_PARTS) -> None:
+    def __init__(
+        self,
+        client: EcfrClient,
+        parts: tuple[int, ...] = CFR_PARTS,
+        *,
+        fetch_date: date | None = None,
+    ) -> None:
         self.parts = parts
+        # A date after the fetch date is beyond what this history can say: it is clamped.
+        self.fetch_date = fetch_date
+        self.versions_raw: dict[int, bytes] = {}
         self.versions_sha256: dict[str, str] = {}
         self._by_section: dict[str, list[_Version]] = {}
         self.part_earliest: dict[int, date] = {}  # history starts at different dates per part
         for part in parts:
             raw = client.versions_bytes(part)
+            self.versions_raw[part] = raw
             self.versions_sha256[str(part)] = sha256_bytes(raw)
             for ident, version in _parse_versions(raw):
                 self._by_section.setdefault(ident, []).append(version)
@@ -199,15 +247,22 @@ class EcfrHistory:
         # Clamp per part: a date between the global earliest and this part's own earliest
         # history is still outside what eCFR can tell us about this part.
         earliest = self.part_earliest[part]
-        clamped = on < earliest
-        evaluated = earliest if clamped else on
+        evaluated = on
+        after_freeze = False
+        if on < earliest:
+            evaluated = earliest
+        elif self.fetch_date is not None and on > self.fetch_date:
+            evaluated, after_freeze = self.fetch_date, True
+        clamped = evaluated != on
         governing = [v for v in self._by_section.get(section, []) if v.date <= evaluated]
         if not governing:
-            return Existence(None if clamped else False, evaluated, clamped, None)
+            return Existence(None if clamped else False, evaluated, clamped, None, after_freeze)
         latest = governing[-1]
         if latest.removed:
-            return Existence(None if clamped else False, evaluated, clamped, latest.date)
-        return Existence(True, evaluated, clamped, latest.date)
+            return Existence(
+                None if clamped else False, evaluated, clamped, latest.date, after_freeze
+            )
+        return Existence(True, evaluated, clamped, latest.date, after_freeze)
 
     def structure(self, on: date) -> set[str]:
         """Section ids that exist as of ``on`` (clamped to the earliest history)."""

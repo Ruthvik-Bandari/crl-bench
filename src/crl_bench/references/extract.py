@@ -29,6 +29,11 @@ _CFR_SECTION = re.compile(
 _CFR_PART = re.compile(rf"({_CFR_PREFIX})\s*(?:parts?\s+)?{_NUM}", re.IGNORECASE)
 _CFR_PARTS = re.compile(rf"({_CFR_PREFIX})\s*parts?\s+({_NUM_LIST})", re.IGNORECASE)
 
+# Public aliases: ``resolve.classify`` routes a whole string to cfr/statute only when it
+# fullmatches the extractor's own patterns.
+CFR_SECTION_PATTERN = _CFR_SECTION
+CFR_PART_PATTERN = _CFR_PART
+
 _ICH_CODE = (
     r"[EQSM]\s?\d{1,3}(?:[A-Z](?![A-Za-z])|\s[A-Z](?=\s?\(\s?R\s?\d))?(?:\s?\(\s?R\s?\d\s?\))?"
 )
@@ -44,10 +49,12 @@ _ACT = (
     r"(?:Federal\s+Food,?\s+Drug,?\s+and\s+Cosmetic\s+Act|FD&C\s+Act|FDCA|"
     r"Public\s+Health\s+Service\s+Act|PHS\s+Act)"
 )
-_SECNUM = r"\d{3}[A-Z]?(?:\([A-Za-z0-9]+\))*"
+_SECNUM = r"\d{3}(?:-\d{1,2})?[A-Z]?(?:\([A-Za-z0-9]+\))*"
 _STATUTE = re.compile(
     rf"(?:[Ss]ections?\s+{_SECNUM}\s+of\s+the\s+{_ACT}|(?:FD&C|FDCA|PHS)\s+Act\s+[Ss]ections?\s+{_SECNUM})"
 )
+
+STATUTE_PATTERN = _STATUTE
 
 _GUIDANCE_TRIGGER = re.compile(
     r"(?i:(?:draft\s+)?(?:FDA(?:['\u2019]s)?\s+)?guidances?\s+(?:for\s+industry|entitled|titled)"

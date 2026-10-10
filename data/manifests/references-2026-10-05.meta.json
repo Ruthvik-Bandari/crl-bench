@@ -3,7 +3,7 @@
   "letters_manifest_sha256": "cd787c43b0557d22782d3dfc0f2aae40a697abdba5d137b9826c4e2303c00304",
   "extraction_meta_sha256": "6eea355cd766ed32966b51ecd8711774999901aa849d025ba1dc8aa7e5d05f6e",
   "guidance_manifest_sha256": "bc6926ffcad755582164315f2d34d7b04712cb5031ac6612462b809095ef652f",
-  "cfr_manifest_sha256": "e14b5c1d49e3c4656fd47609f33b5e0c0a1257e77a362fb814ee48105b2dc394",
+  "cfr_manifest_sha256": "0d920f18024b843089c31a90ebb4f14d9245e650a5bb637d54d63868bfb80af9",
   "ecfr_versions_sha256": {
     "201": "a7937c07151a33b1e8a05047d328b821ea34c7d603d961c0d2f2f06fed5d9d3d",
     "208": "54a6c3b5585064d417f08292c98a79d0d60c14378c35b6915781f25a0183fc55",
@@ -18,6 +18,6 @@
   },
   "ich_manifest_sha256": "11e9f6290475d0bcdb12566dd71e052de501bdd3456a7992dd6ec22457d10b68",
   "letter_count": 448,
-  "record_count": 2861,
-  "manifest_sha256": "96963ebc5be2b7f7c82c27008337eeedfc93afbf636e90a08a9aefeb7946b368"
+  "record_count": 2886,
+  "manifest_sha256": "55096d885314f434bacdd1f9d48b531547834de61a8eebd9515ebbadf5691f31"
 }

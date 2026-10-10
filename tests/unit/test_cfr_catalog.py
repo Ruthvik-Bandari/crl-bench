@@ -94,3 +94,47 @@ def test_catalog_rows_absent_and_clamped(tmp_path: Path) -> None:
         build_cfr_catalog(
             tmp_path / "raw", manifests2, interim2, EXPORT, quiet(tmp_path, Fake())
         )  # fmt: skip
+
+
+def test_versions_cache_is_written_only_after_the_frozen_guard_passes(tmp_path: Path) -> None:
+    for part in CFR_PARTS:
+        VERSIONS.setdefault(str(part), [version(f"{part}.1", "2016-12-23")])
+    manifests, interim = write_letters(tmp_path, [("a", date(2018, 5, 1), "21 CFR 314.50")])
+    catalog_dir = tmp_path / "catalogs"
+    build_cfr_catalog(
+        tmp_path / "raw", manifests, interim, EXPORT, quiet(tmp_path, Fake()),
+        today=date(2026, 10, 10), catalog_dir=catalog_dir,
+    )  # fmt: skip
+    committed = sorted(p.name for p in (catalog_dir / "ecfr").glob("versions-*.json"))
+    assert committed == [f"versions-title-21-part-{p}.json" for p in sorted(CFR_PARTS)]
+    assert (tmp_path / "raw" / "ecfr" / "versions-title-21-part-314.json").is_file()
+
+    # upstream drifted: a fresh cache, a changed history; the frozen meta refuses it and
+    # nothing at all (not even the versions cache) is written
+    VERSIONS["314"].append(version("314.50", "2025-01-01", removed=True))
+    try:
+        fresh_raw, fresh_catalogs = tmp_path / "raw2", tmp_path / "catalogs2"
+        drifted = EcfrClient(fresh_raw, Fake(), sleep=lambda _: None)
+        with pytest.raises(SnapshotError, match="versions changed"):
+            build_cfr_catalog(
+                fresh_raw, manifests, interim, EXPORT, drifted, catalog_dir=fresh_catalogs
+            )
+    finally:
+        VERSIONS["314"].pop()
+    assert not (fresh_raw / "ecfr").exists() or not list((fresh_raw / "ecfr").glob("versions-*"))
+    assert not fresh_catalogs.exists()
+
+
+def test_fetch_date_of_the_catalog_is_frozen_with_its_meta(tmp_path: Path) -> None:
+    for part in CFR_PARTS:
+        VERSIONS.setdefault(str(part), [version(f"{part}.1", "2016-12-23")])
+    manifests, interim = write_letters(tmp_path, [("a", date(2018, 5, 1), "21 CFR 314.50")])
+    first = build_cfr_catalog(
+        tmp_path / "raw", manifests, interim, EXPORT, quiet(tmp_path, Fake()),
+        today=date(2026, 10, 10),
+    )  # fmt: skip
+    again = build_cfr_catalog(
+        tmp_path / "raw", manifests, interim, EXPORT, quiet(tmp_path, Fake()),
+        today=date(2027, 1, 1),
+    )  # fmt: skip
+    assert first.meta.fetch_date == again.meta.fetch_date == date(2026, 10, 10)

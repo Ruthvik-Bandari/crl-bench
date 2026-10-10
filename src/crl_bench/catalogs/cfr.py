@@ -13,9 +13,11 @@ from crl_bench.catalogs.ecfr import (
     EcfrHistory,
     is_covered,
     parse_section,
+    versions_name,
 )
 from crl_bench.hashing import sha256_bytes, sha256_text
 from crl_bench.ingest.snapshot import SnapshotError, guard_frozen, to_jsonl, write_snapshot
+from crl_bench.io import atomic_write_bytes
 from crl_bench.schemas import CfrCatalogMeta, CfrCatalogRow
 
 _STEM = "catalog-cfr"
@@ -49,14 +51,23 @@ def build_cfr_catalog(
     client: EcfrClient,
     *,
     today: date | None = None,
+    catalog_dir: Path | None = None,
 ) -> CfrCatalogResult:
+    """Build (or verify against) the frozen CFR catalog.
+
+    Nothing is written until every guard has passed: not the manifest, not the meta, and not
+    the versions cache. Then the versions responses are cached under ``raw_dir`` and, when
+    ``catalog_dir`` is given, copied to ``catalog_dir/ecfr`` (the committed history that
+    ``load_catalogs`` reads).
+    """
     manifest_path, meta_path = catalog_paths(manifest_dir, export)
     previous = (
         CfrCatalogMeta.model_validate_json(meta_path.read_text("utf-8"))
         if meta_path.is_file()
         else None
     )
-    history = EcfrHistory(client)
+    fetch_date = previous.fetch_date if previous else (today or datetime.now(UTC).date())
+    history = EcfrHistory(client, fetch_date=fetch_date)
     if previous and previous.versions_sha256 != history.versions_sha256:
         raise SnapshotError(
             f"eCFR versions changed for frozen {meta_path.name}; nothing was written. "
@@ -115,7 +126,7 @@ def build_cfr_catalog(
     meta = previous or CfrCatalogMeta(
         source="ecfr_versioner",
         letters_export_date=date.fromisoformat(export),
-        fetch_date=today or datetime.now(UTC).date(),
+        fetch_date=fetch_date,
         parts=list(CFR_PARTS),
         earliest_history=history.earliest,
         versions_sha256=history.versions_sha256,
@@ -131,6 +142,10 @@ def build_cfr_catalog(
     )
     if len(rows) != meta.record_count:
         raise SnapshotError("CFR catalog row count differs from its frozen meta")
+    client.commit_versions()
+    if catalog_dir is not None:
+        for part, raw in history.versions_raw.items():
+            atomic_write_bytes(catalog_dir / "ecfr" / versions_name(part), raw)
     write_snapshot(manifest_path, manifest_text, meta_path, meta)
     return CfrCatalogResult(meta, rows, absent, unknown)
 

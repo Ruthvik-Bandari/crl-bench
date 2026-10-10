@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import random
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -20,7 +20,7 @@ from typing import Final
 from pydantic import BaseModel
 
 from crl_bench.evaluation.quotes import match_quote
-from crl_bench.hashing import cache_key
+from crl_bench.hashing import cache_key, canonical_json, sha256_text
 from crl_bench.io import atomic_write_text
 from crl_bench.pilot_refs import RefInput, RefRow, analyze_references
 from crl_bench.pilot_scored import (
@@ -445,47 +445,73 @@ def run_pilot(
 def expected_pilot_runs(
     letter_ids: Sequence[str],
     model: str,
+    model_version: str,
     trials: int,
     cache: ResponseCache,
     t1_prompt: str = T1_PROMPT,
     prompts_dir: Path | None = None,
+    texts: Mapping[str, str] | None = None,
 ) -> list[ExpectedRun]:
-    """Every (item, trial) a complete pilot has: T1 per letter, T2+T3 per deficiency.
+    """Every (item, trial) a complete pilot of this model version has: T1 per letter, T2+T3 per
+    deficiency.
 
-    T2+T3 items come from each letter's cached first-trial T1 output, so a letter whose T1 is
-    missing contributes only its T1 runs (its T2+T3 items are not knowable yet).
+    T2+T3 items come from each letter's first-trial T1 record of exactly ``model_version``, and
+    carry the input hash of the quote that record holds, so a record made from an edited quote
+    is missing. T1 input hashes are checked when ``texts`` (letter texts) are given. A letter
+    whose T1 is missing contributes only its T1 runs.
     """
     t1_sha = load_prompt(t1_prompt, prompts_dir).sha256
     t23_sha = load_prompt(T23_PROMPT, prompts_dir).sha256
     wanted = set(letter_ids)
-    n_def: dict[str, int] = {}
+    quotes: dict[str, list[str]] = {}
     for rec in cache.iter_records():
         k = rec.key
         if (
             k.task is Task.T1_EXTRACTION
             and k.model == model
+            and k.model_version == model_version
             and k.prompt_sha256 == t1_sha
             and k.item_id in wanted
             and k.trial_id == 0
-            and k.item_id not in n_def
+            and k.item_id not in quotes
         ):
             out = _parse_t1(rec)
             if out is not None:
-                n_def[k.item_id] = len(out.deficiencies)
+                quotes[k.item_id] = [d.quote for d in out.deficiencies]
     expected = [
-        ExpectedRun(lid, Task.T1_EXTRACTION, Condition.CLOSED_BOOK, model, t, t1_sha)
+        ExpectedRun(
+            lid,
+            Task.T1_EXTRACTION,
+            Condition.CLOSED_BOOK,
+            model,
+            t,
+            model_version,
+            t1_sha,
+            None if texts is None else _input_sha({"letter_text": texts[lid]}),
+        )
         for lid in letter_ids
         for t in range(trials)
     ]
     expected += [
         ExpectedRun(
-            model_item_id(lid, i), Task.T2_CLASSIFICATION, Condition.CLOSED_BOOK, model, t, t23_sha
+            model_item_id(lid, i),
+            Task.T2_CLASSIFICATION,
+            Condition.CLOSED_BOOK,
+            model,
+            t,
+            model_version,
+            t23_sha,
+            _input_sha(deficiency_item(model_item_id(lid, i), q).fields),
         )
         for lid in letter_ids
-        for i in range(1, n_def.get(lid, 0) + 1)
+        for i, q in enumerate(quotes.get(lid, []), 1)
         for t in range(trials)
     ]
     return expected
+
+
+def _input_sha(fields: Mapping[str, str]) -> str:
+    return sha256_text(canonical_json(dict(fields)))
 
 
 class OfflineIncompleteError(ValueError):
@@ -493,14 +519,17 @@ class OfflineIncompleteError(ValueError):
 
 
 def discover_model_version(
-    store: RunStore, cfg: ModelConfig, t1_template: PromptTemplate, letter_ids: Sequence[str]
+    cache: ResponseCache, model: str, t1_template: PromptTemplate, letter_ids: Sequence[str]
 ) -> str:
-    """The model_version of the cached T1 records for this alias, prompt and selection."""
+    """The model_version of the cached T1 records for this alias, prompt and selection.
+
+    Shared by ``pilot --offline`` and ``runs missing``: refuses when there are none or several.
+    """
     wanted = set(letter_ids)
     versions = {
         r.key.model_version
-        for r in store.cache.iter_records()
-        if r.key.model == cfg.name
+        for r in cache.iter_records()
+        if r.key.model == model
         and r.key.task is Task.T1_EXTRACTION
         and r.key.condition is Condition.CLOSED_BOOK
         and r.key.prompt_sha256 == t1_template.sha256
@@ -509,12 +538,12 @@ def discover_model_version(
     }
     if not versions:
         raise OfflineIncompleteError(
-            f"no cached T1 records for model {cfg.name!r} and prompt {t1_template.name}: "
+            f"no cached T1 records for model {model!r} and prompt {t1_template.name}: "
             f"missing letters {sorted(wanted)}"
         )
     if len(versions) > 1:
         raise OfflineIncompleteError(
-            f"cached T1 records for {cfg.name!r} carry several model versions {sorted(versions)}; "
+            f"cached T1 records for {model!r} carry several model versions {sorted(versions)}; "
             "pass --model-version"
         )
     return next(iter(versions))
@@ -539,7 +568,7 @@ def run_pilot_offline(
     t1_template = load_prompt(t1_prompt, prompts_dir)
     t23_template = load_prompt(T23_PROMPT, prompts_dir)
     version = model_version or discover_model_version(
-        store, cfg, t1_template, [c.letter_id for c in chosen]
+        store.cache, cfg.name, t1_template, [c.letter_id for c in chosen]
     )
     t1_items = [BatchItem(c.letter_id, {"letter_text": texts[c.letter_id]}) for c in chosen]
     t1_records = _lookup_records(

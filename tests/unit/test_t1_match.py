@@ -161,3 +161,70 @@ def test_accepts_objects_with_quote_and_empty_cases() -> None:
     extra = t1_match([], [D1], LETTER)
     assert extra.precision == 0.0
     assert extra.unmatched_pred == [0]
+
+
+BOILER = (
+    "We reserve comment on the proposed labeling until the application is otherwise "
+    "adequate and all of the deficiencies listed in this letter have been resolved by you."
+)
+DUP = (
+    f"Intro.\n\n{BOILER}\n\nMiddle part of the letter, with other words in it.\n\n{BOILER}\n\nEnd."
+)
+
+
+def _dup_gold(nth: int) -> GoldDeficiency:
+    start = -1
+    for _ in range(nth + 1):
+        start = DUP.index(BOILER, start + 1)
+    return GoldDeficiency(
+        span=CharSpan(start=start, end=start + len(BOILER)),
+        quote=BOILER,
+        primary_category=Category.LABELING,
+    )
+
+
+def test_repeated_text_second_occurrence_matches() -> None:
+    res = t1_match([_dup_gold(1)], [BOILER], DUP)
+    assert res.recall == 1.0
+    assert res.matched[0].iou == 1.0
+
+
+def test_repeated_text_nth_duplicate_prediction_maps_to_nth_occurrence() -> None:
+    res = t1_match([_dup_gold(0), _dup_gold(1)], [BOILER, BOILER], DUP)
+    assert [(m.gold_idx, m.pred_idx) for m in res.matched] == [(0, 0), (1, 1)]
+    assert res.f1 == 1.0
+
+
+def test_repeated_text_tier3_second_occurrence_matches() -> None:
+    typo = BOILER.replace("otherwise", "otherwize")
+    res = t1_match([_dup_gold(0), _dup_gold(1)], [typo, typo], DUP)
+    assert [(m.gold_idx, m.pred_idx, m.tier) for m in res.matched] == [(0, 0, "3"), (1, 1, "3")]
+    assert res.matched[0].iou > 0.9
+    assert res.matched[1].iou > 0.9
+    assert t1_match([_dup_gold(1)], [typo], DUP).recall == 1.0
+
+
+def test_tier3_iou_uses_matched_tokens_not_the_whole_window() -> None:
+    # the model silently skipped a long middle stretch: only the matched pieces count
+    skip = " ".join(f"filler{i}" for i in range(60))
+    text = f"{D1} {skip} {D2}"
+    pred = f"{D1} {D2}"
+    g_start = text.index(D1)
+    gold = GoldDeficiency(
+        span=CharSpan(start=g_start, end=len(text)),
+        quote=text[g_start:],
+        primary_category=Category.PRODUCT_QUALITY,
+    )
+    res = t1_match([gold], [pred], text)
+    assert res.matched == []  # the pieces are ~15% of the gold span, not a window-sized overlap
+
+
+def test_half_split_boundary() -> None:
+    start = LETTER.index(D1)
+    gold = GoldDeficiency(
+        span=CharSpan(start=start, end=start + 100),
+        quote=LETTER[start : start + 100],
+        primary_category=Category.PRODUCT_QUALITY,
+    )
+    assert t1_match([gold], [LETTER[start : start + 50]], LETTER).matched  # IoU exactly 0.5
+    assert not t1_match([gold], [LETTER[start : start + 49]], LETTER).matched  # 0.49

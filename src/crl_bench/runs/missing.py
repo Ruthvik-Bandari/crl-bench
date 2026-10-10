@@ -5,9 +5,10 @@ shows up here as an absent record. A record whose status is ``error`` that is so
 is also listed (reason ``error``). ``format_failure`` and ``refusal`` are completed runs: not
 missing.
 
-The expected side needs no model version or input hash: it is matched on (item_id, task,
-condition, model, trial), optionally narrowed by ``prompt_sha256`` (to tell the T1 v1 and v2
-prompts apart). A full ``RunKey`` is also accepted and then matches on its cache key exactly.
+An expected run is matched on (item_id, task, condition, model, trial) AND the model_version and
+prompt_sha256 it names, so a re-pulled model or another prompt reads as missing; when it names an
+``input_sha256`` that must match too (an edited quote or letter reads as missing). A full
+``RunKey`` is also accepted and then matches on its cache key exactly.
 """
 
 from __future__ import annotations
@@ -29,7 +30,9 @@ class ExpectedRun:
     condition: Condition
     model: str
     trial: int
-    prompt_sha256: str | None = None  # narrows the match when several prompts share an item
+    model_version: str
+    prompt_sha256: str
+    input_sha256: str | None = None  # None: input not checked (e.g. letter text unavailable)
 
 
 @dataclass(frozen=True)
@@ -66,14 +69,17 @@ def missing_runs(
     for exp in wanted:
         if isinstance(exp, RunKey):
             slot = _slot(exp.item_id, exp.task, exp.condition, exp.model, exp.trial_id)
-            ck, sha = cache_key(exp), None
+            ck, ver, sha, inp = cache_key(exp), None, None, None
         else:
             slot = _slot(exp.item_id, exp.task, exp.condition, exp.model, exp.trial)
-            ck, sha = None, exp.prompt_sha256
+            ck, ver, sha, inp = None, exp.model_version, exp.prompt_sha256, exp.input_sha256
         found = [
             r
             for r in by_slot.get(slot, [])
-            if (ck is None or r.cache_key == ck) and (sha is None or r.key.prompt_sha256 == sha)
+            if (ck is None or r.cache_key == ck)
+            and (ver is None or r.key.model_version == ver)
+            and (sha is None or r.key.prompt_sha256 == sha)
+            and (inp is None or r.key.input_sha256 == inp)
         ]
         if any(r.status != "error" for r in found):
             continue

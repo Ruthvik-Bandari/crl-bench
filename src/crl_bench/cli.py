@@ -62,6 +62,7 @@ from crl_bench.pilot import (
     OfflineIncompleteError,
     SelectionError,
     build_scored,
+    discover_model_version,
     expected_pilot_runs,
     gold_letters,
     load_candidates,
@@ -86,6 +87,7 @@ from crl_bench.pilot_scored import (
     render_scored,
     write_fixture,
 )
+from crl_bench.prompts import load_prompt
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
@@ -524,6 +526,14 @@ def runs_missing(
     model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
     t1_prompt: Annotated[str, typer.Option(help="T1 prompt (prompts/<name>.md).")] = T1_PROMPT,
     trials: Annotated[int, typer.Option(help="Trials per item.")] = 1,
+    model_version: Annotated[
+        str | None,
+        typer.Option(help="Pinned version to check; default: discovered from the cache."),
+    ] = None,
+    export: Annotated[str, typer.Option(help="Letters export (T1 input hashes).")] = "2026-10-05",
+    interim_dir: Annotated[Path, typer.Option(help="Letter text; absent: T1 inputs unchecked.")] = (
+        Path("data/interim")
+    ),
     runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
         "runs"
     ),
@@ -540,10 +550,27 @@ def runs_missing(
     try:
         ids = list(load_selection(pilot))
         store = RunStore(runs_dir)
-        expected = expected_pilot_runs(ids, model, trials, store.cache, t1_prompt)
+        version = model_version or discover_model_version(
+            store.cache, model, load_prompt(t1_prompt), ids
+        )
+        try:
+            texts: dict[str, str] | None = load_letter_texts(interim_dir, export, ids)
+        except (FileNotFoundError, SelectionError):
+            texts = None
+        expected = expected_pilot_runs(
+            ids, model, version, trials, store.cache, t1_prompt, texts=texts
+        )
         missing = missing_runs(expected, store.cache)
-    except (FileNotFoundError, KeyError, CacheError, ProviderError) as exc:
+        bad = store.cache.invalid_files()
+    except (FileNotFoundError, KeyError, CacheError, ProviderError, OfflineIncompleteError) as exc:
         _fail(exc, "runs missing")
+    if texts is None:
+        typer.echo("note: no letter text; T1 input hashes were not checked", err=True)
+    if bad:
+        typer.echo(
+            f"warning: {len(bad)} unreadable or invalid cache files skipped, e.g. {bad[0]}",
+            err=True,
+        )
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(("item_id", "task", "condition", "model", "trial", "reason"))
@@ -553,7 +580,7 @@ def runs_missing(
     atomic_write_text(path, buf.getvalue())
     by_reason = Counter(m.reason for m in missing)
     typer.echo(
-        f"expected {len(expected)} runs, missing {len(missing)} "
+        f"{model} @ {version}: expected {len(expected)} runs, missing {len(missing)} "
         f"(absent {by_reason['absent']}, error {by_reason['error']}); wrote {path}"
     )
 

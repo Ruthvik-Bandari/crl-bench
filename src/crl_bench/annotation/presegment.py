@@ -219,13 +219,16 @@ def _excluded_flags(lines: list[_Line], text: str) -> list[bool]:
     inside = False
     letterhead = False  # inside the excluded section opened by a title before "Dear"
     salutation_seen = False
+    has_salutation = any(_SALUTATION.match(text[x.content_start : x.content_end]) for x in lines)
     for ln in lines:
         if _SALUTATION.match(text[ln.content_start : ln.content_end]):
             salutation_seen = True
         if ln.kind in ("head", "disc"):
             h = (ln.heading or "").lower()
             inside = h in EXCLUDED_SECTIONS or bool(_NON_DEFICIENCY_HEADING.search(h))
-            letterhead = inside and h == "complete response" and not salutation_seen
+            letterhead = (
+                inside and h == "complete response" and has_salutation and not salutation_seen
+            )
         elif ln.kind == "close" or (ln.kind == "num" and letterhead):
             inside = letterhead = False
         flags.append(inside)

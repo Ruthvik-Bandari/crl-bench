@@ -177,3 +177,13 @@ def test_letterhead_complete_response_closes_at_the_first_numbered_item() -> Non
     )
     assert [s[:2] for s in spans(t)] == ["1.", "2."]
     assert not any("Describe any significant" in s for s in spans(t))  # body sections still skip
+
+
+def test_without_a_salutation_a_body_complete_response_section_stays_excluded() -> None:
+    # No "Dear" line: the heading must not be mistaken for the letterhead title.
+    t = (
+        "We have reviewed your application.\n\nCOMPLETE RESPONSE\n\n"
+        "1. Not a deficiency: standard opening language.\n\n"
+        "PRODUCT QUALITY\n\n2. The shelf life is not supported by the stability data.\n"
+    )
+    assert [s[:2] for s in spans(t)] == ["2."]

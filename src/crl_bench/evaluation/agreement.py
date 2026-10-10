@@ -119,6 +119,7 @@ class BootstrapCI:
     hi: float | None
     n_resamples: int
     n_defined: int  # resamples whose statistic was defined
+    n_clusters: int = 0  # families drawn from
 
 
 def percentile(sorted_values: Sequence[float], q: float) -> float:
@@ -144,6 +145,8 @@ def cluster_bootstrap[T](
     """Percentile 95% CI of ``stat`` over families. ``clusters`` maps family id to the items of
     all its letters (possibly none); a drawn family contributes all of its items, every time."""
     keys = sorted(clusters)
+    if len(keys) < 2:  # one family has one possible resample: no interval
+        return BootstrapCI(None, None, n_resamples, 0, len(keys))
     rng = random.Random(seed)  # noqa: S311  (reproducible resampling, not security)
     values: list[float] = []
     for _ in range(n_resamples if keys else 0):
@@ -152,9 +155,11 @@ def cluster_bootstrap[T](
         if v is not None:
             values.append(v)
     if not values:
-        return BootstrapCI(None, None, n_resamples, 0)
+        return BootstrapCI(None, None, n_resamples, 0, len(keys))
     values.sort()
-    return BootstrapCI(percentile(values, 2.5), percentile(values, 97.5), n_resamples, len(values))
+    return BootstrapCI(
+        percentile(values, 2.5), percentile(values, 97.5), n_resamples, len(values), len(keys)
+    )
 
 
 # --- result types --------------------------------------------------------------------------
@@ -451,8 +456,11 @@ def compute_agreement(
     # guidance references
     subsets: list[tuple[str, Callable[[GoldReference], bool]]] = [
         ("all references", lambda r: True),
-        ("origin = annotator_added (both sides)", lambda r: r.origin == "annotator_added"),
-        ("source = annotator_chosen (both sides)", lambda r: r.source == "annotator_chosen"),
+        ("origin = annotator_added (each side filtered)", lambda r: r.origin == "annotator_added"),
+        (
+            "source = annotator_chosen (each side filtered)",
+            lambda r: r.source == "annotator_chosen",
+        ),
     ]
     references = []
     for name, keep in subsets:
@@ -517,10 +525,50 @@ def _f(x: float | None, digits: int = 3) -> str:
     return "undefined" if x is None else f"{x:.{digits}f}"
 
 
+FEW_CLUSTERS = 10
+SKIP_WARN = 0.05
+
+
 def _ci(ci: BootstrapCI) -> str:
+    warn = ""
+    if ci.n_clusters < FEW_CLUSTERS:
+        warn += f" \u26a0 few clusters ({ci.n_clusters} families): CI unreliable"
     if ci.lo is None or ci.hi is None:
-        return f"undefined (no defined resamples of {ci.n_resamples})"
-    return f"[{ci.lo:.3f}, {ci.hi:.3f}] ({ci.n_defined} of {ci.n_resamples} resamples defined)"
+        why = (
+            "fewer than 2 families"
+            if ci.n_clusters < 2
+            else f"no defined resamples of {ci.n_resamples}"
+        )
+        return f"undefined ({why}){warn}"
+    skipped = 1 - ci.n_defined / ci.n_resamples
+    if skipped > SKIP_WARN:
+        warn += f" \u26a0 {skipped:.0%} resamples undefined \u2014 CI conditional/unreliable"
+    return (
+        f"[{ci.lo:.3f}, {ci.hi:.3f}] ({ci.n_defined} of {ci.n_resamples} resamples defined){warn}"
+    )
+
+
+def kappa_summary(res: AgreementResult) -> str:
+    """\u03ba on N pairs (A1 n1 / A2 n2 deficiencies; extraction F1 x; k excluded UNREADABLE)."""
+    cl, p = res.classification, res.extraction.b_vs_a
+    return (
+        f"\u03ba={_f(cl.kappa.kappa)} on {cl.kappa.n} pairs (A1 {p.n_a} / A2 {p.n_b} deficiencies; "
+        f"extraction F1 {_f(p.f1)}; {cl.n_excluded_unreadable} excluded UNREADABLE)"
+    )
+
+
+def render_disagreements(res: AgreementResult, tag: str = "") -> str:
+    """Per-item adjudication list (ids and labels only). Kept out of git by default."""
+    out = [f"# Disagreements for adjudication{f': {tag}' if tag else ''}", ""]
+    if res.disagreements:
+        out += ["| Kind | A1 item | A2 item | Detail |", "|---|---|---|---|"]
+        out += [
+            f"| {d.kind} | {d.item_a1 or ''} | {d.item_a2 or ''} | {d.detail} |"
+            for d in res.disagreements
+        ]
+    else:
+        out.append("none")
+    return "\n".join(out) + "\n"
 
 
 def _ids(ids: Sequence[str]) -> str:
@@ -543,6 +591,7 @@ def render_agreement_report(
 ) -> str:
     """Markdown report: aggregates, labels and ids only. No text, no quotes, no timestamps."""
     cl, ex = res.classification, res.extraction
+    kinds = ("unmatched_a1", "unmatched_a2", "category", "unreadable")
     k = cl.kappa.kappa
     applies = "M1 (pilot, kappa >= 0.5)" if round_name == "pilot" else "M2 (full, kappa >= 0.6)"
     m1, m2 = milestone(k, M1_THRESHOLD), milestone(k, M2_THRESHOLD)
@@ -558,7 +607,8 @@ def render_agreement_report(
         f"- A1 file sha256: `{sha_a1}`",
         f"- A2 file sha256: `{sha_a2}`",
         f"- Bootstrap: {res.n_resamples} resamples over {res.n_families} families (D-006), "
-        f"seed {res.seed}, percentile method, 95% CI.",
+        f"seed {res.seed}, percentile method, 95% CI. Resamples whose statistic is undefined are "
+        "excluded from the interval and counted.",
         "",
         "## Letters",
         "",
@@ -570,7 +620,7 @@ def render_agreement_report(
         "",
         "## Milestones (classification kappa)",
         "",
-        f"- Classification kappa: **{_f(k)}**, 95% CI {_ci(cl.ci)}",
+        f"- {kappa_summary(res)}, 95% CI {_ci(cl.ci)}",
         f"- M1 (pilot, kappa >= {M1_THRESHOLD}): **{m1}** ({mark1})",
         f"- M2 (full, kappa >= {M2_THRESHOLD}): **{m2}** ({mark2})",
         "",
@@ -635,17 +685,26 @@ def render_agreement_report(
         "",
         "## Guidance references (Jaccard of resolved target sets per matched deficiency)",
         "",
-        "Targets of references whose status is `resolved`. Two empty sets agree (Jaccard 1) in the",
-        "first column; the second column leaves out pairs where neither annotator has a target.",
+        "Targets of references whose status is `resolved`. Headline: mean over pairs where at",
+        "least one annotator has a target. The all-pairs column counts two empty sets as agreeing",
+        "(Jaccard 1) and is inflated by pairs with no references.",
         "",
-        "| Reference set | pairs | both empty | mean (all pairs) | 95% CI | mean (non-empty) "
+        "| Reference set | pairs | both empty | mean (non-empty) | 95% CI | mean (all pairs) "
         "| 95% CI |",
         "|---|---|---|---|---|---|---|",
         *[
-            f"| {j.name} | {j.n_pairs} | {j.n_both_empty} | {_f(j.mean_all)} | {_ci(j.ci_all)} "
-            f"| {_f(j.mean_nonempty)} | {_ci(j.ci_nonempty)} |"
+            f"| {j.name} | {j.n_pairs} | {j.n_both_empty} | {_f(j.mean_nonempty)} "
+            f"| {_ci(j.ci_nonempty)} | {_f(j.mean_all)} | {_ci(j.ci_all)} |"
             for j in res.references
         ],
+        "",
+        "Each side filtered: the restricted sets keep only that side's references with the given",
+        "origin or source. A target one annotator added by hand but the other accepted from a",
+        "prediction therefore scores as a disagreement in the annotator_added set (an artefact of",
+        "origin, not of judgement).",
+        "",
+        "Note: agreement compares exact resolved targets; hierarchical CFR part/section and ICH",
+        "code-level matching apply only in scoring (Task 5).",
         "",
         "## FDA requests (D-010 request coverage)",
         "",
@@ -656,15 +715,10 @@ def render_agreement_report(
         "|---|---|---|---|---|---|---|",
         _prf_rows("A2 against A1", res.requests.prf),
         "",
-        "## Disagreements for adjudication (item ids, `<letter_id>#d<n>`)",
+        "## Disagreements for adjudication",
         "",
+        "Per-item list is written to a separate git-ignored file (`--disagreements-out`). Counts:",
+        "",
+        *[f"- {kind}: {sum(1 for d in res.disagreements if d.kind == kind)}" for kind in kinds],
     ]
-    if res.disagreements:
-        out += ["| Kind | A1 item | A2 item | Detail |", "|---|---|---|---|"]
-        out += [
-            f"| {d.kind} | {d.item_a1 or ''} | {d.item_a2 or ''} | {d.detail} |"
-            for d in res.disagreements
-        ]
-    else:
-        out.append("none")
     return "\n".join(out) + "\n"

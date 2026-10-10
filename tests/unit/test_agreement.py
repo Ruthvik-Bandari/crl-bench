@@ -297,14 +297,76 @@ def test_resample_draws_with_replacement_from_family_keys() -> None:
     assert any(len(set(d)) < 3 for d in draws)
 
 
-def test_letters_of_one_family_move_together_in_the_report_bootstrap() -> None:
-    # 3 families x 2 letters. With family-level draws, a replicate can never hold a family's
-    # first letter without its second, so the bootstrap sees whole-family structure.
-    pairs = [(PQ, PQ)] * 2 + [(LAB, LAB)] * 2 + [(PQ, LAB)] * 2
+def test_letters_of_one_family_move_together_in_the_report_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import crl_bench.evaluation.agreement as ag
+
+    # 3 families x 2 letters; each letter has one pair with a distinct label pair.
+    pairs = [(PQ, PQ), (PQ, LAB), (LAB, LAB), (LAB, NC), (NC, NC), (NC, PQ)]
     a1, a2, fam = label_letters(pairs, family_size=2, per_letter=1)
-    assert [fam[x.letter_id] for x in a1] == ["F000", "F000", "F001", "F001", "F002", "F002"]
-    res = compute_agreement(a1, a2, fam, n_resamples=100, seed=1)
-    assert res.n_families == 3
+    captured: list[dict[str, list[Any]]] = []
+    real = ag.cluster_bootstrap
+
+    def spy(clusters: Any, stat: Any, **kw: Any) -> Any:
+        captured.append({k: list(v) for k, v in clusters.items()})
+        return real(clusters, stat, **kw)
+
+    monkeypatch.setattr(ag, "cluster_bootstrap", spy)
+    compute_agreement(a1, a2, fam, n_resamples=20, seed=1)
+    kappa_clusters = captured[0]
+    # each family cluster holds the pairs of BOTH its letters
+    assert {k: sorted(v) for k, v in kappa_clusters.items()} == {
+        "F000": sorted([(PQ, PQ), (PQ, LAB)]),
+        "F001": sorted([(LAB, LAB), (LAB, NC)]),
+        "F002": sorted([(NC, NC), (NC, PQ)]),
+    }
+    # and a resample draws them together: pair counts of one family are always equal
+    seen: list[Counter[tuple[str, str]]] = []
+
+    def stat(items: list[tuple[str, str]]) -> float | None:
+        seen.append(Counter(items))
+        return 0.0
+
+    real(kappa_clusters, stat, n_resamples=100, seed=1)
+    assert all(c[(PQ, PQ)] == c[(PQ, LAB)] for c in seen)
+    assert all(c[(NC, NC)] == c[(NC, PQ)] for c in seen)
+    assert any(c[(PQ, PQ)] != c[(NC, NC)] for c in seen)
+
+
+def test_few_clusters_warning_and_single_family_ci_undefined() -> None:
+    a1, a2, fam = label_letters([(PQ, PQ), (LAB, LAB), (PQ, LAB), (LAB, PQ)] * 2, per_letter=2)
+    res = compute_agreement(a1, a2, fam, n_resamples=50)  # 4 families
+    text = render_agreement_report(res, round_name="pilot", sha_a1=SHA, sha_a2=SHA)
+    assert "\u26a0 few clusters (4 families): CI unreliable" in text
+    milestones = text.split("## Milestones")[1].split("## Extraction")[0]
+    assert "few clusters (4 families)" in milestones
+    one = {k: "F" for k in fam}
+    res1 = compute_agreement(a1, a2, one, n_resamples=50)
+    assert res1.classification.ci.lo is None
+    assert "undefined (fewer than 2 families) \u26a0 few clusters (1 families)" in (
+        render_agreement_report(res1, round_name="pilot", sha_a1=SHA, sha_a2=SHA)
+    )
+
+
+def test_many_clusters_have_no_cluster_warning() -> None:
+    a1, a2, fam = label_letters([(PQ, PQ), (LAB, LAB), (PQ, LAB), (LAB, PQ)] * 5, per_letter=1)
+    res = compute_agreement(a1, a2, fam, n_resamples=50)  # 20 families
+    text = render_agreement_report(res, round_name="main", sha_a1=SHA, sha_a2=SHA)
+    assert "few clusters" not in text
+
+
+def test_high_skip_rate_is_flagged() -> None:
+    from crl_bench.evaluation.agreement import BootstrapCI
+    from crl_bench.evaluation.agreement import _ci as fmt
+
+    assert "resamples undefined" not in fmt(BootstrapCI(0.1, 0.9, 100, 96, 20))  # 4%
+    flagged = fmt(BootstrapCI(0.1, 0.9, 100, 90, 20))  # 10%
+    assert "\u26a0 10% resamples undefined \u2014 CI conditional/unreliable" in flagged
+    # a real skip: 2 families, one with a constant label -> many resamples are single-category
+    a1, a2, fam = label_letters([(PQ, PQ)] * 3 + [(LAB, PQ)] * 3, per_letter=3)
+    res = compute_agreement(a1, a2, fam, n_resamples=200)
+    assert res.classification.ci.n_defined < 200
 
 
 # --- extraction ----------------------------------------------------------------------------
@@ -584,6 +646,8 @@ def _cli(tmp_path: Path, round_: str, out_name: str = "agreement-t.md") -> tuple
             round_,
             "--manifest-dir",
             str(tmp_path),
+            "--disagreements-out",
+            str(tmp_path / "dis.md"),
         ],
     )
     return result, out
@@ -603,11 +667,15 @@ def test_cli_writes_a_deterministic_text_free_report(tmp_path: Path) -> None:
     assert "`ONLY1`" in text  # letters in one file are listed
     assert "Only in A1 file (1" in text
     assert "20261010" in text
-    assert "0.538" in text  # the 3-category kappa
+    assert (
+        "\u03ba=0.538 on 40 pairs (A1 40 / A2 40 deficiencies; extraction F1 1.000; 0 excluded"
+        in text
+    )
     # pilot: M1 (0.5) passes, M2 (0.6) fails and is informational
     assert "M1 (pilot, kappa >= 0.5): **PASS** (applies to this round)" in text
     assert "M2 (full, kappa >= 0.6): **FAIL** (informational" in text
-    assert "M1 (kappa >= 0.5): PASS [applies to this round]" in res1.output
+    assert "M1 (kappa >= 0.5): PASS \u2014 \u03ba=0.538 on 40 pairs" in res1.output
+    assert "[applies to this round]" in res1.output.split("M2")[0]
     assert "M2 (kappa >= 0.6): FAIL" in res1.output
     assert "[applies" not in res1.output.split("M2")[1]
 
@@ -615,16 +683,21 @@ def test_cli_writes_a_deterministic_text_free_report(tmp_path: Path) -> None:
 def test_cli_main_round_applies_m2(tmp_path: Path) -> None:
     res, out = _cli(tmp_path, "main")
     assert res.exit_code == 0, res.output
-    assert "M2 (kappa >= 0.6): FAIL [applies to this round]" in res.output
+    assert "M2 (kappa >= 0.6): FAIL \u2014" in res.output
+    assert res.output.count("[applies to this round]") == 1
+    assert res.output.split("M2")[1].count("[applies to this round]") == 1
     assert "Applicable milestone: **M2 (full, kappa >= 0.6)**" in out.read_text()
 
 
-def test_report_lists_disagreements_by_item_id_only(tmp_path: Path) -> None:
+def test_disagreements_go_to_a_separate_file_and_the_report_keeps_counts(tmp_path: Path) -> None:
     _, out = _cli(tmp_path, "main")
     text = out.read_text()
-    assert "| category | L00" in text
-    assert "| unmatched_a1 | ONLY1" not in text  # letters in one file are never compared
-    assert "Disagreements for adjudication" in text
+    assert "- category: 12" in text  # 40 pairs, 28 on the diagonal
+    assert "L00" not in text.split("## Disagreements")[1]
+    dis = (tmp_path / "dis.md").read_text()
+    assert "| category | L00" in dis
+    assert "ONLY1" not in dis  # letters in one file are never compared
+    assert "SECRETQUOTE" not in dis
 
 
 def test_cli_requires_the_round_flag(tmp_path: Path) -> None:

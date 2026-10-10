@@ -41,6 +41,10 @@ letter text, `letter_id`, `text_sha256` and a prediction (model_version `presegm
 `silver-refs-v1` when letter-cited references are attached). Predictions are rule-based
 suggestions: accept, edit or delete each one. What you submit is yours.
 
+Migration: exports made with tasks that carry `presegmenter-v1` (everything exported before the
+letterhead fix) cannot be imported by current code, which rebuilds the suggestions with v2. Check
+out commit b43e71f (the last v1 commit) to import them, or re-export the tasks and re-annotate.
+
 ## 4. Export your annotations and import them
 
 In Label Studio, Export > JSON (not JSON-MIN), then:

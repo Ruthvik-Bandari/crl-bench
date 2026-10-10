@@ -33,8 +33,10 @@ from crl_bench.evaluation.agreement import (
     AgreementError,
     compute_agreement,
     file_sha256,
+    kappa_summary,
     milestone,
     render_agreement_report,
+    render_disagreements,
 )
 from crl_bench.evaluation.pilot import write_gold_template
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
@@ -557,6 +559,12 @@ def annotate_agreement(
         AgreementRound,
         typer.Option("--round", help="pilot: M1 (kappa >= 0.5) applies; main: M2 (>= 0.6)."),
     ],
+    disagreements_out: Annotated[
+        Path | None,
+        typer.Option(
+            help="Per-item list (default annotation/adjudication/<tag>-disagreements.md)."
+        ),
+    ] = None,
     manifest_dir: ManifestDir = Path("data/manifests"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
 ) -> None:
@@ -582,13 +590,17 @@ def annotate_agreement(
         sha_a2=file_sha256(a2),
         tag=out.stem.removeprefix("agreement-"),
     )
+    tag = out.stem.removeprefix("agreement-")
+    dis_path = disagreements_out or Path("annotation/adjudication") / f"{tag}-disagreements.md"
     atomic_write_text(out, report)
+    atomic_write_text(dis_path, render_disagreements(result, tag))
     k = result.classification.kappa.kappa
     for name, bar in (("M1", M1_THRESHOLD), ("M2", M2_THRESHOLD)):
         status = milestone(k, bar)
         applies = (name == "M1") == (round_ is AgreementRound.PILOT)
         typer.echo(
-            f"{name} (kappa >= {bar}): {status}" + (" [applies to this round]" if applies else "")
+            f"{name} (kappa >= {bar}): {status} \u2014 {kappa_summary(result)}"
+            + (" [applies to this round]" if applies else "")
         )
     typer.echo(f"wrote {out}")
 

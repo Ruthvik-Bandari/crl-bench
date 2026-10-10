@@ -226,10 +226,22 @@ class ExtractedLetter(_Model):
     text_source: Literal["pdf", "openfda"]
     text: str
     text_sha256: Sha256
-    page_spans: list[PageSpan]  # empty unless text_source == "pdf"
+    page_spans: list[PageSpan]  # non-empty iff text_source == "pdf"
     redactions: list[RedactionSpan]
-    fully_redacted_pages: list[int]
+    # None means unknown: openFDA text has no page structure.
+    fully_redacted_pages: list[int] | None
     extractor_version: NonEmptyStr
+
+    @model_validator(mode="after")
+    def _check_source_fields(self) -> Self:
+        is_pdf = self.text_source == "pdf"
+        if bool(self.page_spans) != is_pdf:
+            raise ValueError("page_spans must be non-empty exactly when text_source is 'pdf'")
+        if (self.fully_redacted_pages is None) == is_pdf:
+            raise ValueError(
+                "fully_redacted_pages must be None exactly when text_source is 'openfda'"
+            )
+        return self
 
 
 class ExtractionQuality(_Model):
@@ -244,8 +256,43 @@ class ExtractionQuality(_Model):
     openfda_redactions: int = Field(ge=0)
     ocr_pages: int = Field(ge=0)  # pages whose chosen text came from OCR
     pages: int | None = Field(ge=1)  # None unless text_source == "pdf"
-    fully_redacted_pages: int = Field(ge=0)
+    fully_redacted_pages: int | None = Field(ge=0)  # None (unknown) when text_source == "openfda"
     usable: bool
+
+    @model_validator(mode="after")
+    def _check_source_fields(self) -> Self:
+        is_pdf = self.text_source == "pdf"
+        if (self.pdf_chars is not None) != is_pdf or (self.pages is not None) != is_pdf:
+            raise ValueError("pdf_chars and pages must be set exactly when text_source is 'pdf'")
+        if (self.fully_redacted_pages is None) == is_pdf:
+            raise ValueError(
+                "fully_redacted_pages must be None exactly when text_source is 'openfda'"
+            )
+        return self
+
+
+class PlatformInfo(_Model):
+    system: NonEmptyStr
+    machine: NonEmptyStr
+    python: NonEmptyStr
+
+
+class ExtractionMeta(_Model):
+    """Tool versions behind one extraction run, committed next to its quality manifest.
+
+    Byte-for-byte reproduction needs the same Tesseract, traineddata, PDFium build and OS.
+    No timestamps, so rerunning on unchanged inputs rewrites identical bytes.
+    """
+
+    letters_export_date: date
+    pages_extractor_version: NonEmptyStr
+    letters_extractor_version: NonEmptyStr
+    ocr_engines: list[NonEmptyStr]  # sorted distinct non-null ocr_engine of the pages used
+    pypdfium2_version: NonEmptyStr
+    pdfium_version: NonEmptyStr
+    tessdata_sha256: Sha256 | None  # eng.traineddata; None when it cannot be located
+    platform: PlatformInfo
+    manifest_sha256: Sha256  # the quality manifest this meta describes
 
 
 class LetterRecord(_Model):

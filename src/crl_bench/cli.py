@@ -10,8 +10,13 @@ from typing import Annotated
 import typer
 
 from crl_bench import __version__
-from crl_bench.extract.letters import extract_letters
-from crl_bench.extract.pages import OcrUnavailableError, TesseractEngine, extract_all
+from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
+from crl_bench.extract.pages import (
+    OcrUnavailableError,
+    PdfExtractionError,
+    TesseractEngine,
+    extract_all,
+)
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.schema_export import stale_schemas, write_schemas
@@ -85,7 +90,11 @@ def extract_pages_command(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     records = load_pdf_records(manifest_dir, date.fromisoformat(letters_export))
-    st = extract_all(records, raw_dir, out_dir, engine)
+    try:
+        st = extract_all(records, raw_dir, out_dir, engine)
+    except PdfExtractionError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
     typer.echo(
         f"PDFs: {st.pdfs_done} extracted, {st.pdfs_skipped} skipped; pages: {st.pages}; "
         f"OCR'd pages: {st.ocr_pages}; pages using OCR text: {st.ocr_used_pages}; "
@@ -111,14 +120,18 @@ def extract_letters_command(
     ),
 ) -> None:
     """Choose canonical text per included letter and write the quality manifest and report."""
-    res = extract_letters(
-        raw_dir,
-        manifest_dir,
-        pages_dir,
-        interim_dir,
-        report_path,
-        date.fromisoformat(letters_export),
-    )
+    try:
+        res = extract_letters(
+            raw_dir,
+            manifest_dir,
+            pages_dir,
+            interim_dir,
+            report_path,
+            date.fromisoformat(letters_export),
+        )
+    except MixedOcrEngineError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
     usable = sum(r.quality.usable for r in res.results)
     typer.echo(
         f"{len(res.results)} included letters, {usable} usable; "

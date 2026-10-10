@@ -20,6 +20,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from crl_bench.extract.redaction import is_fully_redacted
+from crl_bench.hashing import sha256_file
 from crl_bench.io import write_jsonl
 from crl_bench.schemas import PageText, PdfRecord
 
@@ -32,6 +33,10 @@ OCR_DPI = 300
 
 class OcrUnavailableError(RuntimeError):
     """Tesseract is not installed."""
+
+
+class PdfExtractionError(RuntimeError):
+    """One PDF could not be extracted; the message names the file, archive and path."""
 
 
 class OcrEngine(Protocol):
@@ -154,14 +159,34 @@ def load_pdf_pages(out_dir: Path, record: PdfRecord) -> list[PageText]:
     return rows
 
 
-def _is_current(out_path: Path, pdf_path: Path) -> list[PageText] | None:
-    """Existing rows when the output is complete and from this extractor version."""
+def _is_current(out_path: Path, pdf_path: Path, engine_name: str) -> list[PageText] | None:
+    """Existing rows when complete, from this extractor version and this OCR engine."""
     if not out_path.is_file():
         return None
     rows = _read_rows(out_path)
     if rows is None or any(r.extractor_version != EXTRACTOR_VERSION for r in rows):
         return None
+    if any(r.ocr_engine is not None and r.ocr_engine != engine_name for r in rows):
+        return None
     return rows if len(rows) == _page_count(pdf_path) else None
+
+
+def _extract_record(
+    record: PdfRecord, pdf_path: Path, out_path: Path, engine: OcrEngine
+) -> tuple[list[PageText], bool]:
+    """Rows for one PDF and whether they were freshly extracted."""
+    rows = _is_current(out_path, pdf_path, engine.name)
+    if rows is not None:
+        return rows, False
+    actual = sha256_file(pdf_path)
+    if actual != record.member_sha256:
+        raise ValueError(
+            f"stored PDF sha256 {actual[:12]} does not match member_sha256 "
+            f"{record.member_sha256[:12]}"
+        )
+    rows = extract_pdf_pages(pdf_path, record.member_sha256, engine)
+    write_jsonl(out_path, rows)
+    return rows, True
 
 
 def extract_all(
@@ -177,10 +202,13 @@ def extract_all(
             / f"{record.member_sha256}.pdf"
         )
         out_path = pdf_output_path(out_dir, record)
-        rows = _is_current(out_path, pdf_path)
-        if rows is None:
-            rows = extract_pdf_pages(pdf_path, record.member_sha256, engine)
-            write_jsonl(out_path, rows)
+        try:
+            rows, fresh = _extract_record(record, pdf_path, out_path, engine)
+        except (pdfium.PdfiumError, OSError, ValueError) as exc:
+            raise PdfExtractionError(
+                f"{record.file_name} ({record.source_archive.value} archive, {pdf_path}): {exc}"
+            ) from exc
+        if fresh:
             done += 1
         else:
             skipped += 1

@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from crl_bench.extract.redaction import find_redactions, is_fully_redacted
+from crl_bench.extract.redaction import MARKER_RE, find_redactions, is_fully_redacted
 
 
 @pytest.mark.parametrize(
@@ -110,3 +110,41 @@ def test_not_fully_redacted_with_real_paragraph() -> None:
 def test_not_fully_redacted_without_marker() -> None:
     assert not is_fully_redacted("Page 5 — STN 125713 — Dr. X\n\n")
     assert not is_fully_redacted("")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Reference ID: 5359825(b) (4)",
+        "Reference ID: 4573859 46 971 (b) (4)",
+        "reference id 5359825 (b)(4)",
+        "Reference ID: 5359825\n(b) (4)",
+        "ID 4573859 46 971 (b) (4)",
+        "x 12345(b)(4)",
+    ],
+)
+def test_footer_glued_to_marker_run_is_a_redaction(text: str) -> None:
+    assert len(find_redactions(text)) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["505(b)(2)", "314.50(b)(4)", "3A(b)(4)", "section 505 (b)(2)", "1234(b)(4)", "505 (b)(4)"],
+)
+def test_real_statute_shapes_stay_suppressed(text: str) -> None:
+    assert find_redactions(text) == []
+
+
+def test_only_exemption_7_takes_a_subpart_and_not_across_a_newline() -> None:
+    got = find_redactions("(b) (4)\n(A) Provide the data")
+    assert [(r.exemption, r.raw) for r in got] == [("b4", "(b) (4)")]
+    got = find_redactions("(b)(4) (A) here")
+    assert [(r.exemption, r.raw) for r in got] == [("b4", "(b)(4)")]
+    got = find_redactions("(b)(7)\n(C) next")
+    assert [(r.exemption, r.raw) for r in got] == [("b7", "(b)(7)")]
+    got = find_redactions("(b) (7) \t(C) here")
+    assert [(r.exemption, r.raw) for r in got] == [("b7C", "(b) (7) \t(C)")]
+
+
+def test_marker_regex_is_exported() -> None:
+    assert MARKER_RE.search("a (b)(4) b")

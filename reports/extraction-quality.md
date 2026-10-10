@@ -7,7 +7,7 @@ Milestone M0 (usable >= 80% of included letters): **PASS** (448/448 = 100.0%).
 ## Letters
 - Included letters: 448
 - Text source pdf: 301
-- Text source openfda: 147
+- Text source openfda: 147 (fully redacted pages unknown)
 - Usable: 448 (100.0%); unusable: 0
 
 ## PDF pages (pdf-sourced letters)
@@ -17,25 +17,25 @@ Milestone M0 (usable >= 80% of included letters): **PASS** (448/448 = 100.0%).
 - Letters with at least one fully redacted page: 4
 
 ## Redactions
-- In canonical text: 2470
+- In canonical text: 2504
 - In openFDA text of the same letters: 631
-- Statute-style matches suppressed in canonical text: 300
-- By exemption (canonical text): b4: 2424, b6: 46
+- Statute-style matches suppressed in canonical text: 266
+- By exemption (canonical text): b4: 2458, b6: 46
 
 ## Lowest pdf/openfda character ratio
 
 | letter_id | ratio |
 | --- | --- |
-| crl-nda022561-20110228 | 0.938 |
-| crl-bla125745-20250115 | 1.009 |
-| crl-nda219846-20251023 | 1.009 |
-| crl-bla125827-20250721 | 1.016 |
-| crl-bla125840-20260207 | 1.018 |
-| crl-bla125743-20220225 | 1.019 |
-| crl-bla125734-20210818 | 1.019 |
-| crl-bla125745-20260109 | 1.019 |
-| crl-bla125827-20260410 | 1.020 |
-| crl-bla761192-20210625 | 1.022 |
+| crl-nda022561-20110228 | 0.922 |
+| crl-bla125745-20250115 | 0.990 |
+| crl-bla125827-20250721 | 1.000 |
+| crl-bla125743-20220225 | 1.002 |
+| crl-bla125745-20260109 | 1.003 |
+| crl-nda219846-20251023 | 1.003 |
+| crl-bla125840-20260207 | 1.003 |
+| crl-bla125734-20210818 | 1.004 |
+| crl-bla125827-20260410 | 1.005 |
+| crl-bla125842-20250709 | 1.006 |
 
 ## Unusable letters
 

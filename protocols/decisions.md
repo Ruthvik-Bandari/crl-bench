@@ -118,13 +118,26 @@ with this repo's Apache-2.0 license. Tesseract is a system dependency (`brew ins
 - OCR variant tolerance: the marker `(b)` also matches the OCR misreads `(B)`, `(D)`, `(6)` and
   `(h)`, with whitespace allowed inside and between parentheses, e.g. `(6) (4)`.
 - Statute exclusion: markers attached to a statute or section number (`505(b)(2)`,
-  `314.125 (b)(2)`, `section 505 (b)(2)`) are not redactions. On openFDA text the rule kept 632
-  and dropped 283 of 915 marker-like matches. Known miss (1): a real redaction glued to a letter
-  and digit, "(R4(b) (4)", is read as a statute reference.
+  `314.125 (b)(2)`, `section 505 (b)(2)`) are not redactions. Rules: a page footer glued or
+  spaced to the marker run (`Reference ID: 5359825(b) (4)`, `Reference ID: 4573859 46 971
+  (b) (4)`) is never a statute. A marker glued to a number is a statute only for a dotted number
+  or at most 4 digits (a 5+ digit run is an ID). A spaced bare 3-digit group is not a statute
+  when another digit group precedes it (`46 971 (b) (4)`). Only exemption 7 takes a subpart
+  `(A)`-`(F)`, and only on the same line.
+- Measured on canonical text (448 included letters) after the footer fix: 2504 markers kept, 266
+  suppressed as statutes (all 266 inspected by shape: `505 (b)(2)`, `314.125 (b)(n)`, other CFR
+  parts). The footer fix recovered 34 markers in 34 letters (33 footer-glued, 1 through the bare
+  3-digit rule); before it, 2470 kept and 300 suppressed. Remaining known misses: a real
+  redaction glued to a letter and 1-4 digits, as in `(R4(b) (4)`, is still read as a statute
+  (none found in canonical text). The earlier openFDA-text figures (632 kept, 283 dropped of 915 matches) were
+  measured on openFDA text, not canonical text.
 - A page is "fully redacted" when it has a marker and under 40 other non-space characters after
   removing markers and running page headers.
 - Real counts (Task 4): 364 PDFs, 3417 pages, 982 pages OCR'd, 489 pages where OCR text was
   chosen, 40 fully redacted pages.
+- Reproducibility: byte-for-byte reproduction of page text needs the same Tesseract version,
+  traineddata, PDFium build and OS. All are recorded in `data/manifests/extraction-<export>.meta.json`
+  (`ExtractionMeta`), and the page resume treats a PDF as stale when its OCR engine changed.
 
 ### D-013 · 2026-10-10 · adopted: Canonical letter text and the `usable` flag
 Canonical text (`ExtractedLetter.text`) is the single string all offsets (annotation, pilot,
@@ -140,9 +153,24 @@ citations) index into.
 - `usable` = at least 500 characters, and (for pdf letters) not every page fully redacted.
 - Real counts, export 2026-10-05: 448 included letters; 301 pdf, 147 openfda; 448 usable
   (100.0%); 2361 pdf pages, 364 (15.4%) using OCR text; 40 fully redacted pages across 4
-  letters; 2470 redactions in canonical text (b4: 2424, b6: 46) against 631 in the openFDA
-  text of the same letters; 300 statute-style matches suppressed.
+  letters; 2504 redactions in canonical text (b4: 2458, b6: 46) against 631 in the openFDA
+  text of the same letters; 266 statute-style matches suppressed (see D-012). Fully redacted
+  pages are counted over pdf letters only; for openfda-text letters they are unknown (`None`).
 - **Milestone M0** (usable >= 80% of included letters): **PASS** (448/448).
+- Normalization (`normalize_text`, extractor `letters-2`), applied per page before joining and
+  to openFDA fallback text; raw page text in the page JSONL is untouched: CRLF then lone CR to
+  LF; U+FFFE (PDFium hyphenation) removed with one following `\n`; C0 controls other than
+  `\n` and `\t` to a space; private-use characters (U+E000-U+F8FF) to `•`; Unicode NFC.
+  `page_spans` index the normalized, whitespace-stripped page text (`PageText.text` is stripped).
+- **text_source is fully confounded with source_archive**: every openfda-text letter is in the
+  approved archive. Cross-archive comparisons of redactions, length or OCR are partly
+  text-source artefacts, so later sampling must stratify by `text_source`.
+- **Redaction marker offsets do not locate the redacted content.** About 90% of markers in PDF
+  text sit in the last 15% of their page so
+  downstream code must use per-page counts and `fully_redacted`, not marker offsets.
+- **The M0 usable gate is weak**: the shortest letter has 2683 characters (2692 before normalization) against the 500
+  floor. A substantive-character gate (text excluding markers, headers and footers) is future
+  work.
 - Offsets are valid only for `text_sha256` of the extracted row; any change to extraction bumps
   `extractor_version` and invalidates annotations keyed on old offsets.
 - The text-free manifest `data/manifests/extraction-<export>.jsonl` and

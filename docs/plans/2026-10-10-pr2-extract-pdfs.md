@@ -12,7 +12,7 @@
 - **Neither text source is complete alone.** Over the 148 unapproved letters, the PDF text layer
   has 1,257 redaction markers vs 308 in openFDA's OCR text. But 132 of 148 PDFs have at least
   one page with <100 text-layer chars. Many of those are **fully redacted pages** (only a
-  running header like `Page 5 — STN 125713 — Dr. Mohideen` plus `(b) (4)`). Some redactions are
+  running header like `Page 5 — STN 125713 — Dr. [name]` plus `(b) (4)`). Some redactions are
   images, so the text layer omits the marker that openFDA's OCR has.
 - Tesseract 5.5.3 is installed (`/opt/homebrew/bin/tesseract`). pypdfium2 renders at 300 dpi,
   and OCR takes ~0.3-0.4 s/page. **Tesseract misreads `(b) (4)` as `(D) (4)`.**

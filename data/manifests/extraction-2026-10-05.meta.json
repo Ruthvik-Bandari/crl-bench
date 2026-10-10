@@ -1,0 +1,17 @@
+{
+  "letters_export_date": "2026-10-05",
+  "pages_extractor_version": "pages-1",
+  "letters_extractor_version": "letters-2",
+  "ocr_engines": [
+    "tesseract 5.5.3"
+  ],
+  "pypdfium2_version": "5.14.0",
+  "pdfium_version": "156.0.8076.0",
+  "tessdata_sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+  "platform": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "python": "3.12.13"
+  },
+  "manifest_sha256": "b393ffd133fba3fc84784f083c01e7708d0fd135b6c427c7326f5eb78f760066"
+}

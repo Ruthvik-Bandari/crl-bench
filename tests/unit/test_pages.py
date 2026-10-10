@@ -9,7 +9,13 @@ from typer.testing import CliRunner
 
 from crl_bench.cli import app
 from crl_bench.extract import pages
-from crl_bench.extract.pages import TesseractEngine, extract_all, extract_pdf_pages
+from crl_bench.extract.pages import (
+    PdfExtractionError,
+    TesseractEngine,
+    extract_all,
+    extract_pdf_pages,
+)
+from crl_bench.hashing import sha256_bytes, sha256_file
 from crl_bench.schemas import PageText, PdfRecord, SourceArchive
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "pdfs"
@@ -66,8 +72,8 @@ def test_redacted_page_is_flagged_and_keeps_layer_text_when_ocr_not_longer() -> 
 def _records(tmp_path: Path) -> tuple[list[PdfRecord], Path]:
     raw = tmp_path / "raw"
     records = []
-    for i, name in enumerate(("text_two_pages", "image_only", "redacted")):
-        sha = f"{i:x}" * 64
+    for name in ("text_two_pages", "image_only", "redacted"):
+        sha = sha256_file(FIXTURES / f"{name}.pdf")
         target = raw / "openfda-crl-pdfs" / "approved" / f"{sha}.pdf"
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(FIXTURES / f"{name}.pdf", target)
@@ -121,6 +127,62 @@ def test_changed_extractor_version_or_truncation_reextracts(
     path.write_text(path.read_text("utf-8").splitlines()[0] + "\n", "utf-8")
     again = extract_all(records, raw, out, engine)
     assert (again.pdfs_done, again.pdfs_skipped) == (1, 2)
+
+
+def test_changed_ocr_engine_reextracts_only_pdfs_with_ocr_rows(tmp_path: Path) -> None:
+    records, raw = _records(tmp_path)
+    out = tmp_path / "out"
+    extract_all(records, raw, out, FakeEngine())
+
+    class NewEngine(FakeEngine):
+        name = "fake 2.0"
+
+    new = NewEngine()
+    redo = extract_all(records, raw, out, new)
+    # text_two_pages has no OCR'd rows, so it cannot be stale; the other two are.
+    assert (redo.pdfs_done, redo.pdfs_skipped) == (2, 1)
+    assert new.calls > 0
+    again = extract_all(records, raw, out, new)
+    assert (again.pdfs_done, again.pdfs_skipped) == (0, 3)
+
+
+def test_missing_pdf_error_names_file_archive_and_path(tmp_path: Path) -> None:
+    records, raw = _records(tmp_path)
+    path = raw / "openfda-crl-pdfs" / "approved" / f"{records[1].member_sha256}.pdf"
+    path.unlink()
+    with pytest.raises(PdfExtractionError) as info:
+        extract_all(records, raw, tmp_path / "out", FakeEngine())
+    msg = str(info.value)
+    assert "image_only.pdf" in msg
+    assert "approved" in msg
+    assert str(path) in msg
+
+
+def test_unreadable_pdf_error_names_file(tmp_path: Path) -> None:
+    junk = b"not a pdf"
+    sha = sha256_bytes(junk)
+    path = tmp_path / "raw" / "openfda-crl-pdfs" / "approved" / f"{sha}.pdf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(junk)  # sha matches, so the failure comes from PDFium itself
+    record = PdfRecord(
+        file_name="junk.pdf",
+        source_archive=SourceArchive.APPROVED,
+        member_sha256=sha,
+        bytes=len(junk),
+        letter_ids=[],
+    )
+    with pytest.raises(PdfExtractionError, match=r"junk\.pdf \(approved archive"):
+        extract_all([record], tmp_path / "raw", tmp_path / "out", FakeEngine())
+
+
+def test_stored_pdf_sha_mismatch_raises_before_extracting(tmp_path: Path) -> None:
+    records, raw = _records(tmp_path)
+    path = raw / "openfda-crl-pdfs" / "approved" / f"{records[0].member_sha256}.pdf"
+    shutil.copy(FIXTURES / "redacted.pdf", path)  # valid PDF, wrong content
+    engine = FakeEngine()
+    with pytest.raises(PdfExtractionError, match=r"text_two_pages\.pdf.*does not match"):
+        extract_all(records, raw, tmp_path / "out", engine)
+    assert not (tmp_path / "out" / "approved" / f"{records[0].member_sha256}.jsonl").exists()
 
 
 def test_cli_fails_clearly_without_tesseract(monkeypatch: pytest.MonkeyPatch) -> None:

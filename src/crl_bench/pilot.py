@@ -54,6 +54,12 @@ PARAGRAPH_NOT_CHECKED: Final = "paragraph not checked"
 MAX_REASON_CHARS: Final = 120
 
 
+def task_max_tokens(cfg: ModelConfig, task: str) -> int:
+    """Per-task output budget: the config's ``task_max_tokens`` entry, else the pilot default."""
+    default = T1_MAX_TOKENS if task == "T1" else T23_MAX_TOKENS
+    return cfg.task_max_tokens.get(task, default)
+
+
 class SelectionError(ValueError):
     """The pilot selection criteria cannot be met."""
 
@@ -309,8 +315,8 @@ def run_pilot(
     version = provider.resolve_model_version()
     t1_template = load_prompt(t1_prompt, prompts_dir)
     t23_template = load_prompt(T23_PROMPT, prompts_dir)
-    cfg1 = _with_max_tokens(cfg, T1_MAX_TOKENS)
-    cfg23 = _with_max_tokens(cfg, T23_MAX_TOKENS)
+    cfg1 = _with_max_tokens(cfg, task_max_tokens(cfg, "T1"))
+    cfg23 = _with_max_tokens(cfg, task_max_tokens(cfg, "T2"))
 
     def lookup(
         c: ModelConfig, t: PromptTemplate, task: Task, item: BatchItem, trial: int
@@ -498,8 +504,8 @@ def render_report(
     )
     w(f"- letters export {export}; selection seed {seed}; {len(run.candidates)} letters")
     w(
-        f"- max_tokens: T1 {T1_MAX_TOKENS}, T2+T3 {T23_MAX_TOKENS}; context window "
-        f"{cfg.context_window}"
+        f"- max_tokens: T1 {task_max_tokens(cfg, 'T1')}, T2+T3 {task_max_tokens(cfg, 'T2')}; "
+        f"context window {cfg.context_window}"
     )
     w(f"- prompt `{run.t1_template.name}` sha256 `{run.t1_template.sha256}`")
     w(f"- prompt `{run.t23_template.name}` sha256 `{run.t23_template.sha256}`")
@@ -551,11 +557,11 @@ def render_report(
     w("")
     w(
         "| letter_id | archive | text_source | chars | pages | T1 status | deficiencies | "
-        "tier 1 exact | tier 2 whitespace | tier 3 fuzzy | no match | max input tokens |"
+        "tier 1 | tier 2 | tier 2h | tier 3 | no match | max input tokens |"
     )
-    w("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     counts: list[int] = []
-    tiers: Counter[int] = Counter()
+    tiers: Counter[str] = Counter()
     flag_counts: Counter[str] = Counter()
     pages = [c.pages for c in run.candidates if c.pages is not None]
     tokens_by_letter: dict[str, int] = {}
@@ -572,7 +578,7 @@ def render_report(
         else:
             status = rec.status
         n_def = len(out.deficiencies) if out is not None else 0
-        per = Counter[int]()
+        per = Counter[str]()
         if out is not None:
             counts.append(n_def)
             for d in out.deficiencies:
@@ -584,8 +590,9 @@ def render_report(
         w(
             f"| {c.letter_id} | {c.archive.value} | {c.text_source} | {c.chars} | "
             f"{c.pages if c.pages is not None else '-'} | {status} | "
-            f"{'-' if dash else n_def} | {'-' if dash else per[1]} | {'-' if dash else per[2]} | "
-            f"{'-' if dash else per[3]} | {'-' if dash else per[0]} | "
+            f"{'-' if dash else n_def} | "
+            + " | ".join("-" if dash else str(per[t]) for t in ("1", "2", "2h", "3", "0"))
+            + " | "
             f"{tokens_by_letter.get(c.letter_id, '-')} |"
         )
     w("")
@@ -610,20 +617,27 @@ def render_report(
     w("## Extraction quality: verbatim quotes")
     w("")
     w("Each quote is matched against the letter text in tiers: 1 exact substring; 2 equal after")
-    w("whitespace normalization (span mapped back to the original); 3 fuzzy, equal only after")
-    w("repairing a known artifact; no match. **Verbatim means tier 1 or 2** (one contiguous")
-    w("span of the letter, up to whitespace). Tier 3 flags: ellipsis (text skipped with an")
-    w("ellipsis),")
-    w("header_stitch (a page header or footer such as a Reference ID or page number),")
-    w("redaction_drop (a FOIA marker dropped), escape_artifact (a literal backslash-n).")
+    w("whitespace normalization; 2h equal after whole page-furniture lines (Reference ID,")
+    w("application")
+    w("number, Page N, agency name and address, www.fda.gov, footnote URL lines) are deleted from")
+    w("both letter and quote (the span is mapped back to the original text and may contain such")
+    w("lines); 3 not verbatim but explained by a flagged model behavior; no match.")
+    w("**Verbatim means tier 1, 2 or 2h** (one contiguous span of the letter, up to whitespace and")
+    w("page furniture). Tier 3 flags: ellipsis (text skipped with an ellipsis the letter lacks),")
+    w("header_stitch (a page header or footer inline), redaction_drop (a FOIA marker dropped),")
+    w("escape_artifact (a literal backslash-n), and, when at least 95% of the quote's tokens occur")
+    w("in order within one letter window: ocr_repair (words changed), elision (letter text")
+    w("silently skipped), punctuation (only punctuation differs).")
     w("")
     w(f"- quotes: {total_q}")
-    w(f"- tier 1 exact: {_pct(tiers[1], total_q)}")
-    w(f"- tier 2 whitespace-normalized: {_pct(tiers[2], total_q)}")
-    w(f"- **verbatim (tiers 1-2): {_pct(tiers[1] + tiers[2], total_q)}**")
-    w(f"- tier 3 fuzzy: {_pct(tiers[3], total_q)}; no match: {_pct(tiers[0], total_q)}")
+    w(f"- tier 1 exact: {_pct(tiers['1'], total_q)}")
+    w(f"- tier 2 whitespace-normalized: {_pct(tiers['2'], total_q)}")
+    w(f"- tier 2h modulo page furniture: {_pct(tiers['2h'], total_q)}")
+    w(f"- **verbatim (tiers 1, 2, 2h): {_pct(tiers['1'] + tiers['2'] + tiers['2h'], total_q)}**")
+    w(f"- tier 3 (not verbatim): {_pct(tiers['3'], total_q)}")
+    w(f"- no match: {_pct(tiers['0'], total_q)}")
     w(
-        "- flags (tier 3 and no match; a quote can carry several): "
+        "- flags on tier 3 and no-match quotes (a quote can carry several): "
         + ", ".join(f"{f} {flag_counts[f]}" for f in FLAGS)
     )
     w("")
@@ -731,8 +745,8 @@ def render_report(
     window = cfg.context_window
     if window is not None:
         for task, mt in (
-            (Task.T1_EXTRACTION, T1_MAX_TOKENS),
-            (Task.T2_CLASSIFICATION, T23_MAX_TOKENS),
+            (Task.T1_EXTRACTION, task_max_tokens(cfg, "T1")),
+            (Task.T2_CLASSIFICATION, task_max_tokens(cfg, "T2")),
         ):
             mx = max((e.input_tokens for e in ents if e.task == task.value), default=0)
             w(

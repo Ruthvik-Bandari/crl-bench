@@ -41,6 +41,22 @@ ollama-crl-qwen2.5-14b-16k:
   version_probe: ollama_digest
   context_window: 16384
 
+# Full runs: 32k context (the longest letter needs about 10.4k input tokens and a T1 answer can
+# exceed 4096 tokens), so T1 gets 8192 output tokens. Create the model once with
+#   ollama create crl-qwen2.5-14b-32k -f configs/ollama/crl-qwen2.5-14b-32k.Modelfile
+ollama-crl-qwen2.5-14b-32k:
+  provider: openai_compatible
+  base_url: http://localhost:11434/v1
+  model: crl-qwen2.5-14b-32k:latest
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 3600
+  max_retries: 2
+  supports_json_schema: true
+  version_probe: ollama_digest
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024}
+
 # vLLM on the university SLURM cluster (full open-weight runs); uncomment and adjust.
 # vllm-qwen3-8b:
 #   provider: openai_compatible

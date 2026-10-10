@@ -385,9 +385,18 @@ def test_shipped_models_yaml_loads() -> None:
         "ollama-qwen2.5-14b",
         "ollama-llama3.1-8b",
         "ollama-crl-qwen2.5-14b-16k",
+        "ollama-crl-qwen2.5-14b-32k",
     }
     pilot = models["ollama-crl-qwen2.5-14b-16k"]
     assert (pilot.context_window, pilot.params.temperature, pilot.params.seed) == (16384, 0.7, 0)
+    full = models["ollama-crl-qwen2.5-14b-32k"]
+    assert (full.context_window, full.task_max_tokens["T1"], full.params.temperature) == (
+        32768,
+        8192,
+        0.7,
+    )
+    assert full.version_probe == "ollama_digest"
+    assert full.params.seed == 0
     for cfg in models.values():
         assert cfg.base_url == "http://localhost:11434/v1"
         assert cfg.api_key_env is None

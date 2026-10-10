@@ -319,19 +319,27 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    | T1 first-attempt schema pass | 10/10 (PASS) | 10/10 (PASS) |
    | T2+T3 first-attempt schema pass | 39/39 (PASS) | 49/49 (PASS) |
    | deficiencies per letter (mean, min, max; total) | 3.9, 1, 11; 39 | 4.9, 1, 12; 49 |
-   | quotes tier 1 exact / tier 2 whitespace | 1 / 29 of 39 | 2 / 36 of 49 |
-   | verbatim (tiers 1-2) | 76.9% (30/39) | 77.6% (38/49) |
-   | tier 3 fuzzy / no match | 20.5% / 2.6% | 6.1% / 16.3% |
-   | flags: ellipsis / header_stitch / redaction_drop / escape_artifact | 3 / 2 / 1 / 2 | 1 / 0 / 1 / 2 |
+   | quotes tier 1 / 2 / 2h | 1 / 29 / 2 of 39 | 2 / 36 / 2 of 49 |
+   | verbatim (tiers 1, 2, 2h) | 82.1% (32/39) | 81.6% (40/49) |
+   | tier 3 (not verbatim) / no match | 17.9% / 0.0% | 18.4% / 0.0% |
+   | tier 3 flags: ellipsis / redaction_drop / escape_artifact | 1 / 1 / 2 | 0 / 1 / 2 |
+   | tier 3 flags: ocr_repair / elision / punctuation | 1 / 2 / 2 | 2 / 3 / 1 |
    | closed-book reference rows | 83 | 107 |
    | reference flags: copied_from_input / code_title_mismatch | 6 / 3 | 9 / 8 |
    | latency p50 / p95 per call (all) | 4.7 s / 32.7 s | 4.7 s / 49.6 s |
    | max input tokens (T1) | 5,818 | 5,936 |
 
-   Reading: v2 removed the header stitches and most ellipses, but verbatim barely moved (77%):
-   the fuzzy tier shrank because those quotes now either match or fail outright (no match
-   2.6% to 16.3%). The T1 schema target holds on 10 letters only; 10 is too few to call a rate.
-   Deficiency counts depend on the unit rule (item 8): v2 gives more, finer items.
+   Reading: "verbatim" means tier 1, 2 or 2h (exact, whitespace-normalized, or modulo whole
+   page-furniture lines such as Reference ID, "Page N" and agency address lines). After the
+   matcher fix no quote is unmatched in either run; every non-verbatim quote is explained by a
+   flagged model behavior. Before the 2h tier, v2 showed 12.2% no-match. The reviewer's cause
+   breakdown for those quotes: 2 pure header skip, 2 header skip plus another cause, 3 OCR repair
+   by the model, 2 silent elision, 1 punctuation, 0 hallucinated, all with at least 99%
+   ordered-token coverage of the letter.
+   Fidelity is therefore a tie after the matcher fix (82.1% v1, 81.6% v2), and v2 is kept because
+   it follows its own rules better: ellipses 3 to 0, header stitches 2 to 0. The T1 schema target
+   holds on 10 letters only; 10 is too few to call a rate. Deficiency counts depend on the unit
+   rule (item 8): v2 gives more, finer items.
    **Reference caveat.** Closed-book FDA guidance titles (v2: 16 rows, 15 not in the catalog;
    v1: 17 of 17) and ICH codes absent from the catalog (v2: 9) are reported as `unverifiable`,
    never as bad. The guidance catalog is current-only, so a title missing from it may be
@@ -378,7 +386,12 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    a `format_failure` ("finish_reason=length: output truncated", not repaired). A letter that long
    needs a larger T1 output budget (raise `max_tokens` with a larger window) or segmentation; it
    was not in the 10-letter pilot, so the pilot numbers are unaffected. If a letter does not fit,
-   it is excluded with a logged reason in the report, not truncated.
+   it is excluded with a logged reason in the report, not truncated. The 16k pilot keeps T1 at
+   4096 output tokens and logs the longest-letter exclusion (crl-bla761082-20180510 hit the
+   output cap). Full runs use the 32k entry `ollama-crl-qwen2.5-14b-32k`
+   (`configs/ollama/crl-qwen2.5-14b-32k.Modelfile`, `num_ctx 32768`, `context_window: 32768`,
+   per-task `task_max_tokens`: T1 8192, T2+T3 1024; vLLM equivalent `--max-model-len 32768`, see
+   `docs/HPC.md`). That entry is configured but not executed yet.
 8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it; it restates the T1
    prompt, so annotators and the model segment the same way).**
    - A deficiency is one item as FDA presents it, usually a numbered or headed item. One numbered

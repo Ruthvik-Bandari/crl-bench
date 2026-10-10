@@ -104,7 +104,7 @@ echo "vLLM ready"
 
 # Run CMD in a scratch working copy, so runs/ and reports are written on scratch, not in $HOME.
 mkdir -p "$WORKDIR"
-rsync -a --exclude .git --exclude .venv --exclude runs "$SRC_DIR/" "$WORKDIR/"
+rsync -a --exclude /.git --exclude /.venv --exclude /runs "$SRC_DIR/" "$WORKDIR/"
 echo "running in $WORKDIR: $CMD"
 (cd "$WORKDIR" && exec bash -c "$CMD") &
 CMD_PID=$!

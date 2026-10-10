@@ -30,18 +30,18 @@ none
 
 ## Letters
 
-| letter_id | archive | text_source | chars | pages | T1 status | deficiencies | tier 1 exact | tier 2 whitespace | tier 3 fuzzy | no match | max input tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| crl-bla761148-20210803 | approved | pdf | 7471 | 6 | ok | 2 | 0 | 2 | 0 | 0 | 2127 |
-| crl-bla761308-20260709 | unapproved | pdf | 6524 | 5 | ok | 5 | 1 | 4 | 0 | 0 | 1939 |
-| crl-bla761427-20251212 | unapproved | pdf | 7926 | 5 | ok | 1 | 0 | 1 | 0 | 0 | 2439 |
-| crl-bla761451-20251010 | unapproved | pdf | 4185 | 4 | ok | 3 | 0 | 1 | 2 | 0 | 1414 |
-| crl-nda204311-20190806 | approved | openfda | 5831 | - | ok | 4 | 0 | 3 | 0 | 1 | 1903 |
-| crl-nda210605-20180517 | approved | openfda | 23027 | - | ok | 11 | 0 | 6 | 5 | 0 | 5818 |
-| crl-nda210875-20190129 | approved | pdf | 16224 | 8 | ok | 4 | 0 | 3 | 1 | 0 | 4186 |
-| crl-nda214581-20210212 | approved | pdf | 7143 | 6 | ok | 4 | 0 | 4 | 0 | 0 | 2112 |
-| crl-nda215029-20240711 | unapproved | pdf | 6358 | 6 | ok | 3 | 0 | 3 | 0 | 0 | 1900 |
-| crl-nda215291-20240117 | unapproved | pdf | 7869 | 5 | ok | 2 | 0 | 2 | 0 | 0 | 2190 |
+| letter_id | archive | text_source | chars | pages | T1 status | deficiencies | tier 1 | tier 2 | tier 2h | tier 3 | no match | max input tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| crl-bla761148-20210803 | approved | pdf | 7471 | 6 | ok | 2 | 0 | 2 | 0 | 0 | 0 | 2127 |
+| crl-bla761308-20260709 | unapproved | pdf | 6524 | 5 | ok | 5 | 1 | 4 | 0 | 0 | 0 | 1939 |
+| crl-bla761427-20251212 | unapproved | pdf | 7926 | 5 | ok | 1 | 0 | 1 | 0 | 0 | 0 | 2439 |
+| crl-bla761451-20251010 | unapproved | pdf | 4185 | 4 | ok | 3 | 0 | 1 | 0 | 2 | 0 | 1414 |
+| crl-nda204311-20190806 | approved | openfda | 5831 | - | ok | 4 | 0 | 3 | 0 | 1 | 0 | 1903 |
+| crl-nda210605-20180517 | approved | openfda | 23027 | - | ok | 11 | 0 | 6 | 2 | 3 | 0 | 5818 |
+| crl-nda210875-20190129 | approved | pdf | 16224 | 8 | ok | 4 | 0 | 3 | 0 | 1 | 0 | 4186 |
+| crl-nda214581-20210212 | approved | pdf | 7143 | 6 | ok | 4 | 0 | 4 | 0 | 0 | 0 | 2112 |
+| crl-nda215029-20240711 | unapproved | pdf | 6358 | 6 | ok | 3 | 0 | 3 | 0 | 0 | 0 | 1900 |
+| crl-nda215291-20240117 | unapproved | pdf | 7869 | 5 | ok | 2 | 0 | 2 | 0 | 0 | 0 | 2190 |
 
 - deficiencies per letter (trial 0, letters with a valid T1): mean 3.90, median 3.50, min 1.00, max 11.00
 - letters with zero deficiencies: 0; with an abstain_reason: 0
@@ -50,19 +50,26 @@ none
 ## Extraction quality: verbatim quotes
 
 Each quote is matched against the letter text in tiers: 1 exact substring; 2 equal after
-whitespace normalization (span mapped back to the original); 3 fuzzy, equal only after
-repairing a known artifact; no match. **Verbatim means tier 1 or 2** (one contiguous
-span of the letter, up to whitespace). Tier 3 flags: ellipsis (text skipped with an
-ellipsis),
-header_stitch (a page header or footer such as a Reference ID or page number),
-redaction_drop (a FOIA marker dropped), escape_artifact (a literal backslash-n).
+whitespace normalization; 2h equal after whole page-furniture lines (Reference ID,
+application
+number, Page N, agency name and address, www.fda.gov, footnote URL lines) are deleted from
+both letter and quote (the span is mapped back to the original text and may contain such
+lines); 3 not verbatim but explained by a flagged model behavior; no match.
+**Verbatim means tier 1, 2 or 2h** (one contiguous span of the letter, up to whitespace and
+page furniture). Tier 3 flags: ellipsis (text skipped with an ellipsis the letter lacks),
+header_stitch (a page header or footer inline), redaction_drop (a FOIA marker dropped),
+escape_artifact (a literal backslash-n), and, when at least 95% of the quote's tokens occur
+in order within one letter window: ocr_repair (words changed), elision (letter text
+silently skipped), punctuation (only punctuation differs).
 
 - quotes: 39
 - tier 1 exact: 2.6% (1/39)
 - tier 2 whitespace-normalized: 74.4% (29/39)
-- **verbatim (tiers 1-2): 76.9% (30/39)**
-- tier 3 fuzzy: 20.5% (8/39); no match: 2.6% (1/39)
-- flags (tier 3 and no match; a quote can carry several): ellipsis 3, header_stitch 2, redaction_drop 1, escape_artifact 2
+- tier 2h modulo page furniture: 5.1% (2/39)
+- **verbatim (tiers 1, 2, 2h): 82.1% (32/39)**
+- tier 3 (not verbatim): 17.9% (7/39)
+- no match: 0.0% (0/39)
+- flags on tier 3 and no-match quotes (a quote can carry several): ellipsis 1, header_stitch 0, redaction_drop 1, escape_artifact 2, ocr_repair 1, elision 2, punctuation 2
 
 ## T2+T3 closed-book
 

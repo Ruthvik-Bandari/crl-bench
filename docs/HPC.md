@@ -53,8 +53,10 @@ Uncomment and adjust the `vllm-*` example in `configs/models.yaml`:
 - `revision`: the Hugging Face commit sha. **`REVISION` is required**: the job runs
   `vllm serve "$MODEL" --revision "$REVISION"`, and the runner needs the same value in
   `models.yaml` to build a pinned version (`model@revision`); an unpinned model is refused.
-- `context_window`: set it to vLLM's `--max-model-len` (pass `VLLM_ARGS='--max-model-len 16384'`)
-  so a prompt that would be truncated is reported as an error instead.
+- `context_window`: set it to vLLM's `--max-model-len` (pass `VLLM_ARGS='--max-model-len 32768'`,
+  matching the full-run entry `ollama-crl-qwen2.5-14b-32k`) so a prompt that would be truncated
+  is reported as an error instead. Set `task_max_tokens: {T1: 8192, T2: 1024}` as well: the
+  longest letter needs about 10.4k input tokens and a T1 answer can exceed 4096 tokens.
 - `supports_json_schema`: verify per server before enabling it.
 - Seeds: vLLM honours a per-request `seed`, and the runner sends `seed + trial_id` on every
   request, so multi-trial runs are independent and reproducible. Keep `temperature` at 0.7 for

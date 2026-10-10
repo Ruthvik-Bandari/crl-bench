@@ -44,6 +44,10 @@ class Env:
             f"m1:\n  base_url: http://localhost:{port}/v1\n"
         )
         (self.src / "marker.txt").write_text("hello")
+        (self.src / "runs").mkdir()
+        (self.src / "runs" / "top.txt").write_text("cache")
+        (self.src / "src" / "pkg" / "runs").mkdir(parents=True)
+        (self.src / "src" / "pkg" / "runs" / "mod.py").write_text("X = 1")
         self.scratch = tmp / "scratch"
         self.scratch.mkdir()
         (self.scratch / "img.sif").write_text("")
@@ -145,3 +149,12 @@ def test_sigterm_stops_server_and_exits_143(tmp_path: Path) -> None:
     assert proc.returncode == 143
     time.sleep(0.2)
     assert not e.server_alive()
+
+
+def test_rsync_excludes_only_top_level_runs(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    r = e.run("pwd")
+    assert r.returncode == 0, r.stderr
+    work = next((e.scratch / "work").iterdir())
+    assert (work / "src" / "pkg" / "runs" / "mod.py").read_text() == "X = 1"
+    assert not (work / "runs").exists()

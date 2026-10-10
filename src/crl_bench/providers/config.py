@@ -41,6 +41,9 @@ class ModelConfig(BaseModel):
     revision: str | None = None
     # Server-side context window in tokens (e.g. the Ollama num_ctx); None means unchecked.
     context_window: int | None = Field(default=None, gt=0)
+    # Output budget per task (keys T1, T2: T2 covers the T2+T3 call); the pilot defaults apply
+    # to a missing key. Input limit = context_window - this value.
+    task_max_tokens: dict[str, int] = Field(default_factory=dict)
     # USD per million tokens; None means a local model, costing 0.0.
     price_in_per_mtok: float | None = Field(default=None, ge=0)
     price_out_per_mtok: float | None = Field(default=None, ge=0)

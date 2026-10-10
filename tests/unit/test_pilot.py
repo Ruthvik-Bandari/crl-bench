@@ -172,7 +172,7 @@ def test_pilot_report_is_text_free_deterministic_and_resumable(
     assert "invented by the model" not in report
     assert "T1 extraction | 4 | 100.0% (4/4) | PASS" in report
     assert "deficiencies per letter (trial 0, letters with a valid T1): mean 3.00" in report
-    assert "verbatim (tiers 1-2): 66.7% (8/12)" in report  # 1 of 3 invented
+    assert "verbatim (tiers 1, 2, 2h): 66.7% (8/12)" in report  # 1 of 3 invented
     cfr_row = next(ln for ln in report.splitlines() if ln.startswith("| cfr |"))
     # 12 deficiencies: "211.68(a)" resolves with paragraph not checked, 999.1 is unresolved/invalid
     assert cfr_row.split("|")[3].strip() == "12"
@@ -249,3 +249,11 @@ def test_gold_letters_are_stratified_and_seeded() -> None:
     assert "crl-nda1-1" in got
     assert sum(strata[i].startswith("unapproved") for i in got) == 1
     assert gold_letters(strata, 5) == got
+
+
+def test_task_max_tokens_comes_from_config_with_pilot_defaults() -> None:
+    from crl_bench.pilot import task_max_tokens
+
+    assert (task_max_tokens(_cfg(), "T1"), task_max_tokens(_cfg(), "T2")) == (4096, 1024)
+    big = _cfg().model_copy(update={"task_max_tokens": {"T1": 8192}})
+    assert (task_max_tokens(big, "T1"), task_max_tokens(big, "T2")) == (8192, 1024)

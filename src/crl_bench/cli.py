@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 
 from crl_bench import __version__
+from crl_bench.extract.letters import extract_letters
 from crl_bench.extract.pages import OcrUnavailableError, TesseractEngine, extract_all
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
@@ -89,6 +90,39 @@ def extract_pages_command(
         f"PDFs: {st.pdfs_done} extracted, {st.pdfs_skipped} skipped; pages: {st.pages}; "
         f"OCR'd pages: {st.ocr_pages}; pages using OCR text: {st.ocr_used_pages}; "
         f"fully redacted pages: {st.fully_redacted_pages}; elapsed: {st.seconds:.1f}s"
+    )
+
+
+@extract_app.command("letters")
+def extract_letters_command(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    pages_dir: Annotated[
+        Path, typer.Option(help="Per-PDF page JSONL from `extract pages`.")
+    ] = Path("data/interim/pages"),
+    interim_dir: Annotated[
+        Path, typer.Option(help="Where canonical letter text goes (never committed).")
+    ] = Path("data/interim"),
+    report_path: Annotated[Path, typer.Option(help="Committed quality report.")] = Path(
+        "reports/extraction-quality.md"
+    ),
+    letters_export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = (
+        "2026-10-05"
+    ),
+) -> None:
+    """Choose canonical text per included letter and write the quality manifest and report."""
+    res = extract_letters(
+        raw_dir,
+        manifest_dir,
+        pages_dir,
+        interim_dir,
+        report_path,
+        date.fromisoformat(letters_export),
+    )
+    usable = sum(r.quality.usable for r in res.results)
+    typer.echo(
+        f"{len(res.results)} included letters, {usable} usable; "
+        f"M0 {'PASS' if res.m0_pass else 'FAIL'}; wrote {res.manifest_path} and {res.report_path}"
     )
 
 

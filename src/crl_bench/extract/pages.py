@@ -145,6 +145,15 @@ def _read_rows(path: Path) -> list[PageText] | None:
         return None
 
 
+def load_pdf_pages(out_dir: Path, record: PdfRecord) -> list[PageText]:
+    """Read the stored page rows of one PDF; raises if missing or malformed."""
+    path = pdf_output_path(out_dir, record)
+    rows = _read_rows(path)
+    if rows is None:
+        raise FileNotFoundError(f"page rows for {record.file_name} missing or invalid: {path}")
+    return rows
+
+
 def _is_current(out_path: Path, pdf_path: Path) -> list[PageText] | None:
     """Existing rows when the output is complete and from this extractor version."""
     if not out_path.is_file():

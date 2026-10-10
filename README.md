@@ -15,7 +15,7 @@ Week 1 of 8. See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) and the amendment lo
 [`protocols/decisions.md`](protocols/decisions.md).
 
 ## Quickstart
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
+Requires [uv](https://docs.astral.sh/uv/), Python 3.12, and Tesseract (`brew install tesseract` / `apt-get install tesseract-ocr`).
 
 ```bash
 git clone https://github.com/Ruthvik-Bandari/crl-bench.git && cd crl-bench
@@ -23,6 +23,9 @@ make setup     # locked env + pre-commit hooks
 make verify    # lint, strict types, schema drift, tests (what CI runs)
 uv run crl-bench --help
 uv run crl-bench ingest openfda   # snapshot the openFDA CRL export (text stays out of git)
+uv run crl-bench ingest pdfs      # snapshot the openFDA CRL PDF archives
+uv run crl-bench extract pages    # per-page text from PDFs, OCR where needed
+uv run crl-bench extract letters  # canonical letter text, quality manifest and report
 ```
 
 ## Layout

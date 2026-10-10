@@ -209,6 +209,45 @@ class PageText(_Model):
     ocr_engine: NonEmptyStr | None
 
 
+class PageSpan(_Model):
+    """Where one PDF page sits in an ExtractedLetter's text."""
+
+    page_no: int = Field(ge=1)
+    span: CharSpan
+
+
+class ExtractedLetter(_Model):
+    """Canonical text of one included letter. Offsets elsewhere index into ``text``."""
+
+    # Text is byte-exact: whitespace stripping would shift every offset.
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+    letter_id: NonEmptyStr
+    text_source: Literal["pdf", "openfda"]
+    text: str
+    text_sha256: Sha256
+    page_spans: list[PageSpan]  # empty unless text_source == "pdf"
+    redactions: list[RedactionSpan]
+    fully_redacted_pages: list[int]
+    extractor_version: NonEmptyStr
+
+
+class ExtractionQuality(_Model):
+    """Text-free quality row for one included letter."""
+
+    letter_id: NonEmptyStr
+    text_source: Literal["pdf", "openfda"]
+    chars: int = Field(ge=0)
+    openfda_chars: int = Field(ge=0)
+    pdf_chars: int | None = Field(ge=0)  # None unless text_source == "pdf"
+    redactions: int = Field(ge=0)
+    openfda_redactions: int = Field(ge=0)
+    ocr_pages: int = Field(ge=0)  # pages whose chosen text came from OCR
+    pages: int | None = Field(ge=1)  # None unless text_source == "pdf"
+    fully_redacted_pages: int = Field(ge=0)
+    usable: bool
+
+
 class LetterRecord(_Model):
     """Metadata for one letter in a snapshot. Text lives outside git; its hash is here."""
 

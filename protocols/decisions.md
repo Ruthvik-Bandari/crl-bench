@@ -103,3 +103,47 @@ Real counts: 458 records; 448 included; 10 excluded (8 `not_complete_response`,
 letters (82). 19 letters carry application qualifiers. The 4 null-type letters
 (crl-nda021164-20020315, -20040623, -20071102, crl-nda022075-20080225) are all included, each
 via "application is not approvable".
+
+
+### D-012 · 2026-10-10 · adopted: PDF text extraction stack, OCR rules, redaction markers
+Page text comes from pypdfium2 (text layer) with Tesseract via pytesseract as the OCR fallback,
+instead of PyMuPDF and OCRmyPDF. Reason for the change: PyMuPDF is AGPL-3.0, which conflicts
+with this repo's Apache-2.0 license. Tesseract is a system dependency (`brew install tesseract`
+/ `apt-get install tesseract-ocr`).
+
+- OCR trigger: a page is OCR'd at 300 dpi when its text layer has fewer than 200 non-space
+  characters, or images cover at least 50% of the page area.
+- OCR choice: OCR text replaces the layer text only when it has more than 1.2 times the
+  layer's characters. Otherwise the layer text is kept.
+- OCR variant tolerance: the marker `(b)` also matches the OCR misreads `(B)`, `(D)`, `(6)` and
+  `(h)`, with whitespace allowed inside and between parentheses, e.g. `(6) (4)`.
+- Statute exclusion: markers attached to a statute or section number (`505(b)(2)`,
+  `314.125 (b)(2)`, `section 505 (b)(2)`) are not redactions. On openFDA text the rule kept 632
+  and dropped 283 of 915 marker-like matches. Known miss (1): a real redaction glued to a letter
+  and digit, "(R4(b) (4)", is read as a statute reference.
+- A page is "fully redacted" when it has a marker and under 40 other non-space characters after
+  removing markers and running page headers.
+- Real counts (Task 4): 364 PDFs, 3417 pages, 982 pages OCR'd, 489 pages where OCR text was
+  chosen, 40 fully redacted pages.
+
+### D-013 · 2026-10-10 · adopted: Canonical letter text and the `usable` flag
+Canonical text (`ExtractedLetter.text`) is the single string all offsets (annotation, pilot,
+citations) index into.
+
+- An included letter whose PDF maps to exactly one letter (`len(letter_ids) == 1`, counting
+  included and excluded letters) uses the PDF page texts joined with a blank line (`"\n\n"`),
+  `text_source="pdf"`, with exact per-page `page_spans`. Letters matched by
+  `(source_archive, source_file_name)`.
+- Letters in multi-letter PDFs, or with no PDF, use the openFDA text (`text_source="openfda"`,
+  `page_spans=[]`). Page segmentation of multi-letter PDFs is future work.
+- Redactions are `find_redactions` on the canonical text. Excluded letters are skipped.
+- `usable` = at least 500 characters, and (for pdf letters) not every page fully redacted.
+- Real counts, export 2026-10-05: 448 included letters; 301 pdf, 147 openfda; 448 usable
+  (100.0%); 2361 pdf pages, 364 (15.4%) using OCR text; 40 fully redacted pages across 4
+  letters; 2470 redactions in canonical text (b4: 2424, b6: 46) against 631 in the openFDA
+  text of the same letters; 300 statute-style matches suppressed.
+- **Milestone M0** (usable >= 80% of included letters): **PASS** (448/448).
+- Offsets are valid only for `text_sha256` of the extracted row; any change to extraction bumps
+  `extractor_version` and invalidates annotations keyed on old offsets.
+- The text-free manifest `data/manifests/extraction-<export>.jsonl` and
+  `reports/extraction-quality.md` are committed; `data/interim/letters/` is not.

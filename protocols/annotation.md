@@ -253,7 +253,15 @@ kappa at least 0.5 on the pilot (M1) and at least 0.6 on the full double-annotat
    (course instructor or designated RA; never one of the two annotators), whose decision is final;
    until named, write "independent adjudicator (to be named)". Each decision is a row in
    `annotation/adjudication-log.csv` with columns item_id, field, A1_label, A2_label, final_label,
-   reason, codebook_rule, codebook_version, decided_by. Pre-adjudication exports are archived and
+   reason, codebook_rule, codebook_version, decided_by. Item ids in the log: an item
+   that matches an A1 deficiency (span IoU at least 0.5) is A1's `<letter>#dN`; a deficiency A1
+   has and the final set lacks is also A1's id, with field `item` and final_label `removed`; one
+   only in the final set is A2's `#dN` if it matches an A2 deficiency, otherwise `<letter>#new<k>`
+   (k counts such items in the order of the final file), with field `item` and final_label `added`.
+   `field` is a codebook field name (span, primary_category, secondary_category, unreadable,
+   references, fda_requests, note) and `final_label` is the final value (a category value, `true` or
+   `false`, `start:end` for a span, references as their texts joined by `; `). Every change from
+   A1 needs its own row, and a row without a change or a disagreement is rejected at the freeze. Pre-adjudication exports are archived and
    used for agreement. A rule change during the main round bumps the codebook version and
    triggers re-review of the affected items.
 5. **Freeze.** Freeze the gold set before any model output is scored against it. Tag the commit.

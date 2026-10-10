@@ -674,9 +674,9 @@ def gold_freeze(
     c = meta["counts"]
     typer.echo(
         f"froze {c['test_gold_letters']} test and {c['dev_gold_letters']} dev gold letters as "
-        f"{out}/gold-{version}-test.jsonl, -dev.jsonl"
+        f"{out}/{version}/gold-{version}-test.jsonl, -dev.jsonl"
     )
-    typer.echo(f"commit (git add -f {out}) and then run: git tag gold-{version}")
+    typer.echo(f"commit (git add -f {out}/{version}) and then run: git tag gold-{version}")
 
 
 class AgreementRound(StrEnum):

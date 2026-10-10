@@ -25,10 +25,12 @@ from crl_bench.hashing import sha256_file, sha256_text
 from crl_bench.schemas import (
     Category,
     CharSpan,
+    CitationStatus,
     ExtractedLetter,
     GoldDeficiency,
     GoldFdaRequest,
     GoldLetter,
+    GoldReference,
 )
 
 runner = CliRunner()
@@ -444,16 +446,18 @@ def test_freeze_writes_test_dev_meta_archive_and_load_gold(repo: Repo) -> None:
     meta = repo.run(a2=a2, dev=devs)
     out = repo.out
     ids = [
-        json.loads(x)["letter_id"] for x in (out / "gold-v1-test.jsonl").read_text().splitlines()
+        json.loads(x)["letter_id"]
+        for x in (out / "v1" / "gold-v1-test.jsonl").read_text().splitlines()
     ]
     assert ids == repo.sample_ids
     assert [
-        json.loads(x)["letter_id"] for x in (out / "gold-v1-dev.jsonl").read_text().splitlines()
+        json.loads(x)["letter_id"]
+        for x in (out / "v1" / "gold-v1-dev.jsonl").read_text().splitlines()
     ] == repo.dev[:3]
-    pre = out / "pre-adjudication" / "v1"
+    pre = out / "v1" / "pre-adjudication"
     assert (pre / "A1.jsonl").read_bytes() == (repo.tmp / "a1.jsonl").read_bytes()
     assert (pre / "A2.jsonl").read_bytes() == (repo.tmp / "a2.jsonl").read_bytes()
-    assert json.loads((out / "gold-v1.meta.json").read_text()) == meta
+    assert json.loads((out / "v1" / "gold-v1.meta.json").read_text()) == meta
     assert not [p for p in out.iterdir() if p.name.startswith(".freeze")]
     assert meta["codebook_version"] == "1.3"
     assert meta["sample_sha256"] == sha256_file(repo.man / f"gold-sample-{EXPORT}.json")
@@ -473,7 +477,7 @@ def test_load_gold_has_no_all_and_detects_tampering(repo: Repo) -> None:
     repo.run(dev=repo.g(repo.dev[:2]))
     with pytest.raises(GoldError, match="no 'all'"):
         load_gold("v1", "all", gold_dir=repo.out, manifest_dir=repo.man)
-    (repo.out / "gold-v1-dev.jsonl").write_text("")
+    (repo.out / "v1" / "gold-v1-dev.jsonl").write_text("")
     with pytest.raises(GoldError, match="does not match the sha"):
         load_gold("v1", "dev", gold_dir=repo.out, manifest_dir=repo.man)
     sp = repo.man / f"split-{EXPORT}.json"
@@ -518,7 +522,7 @@ def test_freeze_refuses_adjudicated_change_without_a_log_row(repo: Repo) -> None
         gold(g.letter_id, g.text_sha256, "A1", Category.NONCLINICAL) if g.letter_id == i else g
         for g in repo.g(repo.sample_ids)
     ]
-    with pytest.raises(FreezeError, match="differ from A1"):
+    with pytest.raises(FreezeError, match="must equal A1"):
         repo.run(adj=adj)
 
 
@@ -628,3 +632,161 @@ def test_data_gold_is_git_ignored_except_readme() -> None:
     assert "data/gold/*" in ignore
     assert "!data/gold/README.md" in ignore
     assert (ROOT / "data" / "gold" / "README.md").is_file()
+
+
+# --- per-item adjudication (round 2) -----------------------------------------------------------
+
+
+def _row(item: str, field: str, a1: str, a2: str, final: str, version: str = "1.3") -> str:
+    return f"{item},{field},{a1},{a2},{final},reason,2.1,{version},Ruthvik\n"
+
+
+def _write_log(repo: Repo, *rows: str) -> None:
+    repo.log.write_text(",".join(LOG_HEADER) + "\n" + "".join(rows))
+
+
+def _with(g: GoldLetter, **update: Any) -> GoldLetter:
+    d = g.deficiencies[0].model_copy(update=update)
+    return g.model_copy(update={"deficiencies": [d, *g.deficiencies[1:]]})
+
+
+def _extra(g: GoldLetter, quote: str = "COMPLETE RESPONSE") -> GoldDeficiency:
+    s = _text(g.letter_id).index(quote)
+    return GoldDeficiency(
+        span=CharSpan(start=s, end=s + len(quote)),
+        quote=quote,
+        primary_category=Category.OTHER,
+    )
+
+
+def _adj_with(repo: Repo, lid: str, fn: Any) -> list[GoldLetter]:
+    return [fn(g) if g.letter_id == lid else g for g in repo.g(repo.sample_ids)]
+
+
+def test_references_only_change_needs_its_own_row(repo: Repo) -> None:
+    lid = repo.double[0]
+    ref = GoldReference(
+        text="21 CFR 211.68",
+        source="named_in_letter",
+        origin="annotator_added",
+        status=CitationStatus.RESOLVED,
+        targets=["21 CFR 211.68"],
+    )
+    adj = _adj_with(repo, lid, lambda g: _with(g, references=[ref]))
+    with pytest.raises(FreezeError, match=rf"{lid}#d1/references"):
+        repo.run(adj=adj)
+    _write_log(repo, _row(f"{lid}#d1", "references", "", "", "21 CFR 211.68"))
+    assert repo.run(adj=adj)["adjudication"]["double_via_log"] == 1
+
+
+def test_unlogged_secondary_change_next_to_a_logged_item_is_refused(repo: Repo) -> None:
+    # reviewer reproduction 1: a row for one field must not unlock the whole letter
+    lid = repo.double[0]
+    a2 = [
+        gold(g.letter_id, g.text_sha256, "A2", Category.NONCLINICAL) if g.letter_id == lid else g
+        for g in repo.g(repo.double, "A2")
+    ]
+    adj = _adj_with(
+        repo, lid, lambda g: _with(g, secondary_category=Category.NONCLINICAL, note="E1")
+    )
+    _write_log(repo, _row(f"{lid}#d1", "primary_category", "labeling", "nonclinical", "labeling"))
+    with pytest.raises(FreezeError, match=r"secondary_category"):
+        repo.run(a2=a2, adj=adj)
+
+
+def test_spurious_row_on_an_agreed_letter_is_refused(repo: Repo) -> None:
+    # reviewer reproduction 2
+    lid = repo.double[0]
+    _write_log(repo, _row(f"{lid}#d1", "primary_category", "labeling", "labeling", "labeling"))
+    with pytest.raises(FreezeError, match="spurious"):
+        repo.run()
+
+
+def test_row_for_a_nonexistent_item_or_field_is_refused(repo: Repo) -> None:
+    lid = repo.double[0]
+    _write_log(repo, _row(f"{lid}#d9", "primary_category", "a", "b", "labeling"))
+    with pytest.raises(FreezeError, match="no existing item"):
+        repo.run()
+    _write_log(repo, _row(f"{lid}#d1", "colour", "a", "b", "c"))
+    with pytest.raises(FreezeError, match="unknown field"):
+        repo.run()
+
+
+def test_final_label_must_equal_the_adjudicated_value(repo: Repo) -> None:
+    lid = repo.double[0]
+    a2 = [
+        gold(g.letter_id, g.text_sha256, "A2", Category.NONCLINICAL) if g.letter_id == lid else g
+        for g in repo.g(repo.double, "A2")
+    ]
+    _write_log(
+        repo, _row(f"{lid}#d1", "primary_category", "labeling", "nonclinical", "nonclinical")
+    )
+    with pytest.raises(FreezeError, match="final_label 'nonclinical' != adjudicated value"):
+        repo.run(a2=a2)  # the adjudicated file kept A1's 'labeling'
+    _write_log(repo, _row(f"{lid}#d1", "primary_category", "labeling", "nonclinical", "labeling"))
+    repo.run(a2=a2)
+
+
+def test_new_deficiency_in_adjudicated_needs_an_item_row(repo: Repo) -> None:
+    lid = repo.double[0]
+    adj = _adj_with(
+        repo,
+        lid,
+        lambda g: g.model_copy(update={"deficiencies": [_extra(g), *g.deficiencies]}),
+    )
+    adj = [
+        g.model_copy(update={"deficiencies": sorted(g.deficiencies, key=lambda d: d.span.start)})
+        for g in adj
+    ]
+    with pytest.raises(FreezeError, match=rf"{lid}#new1/item"):
+        repo.run(adj=adj)
+    _write_log(repo, _row(f"{lid}#new1", "item", "", "", "added"))
+    repo.run(adj=adj)
+
+
+def test_new_deficiency_that_matches_a2_uses_a2s_item_id(repo: Repo) -> None:
+    lid = repo.double[0]
+    a2 = [
+        g.model_copy(update={"deficiencies": [*g.deficiencies, _extra(g)]})
+        if g.letter_id == lid
+        else g
+        for g in repo.g(repo.double, "A2")
+    ]
+    adj = _adj_with(
+        repo, lid, lambda g: g.model_copy(update={"deficiencies": [_extra(g), *g.deficiencies]})
+    )
+    _write_log(repo, _row(f"{lid}#d2", "item", "", "COMPLETE RESPONSE", "added"))
+    repo.run(a2=a2, adj=adj)
+
+
+def test_removed_deficiency_needs_an_item_row(repo: Repo) -> None:
+    lid = repo.double[0]
+    a1 = [
+        g.model_copy(update={"deficiencies": [*g.deficiencies, _extra(g)]})
+        if g.letter_id == lid
+        else g
+        for g in repo.g(repo.sample_ids)
+    ]
+    a2 = repo.g(repo.double, "A2")
+    adj = repo.g(repo.sample_ids)  # the adjudicator dropped A1's second deficiency
+    _write_log(repo, _row(f"{lid}#d2", "item", "COMPLETE RESPONSE", "", "kept"))
+    with pytest.raises(FreezeError, match="final_label 'kept' != adjudicated value 'removed'"):
+        repo.run(a1=a1, a2=a2, adj=adj)
+    _write_log(repo, _row(f"{lid}#d2", "item", "COMPLETE RESPONSE", "", "removed"))
+    repo.run(a1=a1, a2=a2, adj=adj)
+    # an unlogged removal is refused
+    _write_log(repo)
+    with pytest.raises(FreezeError, match=r"without a log row"):
+        repo.run(a1=a1, a2=a2, adj=adj, version="v2")
+
+
+def test_publish_is_one_directory_and_leaves_no_staging(repo: Repo) -> None:
+    repo.run()
+    assert sorted(p.name for p in repo.out.iterdir()) == ["v1"]
+    assert (repo.out / "v1" / "pre-adjudication" / "A1.jsonl").is_file()
+
+
+def test_freeze_guards_a_corrupt_sample_manifest(repo: Repo) -> None:
+    (repo.man / f"gold-sample-{EXPORT}.json").write_text("{not json")
+    with pytest.raises(FreezeError, match="not valid JSON"):
+        repo.run()

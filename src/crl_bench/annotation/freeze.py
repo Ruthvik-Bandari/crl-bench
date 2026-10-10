@@ -38,10 +38,10 @@ from pydantic import ValidationError
 from crl_bench.annotation.sample import sample_path
 from crl_bench.annotation.split import load_split, load_split_letters, split_path
 from crl_bench.annotation.tasks import CanonicalLetter, committed_text_hashes, load_canonical
-from crl_bench.evaluation.agreement import AgreementError, compute_agreement
+from crl_bench.evaluation.agreement import AgreementError, compute_agreement, match_spans
 from crl_bench.hashing import sha256_file
 from crl_bench.io import atomic_write_bytes
-from crl_bench.schemas import ExtractionMeta, GoldLetter
+from crl_bench.schemas import ExtractionMeta, GoldDeficiency, GoldLetter
 
 LOG_HEADER = [
     "item_id",
@@ -60,6 +60,11 @@ _CODEBOOK_VERSION = re.compile(r"^Codebook v(\d+(?:\.\d+)*)\.", re.MULTILINE)
 
 class FreezeError(ValueError):
     pass
+
+
+def version_dir(out_dir: Path, version: str) -> Path:
+    """Everything a freeze writes lives in ``<out>/<version>/`` (published by one rename)."""
+    return out_dir / version
 
 
 def _load_gold(path: Path, label: str, alias: str | None) -> list[GoldLetter]:
@@ -170,8 +175,42 @@ def _anchor(manifest_dir: Path, export: str) -> dict[str, Any]:
     }
 
 
-def _log_letters(log: list[dict[str, str]]) -> set[str]:
-    return {r["item_id"].split("#", 1)[0] for r in log}
+ITEM = "item"
+_FIELDS = (
+    "span",
+    "primary_category",
+    "secondary_category",
+    "unreadable",
+    "references",
+    "fda_requests",
+    "note",
+)
+_LOG_FIELDS = {*_FIELDS, ITEM, "abstain_note"}
+
+
+def _fmt(field: str, d: GoldDeficiency) -> str:
+    """The value a log row's ``final_label`` must carry for a deficiency field."""
+    if field == "span":
+        return f"{d.span.start}:{d.span.end}"
+    if field == "primary_category":
+        return d.primary_category.value
+    if field == "secondary_category":
+        return d.secondary_category.value if d.secondary_category else ""
+    if field == "unreadable":
+        return str(d.unreadable).lower()
+    if field == "references":
+        return "; ".join(r.text for r in d.references)
+    if field == "fda_requests":
+        return "; ".join(f"{r.span.start}:{r.span.end}" for r in d.fda_requests)
+    return d.note
+
+
+def _diff_fields(a: GoldDeficiency, b: GoldDeficiency) -> list[str]:
+    """Fields that differ, ignoring ``rejected_predictions`` (an import-computed audit field)."""
+    out = [f for f in _FIELDS if getattr(a, f) != getattr(b, f)]
+    if a.quote != b.quote and "span" not in out:
+        out.append("span")
+    return out
 
 
 def _check_adjudication(
@@ -182,8 +221,21 @@ def _check_adjudication(
     log: list[dict[str, str]],
     family_of: dict[str, str],
 ) -> dict[str, int]:
-    logged_items = {r["item_id"] for r in log}
-    logged_letters = _log_letters(log)
+    """Per-ITEM adjudication check (D-016 item 8).
+
+    Single letters must equal A1. For double letters, adjudicated deficiencies are matched to A1's
+    by span IoU >= 0.5; every differing field of a matched pair needs a log row (item_id = A1's
+    ``<letter>#dN``, field = codebook field name); every unmatched adjudicated deficiency (item_id
+    = A2's ``#dN`` when it matches an A2 item, else ``<letter>#new<k>``) and every unmatched A1
+    one (A1's id) needs a row with field ``item``; every disagreement ``compute_agreement`` finds
+    needs a row; a row is accepted only if one of those requires it, its item exists, and its
+    ``final_label`` equals the adjudicated value.
+    """
+    for lid, g in adj.items():
+        if lid not in double and not _same_labels(g, a1[lid]):
+            raise FreezeError(
+                f"letter {lid}: not double-annotated, so the adjudicated labels must equal A1's"
+            )
     if double:
         try:
             res = compute_agreement(
@@ -194,38 +246,100 @@ def _check_adjudication(
             )
         except AgreementError as exc:
             raise FreezeError(f"agreement could not be computed: {exc}") from exc
-        missing = sorted(
-            {
-                item
-                for d in res.disagreements
-                for item in [d.item_a1 or d.item_a2]
-                if item is not None and item not in logged_items
-            }
-            | {
-                lid
-                for lid in (*res.abstain_only_a1, *res.abstain_only_a2)
-                if lid not in logged_items
-            }
-        )
-        if missing:
+        disagree = {d.item_a1 or d.item_a2 for d in res.disagreements if d.item_a1 or d.item_a2}
+        disagree |= {*res.abstain_only_a1, *res.abstain_only_a2}
+    else:
+        disagree = set()
+
+    required: dict[tuple[str, str], str] = {}  # (item_id, field) -> expected final_label
+    state: dict[str, tuple[GoldDeficiency | None, str]] = {}  # item_id -> (adjudicated, state)
+    for lid in sorted(double):
+        d1, d2, da = a1[lid].deficiencies, a2[lid].deficiencies, adj[lid].deficiencies
+        m1 = {i: j for i, j, _ in match_spans([d.span for d in da], [d.span for d in d1])}
+        m2 = {i: j for i, j, _ in match_spans([d.span for d in da], [d.span for d in d2])}
+        k = 0
+        for i in range(1, len(d1) + 1):
+            state[f"{lid}#d{i}"] = (None, "removed")
+        for j in range(1, len(d2) + 1):
+            state.setdefault(f"{lid}#d{j}", (None, "removed"))
+        for ai, dd in enumerate(da):
+            if ai in m2:
+                state[f"{lid}#d{m2[ai] + 1}"] = (dd, state[f"{lid}#d{m2[ai] + 1}"][1])
+        for ai, dd in enumerate(da):
+            if ai in m1:
+                i1 = m1[ai]
+                item = f"{lid}#d{i1 + 1}"
+                state[item] = (dd, "kept")
+                for f in _diff_fields(dd, d1[i1]):
+                    required[(item, f)] = _fmt(f, dd)
+            elif ai in m2:
+                item = f"{lid}#d{m2[ai] + 1}"
+                state[item] = (dd, "added")
+                required[(item, ITEM)] = "added"
+            else:
+                k += 1
+                item = f"{lid}#new{k}"
+                state[item] = (dd, "added")
+                required[(item, ITEM)] = "added"
+        for i in range(len(d1)):
+            if i not in m1.values():
+                required[(f"{lid}#d{i + 1}", ITEM)] = "removed"
+        if adj[lid].abstain_note != a1[lid].abstain_note:
+            required[(lid, "abstain_note")] = adj[lid].abstain_note or ""
+    valid = {*state, *double}
+
+    seen: set[tuple[str, str]] = set()
+    for r in log:
+        item, field, final = r["item_id"], r["field"], r["final_label"]
+        if item not in valid:
+            raise FreezeError(f"adjudication log row {item}: refers to no existing item")
+        if field not in _LOG_FIELDS:
             raise FreezeError(
-                f"disagreements with no row in the adjudication log (item_id): {missing}"
+                f"adjudication log row {item}: unknown field {field!r}; use one of "
+                f"{sorted(_LOG_FIELDS)}"
             )
-    via_log = agreed = single = 0
-    for lid, g in adj.items():
-        if lid in logged_letters and lid in double:
-            via_log += 1
-            continue
-        if not _same_labels(g, a1[lid]):
+        key = (item, field)
+        if key not in required and item not in disagree:
             raise FreezeError(
-                f"letter {lid}: adjudicated labels differ from A1 but the adjudication log has "
-                "no row for it; every change needs a decision"
+                f"adjudication log row {item}/{field}: spurious; the adjudicated labels do not "
+                "change this field and A1 and A2 do not disagree on this item"
             )
-        if lid in double:
-            agreed += 1
+        if key in required:
+            expected = required[key]
+        elif field == ITEM:
+            expected = state[item][1] if item in state else final
+        elif (cur := state[item][0] if item in state else None) is not None:
+            expected = _fmt(field, cur) if field in _FIELDS else final
+        elif field in _FIELDS:
+            raise FreezeError(
+                f"adjudication log row {item}/{field}: the item was removed, so it has no "
+                "adjudicated value; log it with field 'item' and final_label 'removed'"
+            )
         else:
-            single += 1
-    return {"single_annotated": single, "double_agreed_no_log": agreed, "double_via_log": via_log}
+            expected = final
+        if final != expected:
+            raise FreezeError(
+                f"adjudication log row {item}/{field}: final_label {final!r} != adjudicated "
+                f"value {expected!r}"
+            )
+        seen.add(key)
+    unlogged = sorted(f"{i}/{f}" for i, f in required if (i, f) not in seen)
+    if unlogged:
+        raise FreezeError(
+            f"adjudicated labels change A1 without a log row (item_id/field): {unlogged}"
+        )
+    needed = {i for i in disagree if i in valid}
+    missing = sorted(needed - {r["item_id"] for r in log})
+    if missing:
+        raise FreezeError(f"disagreements with no row in the adjudication log (item_id): {missing}")
+    changed = {i.split("#", 1)[0] for i, _ in required}
+    logged = {r["item_id"].split("#", 1)[0] for r in log}
+    return {
+        "single_annotated": sum(lid not in double for lid in adj),
+        "double_agreed_no_log": sum(lid in double and lid not in logged for lid in adj),
+        "double_via_log": sum(lid in double and lid in logged for lid in adj),
+        "double_changed_from_a1": len(changed),
+    }
 
 
 def freeze(
@@ -244,20 +358,19 @@ def freeze(
 ) -> dict[str, Any]:
     if not _VERSION.match(version):
         raise FreezeError(f"--version must look like v1 or v1.1, got {version!r}")
-    test_path = out_dir / f"gold-{version}-test.jsonl"
-    dev_out = out_dir / f"gold-{version}-dev.jsonl"
-    meta_path = out_dir / f"gold-{version}.meta.json"
-    pre_dir = out_dir / "pre-adjudication" / version
-    existing = [p for p in (test_path, dev_out, meta_path, pre_dir) if p.exists()]
-    if existing:
-        raise FreezeError(f"version {version} is already frozen ({existing[0]} exists); refusing")
+    final_dir = version_dir(out_dir, version)
+    if final_dir.exists():
+        raise FreezeError(f"version {version} is already frozen ({final_dir} exists); refusing")
 
     split = load_split(manifest_dir, export)
     dev, test = set(split["letter_ids"]["dev"]), set(split["letter_ids"]["test"])
     sp = sample_path(manifest_dir, export)
     if not sp.is_file():
         raise FreezeError(f"missing {sp}; run `crl-bench gold sample` first")
-    sample = json.loads(sp.read_text("utf-8"))
+    try:
+        sample = json.loads(sp.read_text("utf-8"))
+    except ValueError as exc:
+        raise FreezeError(f"{sp} is not valid JSON text: {exc}") from exc
     if sample["split_sha256"] != sha256_file(split_path(manifest_dir, export)):
         raise FreezeError("the gold sample was drawn from a different split manifest")
     in_sample, double = set(sample["letter_ids"]), set(sample["double_annotate"])
@@ -367,21 +480,18 @@ def freeze(
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(dir=out_dir, prefix=f".freeze-{version}-"))
     try:
-        (tmp / "pre" / version).mkdir(parents=True)
-        atomic_write_bytes(tmp / "pre" / version / "A1.jsonl", a1.read_bytes())
+        (tmp / "pre-adjudication").mkdir()
+        atomic_write_bytes(tmp / "pre-adjudication" / "A1.jsonl", a1.read_bytes())
         if a2 is not None:
-            atomic_write_bytes(tmp / "pre" / version / "A2.jsonl", a2.read_bytes())
-        atomic_write_bytes(tmp / test_path.name, adjudicated.read_bytes())
+            atomic_write_bytes(tmp / "pre-adjudication" / "A2.jsonl", a2.read_bytes())
+        atomic_write_bytes(tmp / f"gold-{version}-test.jsonl", adjudicated.read_bytes())
         if dev_gold is not None:
-            atomic_write_bytes(tmp / dev_out.name, dev_gold.read_bytes())
+            atomic_write_bytes(tmp / f"gold-{version}-dev.jsonl", dev_gold.read_bytes())
         atomic_write_bytes(
-            tmp / meta_path.name, (json.dumps(meta, indent=1, sort_keys=True) + "\n").encode()
+            tmp / f"gold-{version}.meta.json",
+            (json.dumps(meta, indent=1, sort_keys=True) + "\n").encode(),
         )
-        (out_dir / "pre-adjudication").mkdir(exist_ok=True)
-        (tmp / "pre" / version).rename(pre_dir)
-        for p in (test_path, dev_out, meta_path):
-            if (tmp / p.name).exists():
-                (tmp / p.name).rename(p)
+        tmp.rename(final_dir)  # one rename publishes every output at once
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return meta
@@ -401,8 +511,9 @@ def load_gold(
     """
     if split not in ("test", "dev"):
         raise GoldError(f"split must be 'test' or 'dev', got {split!r}; there is no 'all'")
-    meta = json.loads((gold_dir / f"gold-{version}.meta.json").read_text("utf-8"))
-    path = gold_dir / f"gold-{version}-{split}.jsonl"
+    vdir = version_dir(gold_dir, version)
+    meta = json.loads((vdir / f"gold-{version}.meta.json").read_text("utf-8"))
+    path = vdir / f"gold-{version}-{split}.jsonl"
     if not path.is_file():
         raise GoldError(f"{path} does not exist")
     if sha256_file(path) != meta["outputs_sha256"].get(split):

@@ -506,8 +506,19 @@ PR 5 (annotation). Task 5 appends the scoring definitions to this entry.
    sorted (letter_id, text_sha256) pairs, and refuses if the meta no longer pins the manifest.
    The manifest hash in the letters manifest is of the RAW openFDA text and is never compared
    (D-013).
-8. **Freeze checks.** Every deficiency and FDA-request span matches its quote in the canonical
-   text; every disagreement `compute_agreement` finds on a double letter has a row in the
-   adjudication log whose `codebook_version` equals the codebook's; where the log has no row,
-   the adjudicated labels equal A1's; A2 is exactly the double list; every sample letter is
-   present. The freeze commit force-adds `data/gold/` and is tagged `gold-<v>`.
+8. **Realised sample.** `gold sample --letters 80` (seed 20261010) drew the closest family-whole
+   prefix: 78 letters in 61 families, 16 on the double list. By stratum (letters): approved/openfda
+   24, approved/pdf 28, unapproved/pdf 26 (quantised by family size; test shares are 74/75/71).
+9. **Freeze checks.** Every deficiency and FDA-request span matches its quote in the canonical
+   text; the canonical-text anchor holds; every sample letter is in A1 and the adjudicated file;
+   A2 is exactly the double list. Adjudication is checked per ITEM: a double letter's adjudicated
+   deficiencies are matched to A1's by span IoU >= 0.5 (the agreement matcher); every differing
+   field of a matched pair (span, primary_category, secondary_category, unreadable, references,
+   fda_requests, note; `rejected_predictions` is ignored) needs its own log row; every unmatched
+   adjudicated deficiency and every unmatched A1 deficiency needs a row with field `item` (final
+   label `added` or `removed`); every disagreement `compute_agreement` finds needs a row. A row
+   must refer to an existing item, name a codebook field, be required by one of the above, and its
+   `final_label` must equal the adjudicated value of that field. Letters not on the double list
+   must equal A1. The log's `codebook_version` must equal the codebook's. Item ids follow the
+   codebook (section 6, step 4). The freeze commit force-adds `data/gold/` and is tagged
+   `gold-<v>`.

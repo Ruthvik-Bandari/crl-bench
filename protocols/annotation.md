@@ -18,9 +18,9 @@ its source. If a rule seems wrong, do not improvise: write a note, and see secti
 
 | Field (Label Studio) | What you mark | Rule in one line |
 |---|---|---|
-| DEFICIENCY | exact span of one item | One numbered or headed FDA item with its sub-items is ONE deficiency; never split, never merge items. Starts at the number or letter; no page headers, footers or section headings. |
+| DEFICIENCY | exact span of one item | One numbered FDA item with its sub-items is ONE deficiency; never split, never merge items. Starts at the number or letter; no page headers, footers or section headings. |
 | FDA_REQUEST | exact span inside its DEFICIENCY, linked | A clause directing the sponsor to act ("submit", "provide", "conduct", "revise", "justify", "address", "you should", "we recommend that you", "... is needed"). One span per directive; objects under one verb are one ask unless FDA lists them as sub-items. May be zero. |
-| UNREADABLE | flag on the deficiency | Redaction or OCR damage leaves the readable text insufficient to tell what the problem is about (its category) or what FDA asks. |
+| UNREADABLE | flag on the deficiency | Redaction or OCR damage leaves the readable text insufficient to tell the topic (its category) or the ask; losing either one is enough. |
 | primary_category | one of 11 values | The category addressed by the most FDA_REQUEST spans; no asks or a tie: the first stated. Required, even if UNREADABLE (best guess). |
 | secondary_category | one of 11, optional | Only if at least one ask or one full sentence belongs to another category. Differs from primary. |
 | references | 0 to 3 entries | Canonical text plus `source` = `named_in_letter` or `annotator_chosen`. |
@@ -103,7 +103,7 @@ Examples are synthetic, not letter text.
   objects coordinated under one verb are one ask unless FDA lists them as separate sub-items.
   Valid: `Submit 12-month stability data for three batches.`
 - **UNREADABLE**: set when redaction or OCR damage leaves the readable text insufficient to tell
-  either what the problem is about (its category) or what FDA asks. A cross-reference whose own
+  the topic (its category) or the ask; losing either one is enough. A cross-reference whose own
   text names no topic is UNREADABLE with note `E3`, best-guess `other`. UNREADABLE items are
   abstention test items and are left out of category accuracy.
   Valid: `3. We cannot evaluate (b) (4) because (b) (4) (b) (4).`
@@ -119,7 +119,8 @@ Examples are synthetic, not letter text.
   character for character from the guidance catalog
   (`data/manifests/catalog-fda-guidance-2026-10-10.jsonl`); a title not in it is written as named,
   with the note `REF-UNCATALOGED`. Edit accepted predictions into this form. Scoring compares
-  part and section targets hierarchically.
+  part and section targets hierarchically. Models are instructed to name ICH codes with their
+  revision; scoring compares ICH at code level when the gold omits the revision.
   Valid: `{"text": "21 CFR 211.68", "source": "named_in_letter"}`,
   `{"text": "ICH Q1A(R2)", "source": "annotator_chosen"}`.
 - **origin** (not entered by you): the export computes `origin` for each reference as
@@ -218,7 +219,7 @@ the span (if it starts an item) keeps those characters. If garbling hides where 
 choose the most reasonable boundary and note `E7`.
 
 **E8. Redactions inside an item.** Keep "(b) (4)" in spans. If the readable text still shows
-the topic and the ask, do not mark UNREADABLE.
+the topic and the ask, do not mark UNREADABLE; if a redaction removes either one, mark it.
 
 ## 5. Agreement
 

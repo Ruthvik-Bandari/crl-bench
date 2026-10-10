@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 
 from crl_bench.hashing import cache_key
 from crl_bench.providers.config import ModelConfig
-from crl_bench.runs.cache import CacheError, ResponseCache
+from crl_bench.runs.cache import CacheError, ResponseCache, sweep_stale_tmp
 from crl_bench.runs.ledger import Ledger, LedgerError, compute_cost, make_entry, summarize_ledger
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, RunKey, RunRecord, Task
@@ -225,7 +226,7 @@ def test_summarize_rejects_corrupt_line(tmp_path: Path) -> None:
 
 def test_ledger_merges_files_and_dedupes_first_wins(tmp_path: Path) -> None:
     e = make_entry(_rec(), _cfg())
-    dup = e.model_copy(update={"cost_usd": 99.0})
+    dup = e.model_copy(update={"recorded_at": e.recorded_at + timedelta(seconds=5)})
     other = make_entry(_rec(_key(1)), _cfg())
     (tmp_path / "ledger-a-1.jsonl").write_text(e.model_dump_json() + "\n")
     (tmp_path / "ledger-b-2.jsonl").write_text(
@@ -233,7 +234,7 @@ def test_ledger_merges_files_and_dedupes_first_wins(tmp_path: Path) -> None:
     )
     got = Ledger(tmp_path).entries()
     assert [x.cache_key for x in got] == [e.cache_key, other.cache_key]
-    assert got[0].cost_usd == 0.0
+    assert got[0].recorded_at == e.recorded_at
 
 
 def _race_worker(args: tuple[str, str, object]) -> str:
@@ -271,3 +272,40 @@ def test_concurrent_put_exactly_one_winner(tmp_path: Path, different: bool) -> N
                 if o == "new":
                     store.ledger.append(make_entry(_rec(raw_response=winner), _cfg()))
             assert summarize_ledger(root / "ledger").total.calls == 1
+
+
+def test_ledger_conflicting_duplicate_raises(tmp_path: Path) -> None:
+    e = make_entry(_rec(), _cfg())
+    bad = e.model_copy(update={"cost_usd": 99.0})
+    (tmp_path / "ledger-a-1.jsonl").write_text(e.model_dump_json() + "\n")
+    (tmp_path / "ledger-b-2.jsonl").write_text(bad.model_dump_json() + "\n")
+    with pytest.raises(LedgerError, match="conflicting duplicate"):
+        Ledger(tmp_path).entries()
+
+
+def test_ledger_primary_and_repair_are_distinct_entries(tmp_path: Path) -> None:
+    rec = _rec()
+    primary = make_entry(rec, _cfg())
+    repair = make_entry(rec, _cfg(), call_kind="repair", input_tokens=5, output_tokens=6)
+    led = Ledger(tmp_path)
+    led.append(primary)
+    led.append(repair)
+    assert primary.call_kind == "primary"
+    assert [e.call_kind for e in led.entries()] == ["primary", "repair"]
+    assert summarize_ledger(tmp_path).total.calls == 2
+
+
+def test_sweep_stale_tmp(tmp_path: Path) -> None:
+    sub = tmp_path / "ab"
+    sub.mkdir()
+    old, new, entry = sub / ".x.old.tmp", sub / ".x.new.tmp", sub / "abc.json"
+    for f in (old, new, entry):
+        f.write_text("x")
+    past = time.time() - 3 * 86400
+    os.utime(old, (past, past))
+    os.utime(entry, (past, past))
+    assert sweep_stale_tmp(tmp_path) == 1
+    assert not old.exists()
+    assert new.exists()
+    assert entry.exists()  # real entries are never touched
+    assert sweep_stale_tmp(tmp_path / "missing") == 0

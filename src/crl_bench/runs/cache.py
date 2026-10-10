@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -85,3 +86,20 @@ class ResponseCache:
         if existing == data:
             return False
         raise CacheError(f"{path}: refusing to overwrite a different cached record")
+
+
+def sweep_stale_tmp(cache_root: Path, older_than_s: float = 86400) -> int:
+    """Remove ``.*.tmp`` files left in the cache by crashed writers; returns how many.
+
+    Only files older than ``older_than_s`` go, so a live writer's temp file is left alone.
+    """
+    cutoff = time.time() - older_than_s
+    removed = 0
+    for path in cache_root.glob("*/.*.tmp"):
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except FileNotFoundError:
+            continue  # another sweeper got there first
+    return removed

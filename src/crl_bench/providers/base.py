@@ -36,4 +36,8 @@ class ChatResponse(_Frozen):
 
 
 class Provider(Protocol):
+    def resolve_model_version(self) -> str:
+        """Pin the served model's identity (e.g. ``model@sha256:<digest>``); raise if unable."""
+        ...
+
     def complete(self, req: ChatRequest) -> ChatResponse: ...

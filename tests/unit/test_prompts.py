@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -142,3 +143,66 @@ def test_abstain_reason_validators() -> None:
         )
     assert ExtractionOutput(deficiencies=[]).abstain_reason is None
     assert ExtractionOutput(deficiencies=[], abstain_reason="Unreadable.").abstain_reason
+
+
+# --- pinning and content assertions (carried from the Task 3 review) ---
+
+PINS = Path(__file__).resolve().parents[1] / "fixtures" / "prompt_shas.json"
+
+
+def test_prompt_shas_are_pinned() -> None:
+    pins = json.loads(PINS.read_text("utf-8"))
+    prompts = sorted(p.stem for p in (Path(__file__).resolve().parents[2] / "prompts").glob("*.md"))
+    assert prompts == sorted(pins), "prompt files and tests/fixtures/prompt_shas.json differ"
+    for name in prompts:
+        assert load_prompt(name).sha256 == pins[name], (
+            f"prompt {name} changed without a version bump: copy it to a new .vN file "
+            f"(bump the version) and update tests/fixtures/prompt_shas.json"
+        )
+
+
+def test_t23_tie_break_rule() -> None:
+    system = load_prompt(T23).system
+    assert (
+        "Tie-break: If the problem is the data's reliability, prefer study_conduct_data_integrity; "
+        "if a site's compliance status, prefer facility_inspections over product_quality."
+    ) in system
+
+
+def test_t23_abstain_wording() -> None:
+    system = load_prompt(T23).system
+    assert "set abstain_reason to one sentence explaining why" in system
+    assert "set confidence ≤ 0.2" in system
+    assert 'Do not use "other" to mean "unsure".' in system
+
+
+def test_t23_confidence_is_probability() -> None:
+    assert "your probability (0 to 1) that primary_category is correct" in load_prompt(T23).system
+
+
+def test_t1_unit_rule() -> None:
+    system = load_prompt(T1).system
+    assert "A deficiency is one item as FDA presents it" in system
+    assert "Do not split one FDA item into several or merge separate items" in system
+
+
+def test_t1_boilerplate_list() -> None:
+    system = load_prompt(T1).system
+    for phrase in (
+        "letterhead",
+        "addresses",
+        "salutation",
+        'the opening "we have completed our review" paragraph',
+        "application identifiers",
+        "standard safety-update",
+        "resubmission-timeline",
+        "labeling-reservation language",
+        "signature blocks",
+    ):
+        assert phrase in system
+
+
+@pytest.mark.parametrize("text", ["<5 mg", "a < b", "x > y & z"])
+def test_angle_brackets_pass_through_render(text: str) -> None:
+    assert text in render(load_prompt(T1), letter_text=text)
+    assert text in render(load_prompt(T23), deficiency_text=text)

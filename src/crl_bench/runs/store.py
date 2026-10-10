@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import ResponseCache
-from crl_bench.runs.ledger import Ledger, make_entry
+from crl_bench.runs.ledger import Ledger, LedgerEntry, make_entry
 from crl_bench.schemas import RunKey, RunRecord
 
 
@@ -18,10 +19,17 @@ class RunStore:
     def get(self, key: RunKey) -> RunRecord | None:
         return self.cache.get(key)
 
-    def record_new(self, record: RunRecord, config: ModelConfig) -> bool:
-        """Cache a freshly made call and ledger it. Returns False (no ledger line) if the
+    def record_new(
+        self,
+        record: RunRecord,
+        config: ModelConfig,
+        entries: Sequence[LedgerEntry] | None = None,
+    ) -> bool:
+        """Cache a freshly made record and ledger it (``entries``, one per model call; default
+        one primary entry for the whole record). Returns False (no ledger line) if the
         identical record was already cached; raises ``CacheError`` for a conflicting one."""
         if not self.cache.put(record):
             return False
-        self.ledger.append(make_entry(record, config))
+        for entry in entries if entries is not None else [make_entry(record, config)]:
+            self.ledger.append(entry)
         return True

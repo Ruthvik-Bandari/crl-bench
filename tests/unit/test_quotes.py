@@ -122,3 +122,19 @@ def test_reference_id_furniture_without_a_colon() -> None:
 
     assert furniture_ranges("text\nReference ID 1234567\n") == [(5, 26)]
     assert furniture_ranges("text\nReference ID: 1234567\n") == [(5, 27)]
+
+
+def test_near_verbatim_tier3_carries_the_letter_span() -> None:
+    text = (
+        "Intro sentence here.\n"
+        "The stability data submitted are insufficient to support the proposed shelf life of "
+        "twenty-four months for the drug product.\nClosing words."
+    )
+    quote = text[text.index("The stability") :].replace("insufficient", "insuficient")
+    quote = quote.split("\nClosing")[0]
+    m = match_quote(quote, text)
+    assert m.tier == "3"
+    assert m.start is not None
+    assert m.end is not None
+    assert text[m.start : m.end].startswith("The stability")
+    assert text[m.start : m.end].endswith("drug product")

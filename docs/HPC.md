@@ -139,3 +139,31 @@ OLLAMA_NUM_PARALLEL=1 ollama serve
 
 Ollama's OpenAI-compatible endpoint uses the model's default `num_ctx` and silently truncates
 longer prompts, so the pilot uses a derived model with a 16k context (see the README and D-015).
+
+## Publishing the raw cache (sha256-pinned release tarball)
+
+`runs/` is git-ignored: the committed record of a pilot is the text-free scored fixture plus the
+report (`README.md`, "Reproduce the pilot tables"). To let others re-run offline from the raw
+model responses, publish the cache as a release asset, pinned by hash. This is documentation
+only; nothing is published by the code. The cache holds model output, so check the data license
+of the letters before uploading anything that quotes them.
+
+```bash
+# from the repo root, after `crl-bench runs missing ...` reports nothing missing
+tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+    -czf crl-bench-cache-<export>-<model>.tar.gz runs/cache runs/ledger
+sha256sum crl-bench-cache-<export>-<model>.tar.gz > crl-bench-cache-<export>-<model>.sha256
+gh release create cache-<export> crl-bench-cache-*.tar.gz crl-bench-cache-*.sha256
+```
+
+Record the tarball name and its sha256 in the PR or `protocols/decisions.md`. To use it:
+
+```bash
+curl -L -o cache.tar.gz <release asset url>
+echo "<sha256>  cache.tar.gz" | sha256sum -c -      # must print: cache.tar.gz: OK
+tar -xzf cache.tar.gz                                # creates runs/cache and runs/ledger
+uv run crl-bench pilot --offline --t1-prompt <name>  # no model server needed
+```
+
+Extract into a checkout without a `runs/` directory: `tar` overwrites files, while the cache
+itself never replaces an entry (identical is a no-op, a differing one is refused).

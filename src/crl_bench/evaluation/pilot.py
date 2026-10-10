@@ -50,6 +50,11 @@ def _norm_len(text: str) -> int:
 def t1_recall(gold_quotes: Sequence[str], predicted_quotes: Sequence[str]) -> T1Score:
     """Score predicted deficiency quotes against hand-segmented gold quotes.
 
+    Deprecated: this is a text-only containment heuristic with no lower length bound (a short
+    fragment can match a long gold item, PR 4 I7). For frozen gold use
+    ``crl_bench.evaluation.t1.t1_match``, which locates quotes in the letter and compares spans.
+    Kept for the Week-1 hand-segmentation CSV workflow only.
+
     A pair may match when its token-set ratio is >= 0.8 and the predicted quote is at most
     ``MAX_LENGTH_RATIO`` times as long as the gold quote (so one whole-letter quote cannot cover
     every gold item). Pairs are assigned one-to-one, greedily from the most similar, so a

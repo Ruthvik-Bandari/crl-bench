@@ -95,8 +95,43 @@ titles); guidance titles absent from the current-only catalog are reported as `u
 selectable (`--t1-prompt t1_extraction.v1`; default v2); v1 and v2 reports sit side by side.
 
 Re-running with a warm cache makes no model calls and rewrites a byte-identical report. Score
-hand-segmented letters with `crl_bench.evaluation.pilot.t1_recall`. Tests that call a real
-model carry `@pytest.mark.live` and run only with `CRL_BENCH_LIVE=1`.
+extraction against frozen gold with `crl_bench.evaluation.t1.t1_match` (quotes are located in the
+letter, matched one-to-one by character IoU >= 0.5 with a 3x length bound each way, page
+furniture ignored, per codebook E4); `evaluation.pilot.t1_recall` is deprecated. Tests that call
+a real model carry `@pytest.mark.live` and run only with `CRL_BENCH_LIVE=1`.
+
+### Reproduce the pilot tables on a clean clone (no Ollama, no letter text)
+
+Every pilot run writes a text-free scored fixture next to its report:
+`data/fixtures/pilot-scored-<model>-t1v<N>.jsonl` (one row per run record: the run key fields,
+status, confidence, categories, abstain flag, the T1 quote tier, flags and character offsets,
+and the reference rows with `raw` cut to 120 characters; no letter text, no quotes, no model
+prose). Both fixtures are committed. A clean clone recomputes every table with:
+
+```bash
+uv sync --locked
+uv run crl-bench pilot report-from-fixture \
+    data/fixtures/pilot-scored-ollama-crl-qwen2.5-14b-16k-t1v2.jsonl \
+    | diff - reports/pilot-ollama-crl-qwen2.5-14b-16k-t1v2.md      # no output: byte-identical
+```
+
+`tests/unit/test_pilot_scored.py` runs this against both committed fixtures in CI. With the raw
+cache and letter text in place, `crl-bench pilot --offline [--t1-prompt ...]` renders the same
+report and rewrites the fixture from cached records alone (model_version comes from the records,
+no provider is contacted; it refuses and names the missing items if the cache is incomplete).
+`crl-bench runs missing --pilot data/manifests/pilot-selection-<export>.json --model <alias>
+[--t1-prompt ...]` lists expected (item, trial) runs with no usable cached record, counts them by
+reason (`absent`, `error`) and writes `runs/missing-<model>-t1vN.csv` (git-ignored). The raw cache
+is not in git; see "Publishing the raw cache" in [`docs/HPC.md`](docs/HPC.md).
+
+### T2/T3 item ids
+
+T2+T3 items are one per deficiency: `<letter_id>#d<idx>` for deficiencies the model segmented
+(T1 output, 1-based in model order) and `<letter_id>#g<idx>` for frozen gold deficiencies (the
+gold-input condition, 1-based in gold order; `crl_bench.runs.runner.gold_items`). Both get the
+same item fields (`deficiency_text` = the quote), and the two namespaces never overlap. (The
+annotation and adjudication files use `<letter_id>#d<idx>` for gold items; those are annotation
+ids, not run item ids.)
 
 Full open-weight runs on the university cluster use vLLM through SLURM:
 [`docs/HPC.md`](docs/HPC.md) and `scripts/slurm/vllm_serve_and_run.sbatch`.

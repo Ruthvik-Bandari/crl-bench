@@ -13,6 +13,14 @@ Statuses:
   overflow (input tokens >= context_window - max_tokens), or suspected truncation (more than 6
   input characters per reported input token): the server may have dropped part of the prompt.
 
+Item id namespaces for T2/T3 (one item per deficiency; the input field is ``deficiency_text``):
+- ``<letter_id>#d<idx>``: a deficiency segmented by the model (T1 output), ``idx`` 1-based in the
+  model's order.
+- ``<letter_id>#g<idx>``: a frozen gold deficiency (the gold-input condition), ``idx`` 1-based in
+  gold order. Both builders below make the item fields identically (``{"deficiency_text":
+  quote}``), so the two conditions differ only in where the quote came from. The prefixes keep
+  the two namespaces disjoint; T1 items are bare ``<letter_id>``.
+
 ``ok``, ``format_failure`` and ``refusal`` records are cached. An ``error`` is transient (or a
 bug), is returned uncached, and is retried on resume. Every completed provider call is ledgered
 immediately with an ``attempt_id``, whatever the item's outcome.
@@ -24,7 +32,7 @@ import logging
 import subprocess
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,7 +47,7 @@ from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import CacheError
 from crl_bench.runs.ledger import compute_cost, make_call_entry
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, RunKey, RunRecord, Task
+from crl_bench.schemas import Condition, GoldLetter, RunKey, RunRecord, Task
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +68,37 @@ class TrialConfigError(ValueError):
 class BatchItem:
     item_id: str
     fields: Mapping[str, str]
+
+
+DEFICIENCY_FIELD: Final = "deficiency_text"
+
+
+def model_item_id(letter_id: str, idx: int) -> str:
+    """Item id of the ``idx``-th (1-based) model-segmented deficiency of a letter."""
+    return f"{letter_id}#d{idx}"
+
+
+def gold_item_id(letter_id: str, idx: int) -> str:
+    """Item id of the ``idx``-th (1-based) gold deficiency of a letter."""
+    return f"{letter_id}#g{idx}"
+
+
+def deficiency_item(item_id: str, quote: str) -> BatchItem:
+    """The T2/T3 batch item for one deficiency quote, whichever namespace the id is in."""
+    return BatchItem(item_id, {DEFICIENCY_FIELD: quote})
+
+
+def gold_items(golds: Iterable[GoldLetter]) -> list[BatchItem]:
+    """Gold-input T2/T3 items: ``<letter_id>#g<idx>`` for each gold deficiency, in gold order.
+
+    The quote is the gold ``quote`` field unchanged (exactly what a ``#d`` item gets from the
+    model's quote); nothing is stripped or normalized.
+    """
+    return [
+        deficiency_item(gold_item_id(g.letter_id, idx), d.quote)
+        for g in golds
+        for idx, d in enumerate(g.deficiencies, 1)
+    ]
 
 
 @dataclass(frozen=True)

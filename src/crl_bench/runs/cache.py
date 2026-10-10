@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -47,6 +48,25 @@ class ResponseCache:
         if record.cache_key != cache_key(record.key) or record.cache_key != cache_key(key):
             raise CacheError(f"{path}: cache_key does not match the record's key (tampered?)")
         return record
+
+    def iter_records(self, *, strict: bool = False) -> Iterator[RunRecord]:
+        """Every record in the cache, in path order.
+
+        Files that no longer validate as a ``RunRecord`` (older layouts, e.g. from before
+        ``output_schema_sha256`` joined the key; no current key can reach them) are skipped
+        unless ``strict``, which raises ``CacheError``. A record whose ``cache_key`` does not
+        match its key always raises (tampering).
+        """
+        for path in sorted(self.root.glob("*/*.json")):
+            try:
+                record = RunRecord.model_validate_json(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValidationError) as exc:
+                if strict:
+                    raise CacheError(f"{path}: unreadable or corrupt cache record") from exc
+                continue
+            if record.cache_key != cache_key(record.key):
+                raise CacheError(f"{path}: cache_key does not match the record's key (tampered?)")
+            yield record
 
     def put(self, record: RunRecord) -> bool:
         """Store ``record``. Returns True if this call created the entry, False if an

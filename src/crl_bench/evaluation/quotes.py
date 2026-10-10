@@ -18,7 +18,8 @@
 - tier 0: no match.
 
 "Verbatim" means tiers 1, 2 and 2h: one contiguous span of the letter, up to whitespace and page
-furniture. Tier 3 is near-verbatim at best and is never counted as verbatim.
+furniture. Tier 3 is near-verbatim at best and is never counted as verbatim. A tier-3 match
+carries the letter span it was located at (the window of its matched tokens) when one is found.
 """
 
 from __future__ import annotations
@@ -174,20 +175,26 @@ def _tokens(text: str) -> list[str]:
     return [t.casefold() for t in _TOKEN.findall(text)]
 
 
-def _near_verbatim(quote: str, text: str) -> tuple[str, ...] | None:
-    """Flags when >= 95% of the quote's tokens occur in order within one letter window."""
+def _near_verbatim(quote: str, text: str) -> tuple[tuple[str, ...], tuple[int, int]] | None:
+    """Flags and the original-text span when >= 95% of the quote's tokens occur in order within
+    one letter window (page-furniture tokens are not part of the letter for this purpose)."""
     qt = _tokens(quote)
     if len(qt) < NEAR_MIN_TOKENS:
         return None
-    clean, _ = _prep(text, drop=furniture_ranges(text))
-    tt = _tokens(clean)
+    furniture = furniture_ranges(text)
+    toks: list[tuple[str, int, int]] = []
+    for m in _TOKEN.finditer(text):
+        if not any(a <= m.start() < b for a, b in furniture):
+            toks.append((m.group().casefold(), m.start(), m.end()))
+    tt = [t for t, _, _ in toks]
     anchor = SequenceMatcher(None, qt, tt, autojunk=False).find_longest_match(
         0, len(qt), 0, len(tt)
     )
     if anchor.size < 2:
         return None
     base = anchor.b - anchor.a  # where the quote would start if nothing were skipped
-    window = tt[max(0, base - 2 * len(qt)) : base + (NEAR_WINDOW_FACTOR - 1) * len(qt)]
+    lo = max(0, base - 2 * len(qt))
+    window = tt[lo : base + (NEAR_WINDOW_FACTOR - 1) * len(qt)]
     blocks = [
         b for b in SequenceMatcher(None, qt, window, autojunk=False).get_matching_blocks() if b.size
     ]
@@ -202,7 +209,9 @@ def _near_verbatim(quote: str, text: str) -> tuple[str, ...] | None:
         flags.append("ocr_repair")
     if not flags:
         flags.append("punctuation")
-    return tuple(flags)
+    first = toks[lo + blocks[0].b]
+    last = toks[lo + blocks[-1].b + blocks[-1].size - 1]
+    return tuple(flags), (first[1], last[2])
 
 
 def match_quote(quote: str, text: str) -> QuoteMatch:
@@ -251,7 +260,8 @@ def match_quote(quote: str, text: str) -> QuoteMatch:
         return QuoteMatch("3", span[0], span[1], tuple(sorted(set(out))))
     near = _near_verbatim(quote, text)
     if near is not None:
+        near_flags, (a, b) = near
         return QuoteMatch(
-            "3", flags=tuple(sorted(set(surface_flags(quote, norm_text)) | set(near)))
+            "3", a, b, tuple(sorted(set(surface_flags(quote, norm_text)) | set(near_flags)))
         )
     return QuoteMatch("0", flags=surface_flags(quote, norm_text))

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections import Counter
 from datetime import date
@@ -57,26 +59,40 @@ from crl_bench.io import atomic_write_text, write_jsonl
 from crl_bench.pilot import (
     DEFAULT_SEED,
     T1_PROMPT,
+    OfflineIncompleteError,
     SelectionError,
+    build_scored,
+    expected_pilot_runs,
     gold_letters,
     load_candidates,
     load_letter_texts,
     load_selection,
     reference_rows,
-    render_report,
     report_name,
     run_pilot,
+    run_pilot_offline,
     select_letters,
     selection_payload,
     write_report,
     write_selection,
 )
 from crl_bench.pilot_refs import load_cfr_headings, write_reference_audit
+from crl_bench.pilot_scored import (
+    FIXTURE_DIR,
+    FixtureError,
+    finalize,
+    fixture_name,
+    load_fixture,
+    render_scored,
+    write_fixture,
+)
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
 from crl_bench.references.resolve import CatalogsMissingError, load_catalogs, resolve_text
+from crl_bench.runs.cache import CacheError
+from crl_bench.runs.missing import missing_runs
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
@@ -376,6 +392,20 @@ def pilot(
     annotation_dir: Annotated[Path, typer.Option(help="Committed audit sheets.")] = Path(
         "annotation"
     ),
+    fixtures_dir: Annotated[Path, typer.Option(help="Committed text-free scored fixtures.")] = (
+        FIXTURE_DIR
+    ),
+    offline: Annotated[
+        bool,
+        typer.Option(
+            "--offline",
+            help="Render from cached records alone: no provider calls, model_version taken "
+            "from the records; refuses (naming the items) if the cache is incomplete.",
+        ),
+    ] = False,
+    model_version: Annotated[
+        str | None, typer.Option(help="--offline only: pick one version if the cache has several.")
+    ] = None,
 ) -> None:
     """Select letters, run the pilot against a model, and write the text-free report."""
     if ctx.invoked_subcommand is not None:
@@ -392,13 +422,27 @@ def pilot(
         )
         texts = load_letter_texts(interim_dir, export, [c.letter_id for c in chosen])
         catalogs = load_catalogs(manifest_dir, catalog_dir)
-        with OpenAICompatibleProvider(cfg) as provider:
-            result = run_pilot(
-                provider, cfg, chosen, texts, RunStore(runs_dir), trials, t1_prompt=t1_prompt
+        if offline:
+            result = run_pilot_offline(
+                cfg,
+                chosen,
+                texts,
+                RunStore(runs_dir),
+                trials,
+                t1_prompt=t1_prompt,
+                model_version=model_version,
             )
+        else:
+            with OpenAICompatibleProvider(cfg) as provider:
+                result = run_pilot(
+                    provider, cfg, chosen, texts, RunStore(runs_dir), trials, t1_prompt=t1_prompt
+                )
         report = reports_dir / report_name(model, t1_prompt)
         headings = load_cfr_headings(manifest_dir)
-        write_report(report, render_report(result, catalogs, export, seed, headings))
+        scored = build_scored(result, catalogs, export, seed, headings)
+        write_report(report, render_scored(scored))
+        fixture = fixtures_dir / fixture_name(model, t1_prompt)
+        write_fixture(fixture, scored)
         audit = annotation_dir / (
             "pilot-reference-audit.csv"
             if t1_prompt == T1_PROMPT
@@ -412,13 +456,39 @@ def pilot(
         CatalogsMissingError,
         SnapshotError,
         FileNotFoundError,
+        OfflineIncompleteError,
+        CacheError,
     ) as exc:
         _fail(exc, "pilot")
     new = result.t1_summary.new + result.t23_summary.new
     calls = result.t1_summary.provider_calls + result.t23_summary.provider_calls
     typer.echo(
-        f"pilot {model}: {new} new items, {calls} provider calls; wrote {report} and {audit}"
+        f"pilot {model}: {new} new items, {calls} provider calls; wrote {report}, {audit} "
+        f"and {fixture}"
     )
+
+
+@pilot_app.command("report-from-fixture")
+def pilot_report_from_fixture(
+    fixture: Annotated[Path, typer.Argument(help="data/fixtures/pilot-scored-*.jsonl")],
+    out: Annotated[
+        Path | None, typer.Option(help="Write the report here instead of stdout.")
+    ] = None,
+) -> None:
+    """Recompute every pilot table from a text-free scored fixture alone.
+
+    Needs no letters, no runs, no catalogs and no model server; the output is byte-identical to
+    the committed report the fixture was written with.
+    """
+    try:
+        text = render_scored(load_fixture(fixture))
+    except FixtureError as exc:
+        _fail(exc, "pilot report-from-fixture")
+    if out is None:
+        typer.echo(finalize(text), nl=False)
+    else:
+        write_report(out, text)
+        typer.echo(f"wrote {out}")
 
 
 @pilot_app.command("export-template")
@@ -440,6 +510,52 @@ def pilot_export_template(
         _fail(exc, "pilot export-template")
     write_gold_template(out, ids)
     typer.echo(f"wrote {out} for {', '.join(ids)}")
+
+
+runs_app = typer.Typer(no_args_is_help=True, help="Inspect the run cache.")
+app.add_typer(runs_app, name="runs")
+
+
+@runs_app.command("missing")
+def runs_missing(
+    pilot: Annotated[
+        Path, typer.Option(help="Pilot selection, data/manifests/pilot-selection-*.json.")
+    ],
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
+    t1_prompt: Annotated[str, typer.Option(help="T1 prompt (prompts/<name>.md).")] = T1_PROMPT,
+    trials: Annotated[int, typer.Option(help="Trials per item.")] = 1,
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    out: Annotated[
+        Path | None, typer.Option(help="CSV (default: runs/missing-<model>-t1vN.csv, git-ignored).")
+    ] = None,
+) -> None:
+    """List expected pilot (item, trial) runs with no usable cached record.
+
+    Reasons: `absent` (nothing cached; errors are uncached, so a failed call shows up here) and
+    `error` (a cached record whose status is error). T2+T3 items are derived from the cached T1
+    outputs, so a letter without a T1 record is listed for T1 only.
+    """
+    try:
+        ids = list(load_selection(pilot))
+        store = RunStore(runs_dir)
+        expected = expected_pilot_runs(ids, model, trials, store.cache, t1_prompt)
+        missing = missing_runs(expected, store.cache)
+    except (FileNotFoundError, KeyError, CacheError, ProviderError) as exc:
+        _fail(exc, "runs missing")
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(("item_id", "task", "condition", "model", "trial", "reason"))
+    for m in missing:
+        writer.writerow((m.item_id, m.task.value, m.condition.value, m.model, m.trial, m.reason))
+    path = out or runs_dir / f"missing-{model}-t1{t1_prompt.rsplit('.', 1)[-1]}.csv"
+    atomic_write_text(path, buf.getvalue())
+    by_reason = Counter(m.reason for m in missing)
+    typer.echo(
+        f"expected {len(expected)} runs, missing {len(missing)} "
+        f"(absent {by_reason['absent']}, error {by_reason['error']}); wrote {path}"
+    )
 
 
 codebook_app = typer.Typer(no_args_is_help=True, help="Annotation codebook checks.")

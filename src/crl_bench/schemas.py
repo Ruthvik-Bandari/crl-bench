@@ -541,6 +541,8 @@ class RawReference(_Model):
     raw: str = Field(min_length=1, max_length=120)  # storage copy, clipped to 120 characters
     # The full extracted citation (never clipped, never serialized): the resolver matches on it.
     match_text: str | None = Field(default=None, exclude=True)
+    # True for a bare number joined to a preceding CFR citation ("21 CFR 210.3 and 211.22").
+    continuation: bool = False
 
 
 class ResolvedReference(_Model):

@@ -19,12 +19,24 @@ _CFR_PREFIX = r"(?<!\d)\d{1,2}\s*C\.?\s*F\.?\s*R\.?"
 _NUM = r"\d{1,4}(?!\d|\.\d)"
 _NOT_CFR = r"(?!\s*C\.?\s*F\.?\s*R)"  # "21 CFR 25, 21 CFR 1271": "21" is a title, not a part
 # A bare continuation joins to the previous CFR citation: "210.3 and 211.22", "parts 210 or 211".
-_CONT_SEP = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|through)\s+|\s*[\u2013\u2014]\s*)"
-_CONT_SECTION = re.compile(
-    rf"{_CONT_SEP}(?:§§?\s*)?(\d{{2,4}}\.\d+(?:[A-Za-z](?![A-Za-z]))?{_PARA}){_NOT_CFR}"
+_CONT_SEP = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|through)\s+)"
+# A number followed by a unit or quantity ("600.9 mL", "12 months") is a measurement, not a citation.
+_NOT_QTY = (
+    r"(?!\s?(?:%|(?:mg|mcg|\u00b5g|g|kg|ml|l|percent|months?|weeks?|days?|years?|lots?|batches|"
+    r"copies|units?|patients?|subjects?|sites?)(?![A-Za-z0-9])))"
 )
-_CONT_PART = re.compile(rf"{_CONT_SEP}(\d{{2,4}}(?!\d|\.\d)){_NOT_CFR}")
-_CONT_PART_SHORT = re.compile(rf"{_CONT_SEP}(\d{{1,4}}(?!\d|\.\d)){_NOT_CFR}")
+_NOT_YEAR = r"(?!(?:19|20)\d\d(?!\d))"
+_CONT_SECTION = re.compile(
+    rf"{_CONT_SEP}(?:§§?\s*)?(\d{{2,4}}\.\d+(?!\d)(?:[A-Za-z](?![A-Za-z]))?{_PARA})"
+    rf"{_NOT_CFR}{_NOT_QTY}",
+    re.IGNORECASE,
+)
+_CONT_PART = re.compile(
+    rf"{_CONT_SEP}{_NOT_YEAR}(\d{{2,4}}(?!\d|\.\d)){_NOT_CFR}{_NOT_QTY}", re.IGNORECASE
+)
+_CONT_PART_SHORT = re.compile(
+    rf"{_CONT_SEP}{_NOT_YEAR}(\d{{1,4}}(?!\d|\.\d)){_NOT_CFR}{_NOT_QTY}", re.IGNORECASE
+)
 
 # "21 CFR 314.50(d)(1)", "21 C.F.R. § 314.110", "21 CFR Part 314.50", "21 CFR 314"; a standalone
 # "§ 601.3" carries no title (the resolver assumes 21 for it, as in FDA letters).
@@ -123,12 +135,14 @@ def _trim(text: str, start: int, end: int) -> tuple[int, int]:
 
 
 def find_references(text: str) -> list[RawReference]:
-    spans: list[tuple[int, int, str, str | None]] = []
+    spans: list[tuple[int, int, str, str | None, bool]] = []
 
-    def add(kind: str, start: int, end: int, match: str | None = None) -> None:
+    def add(
+        kind: str, start: int, end: int, match: str | None = None, cont: bool = False
+    ) -> None:
         start, end = _trim(text, start, end)
         if end > start:
-            spans.append((start, end, kind, match))
+            spans.append((start, end, kind, match, cont))
 
     def continuations(m: re.Match[str], pattern: re.Pattern[str]) -> None:
         """Emit each bare number chained after a CFR citation, inheriting its title."""
@@ -136,7 +150,7 @@ def find_references(text: str) -> list[RawReference]:
         title_prefix = f"{title.group(1)} CFR " if title and title.group(1) != "21" else ""
         end = m.end()
         while nxt := pattern.match(text, end):
-            add("cfr", nxt.start(1), nxt.end(1), title_prefix + nxt.group(1))
+            add("cfr", nxt.start(1), nxt.end(1), title_prefix + nxt.group(1), True)
             end = nxt.end()
 
     for m in _CFR_SECTION.finditer(text):
@@ -160,7 +174,7 @@ def find_references(text: str) -> list[RawReference]:
     spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
     out: list[RawReference] = []
     last_end = -1
-    for start, end, kind, match in spans:
+    for start, end, kind, match, cont in spans:
         if start < last_end:
             continue
         last_end = end
@@ -171,6 +185,7 @@ def find_references(text: str) -> list[RawReference]:
                 span=CharSpan(start=start, end=stored_end),
                 raw=text[start:stored_end],
                 match_text=match or text[start:end],
+                continuation=cont,
             )
         )
     return out

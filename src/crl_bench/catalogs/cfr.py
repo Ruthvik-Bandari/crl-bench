@@ -133,3 +133,14 @@ def build_cfr_catalog(
         raise SnapshotError("CFR catalog row count differs from its frozen meta")
     write_snapshot(manifest_path, manifest_text, meta_path, meta)
     return CfrCatalogResult(meta, rows, absent, unknown)
+
+
+def load_cfr_headings(manifest_dir: Path, export: str) -> dict[str, str]:
+    """Section id -> heading (from the latest fetched version) out of the frozen CFR catalog."""
+    manifest_path, _ = catalog_paths(manifest_dir, export)
+    best: dict[str, tuple[date, str]] = {}
+    for line in manifest_path.read_text("utf-8").splitlines():
+        row = CfrCatalogRow.model_validate_json(line)
+        if row.heading and (row.section_id not in best or row.as_of > best[row.section_id][0]):
+            best[row.section_id] = (row.as_of, row.heading)
+    return {k: v[1] for k, v in sorted(best.items())}

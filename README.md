@@ -26,6 +26,10 @@ uv run crl-bench ingest openfda   # snapshot the openFDA CRL export (text stays 
 uv run crl-bench ingest pdfs      # snapshot the openFDA CRL PDF archives
 uv run crl-bench extract pages    # per-page text from PDFs, OCR where needed
 uv run crl-bench extract letters  # canonical letter text, quality manifest and report
+uv run crl-bench catalog fda-guidance  # freeze FDA's current-only guidance catalog
+uv run crl-bench catalog cfr           # eCFR point-in-time existence of the cited CFR sections
+uv run crl-bench catalog ich           # verified ICH guideline catalog (metadata and hashes only)
+uv run crl-bench references letters    # resolve every citation in every letter; write the inventory and report
 ```
 
 ## Layout

@@ -26,6 +26,8 @@ from crl_bench.ingest.download import DownloadError
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.ingest.snapshot import SnapshotError
+from crl_bench.references.inventory import build_inventory
+from crl_bench.references.resolve import CatalogsMissingError
 from crl_bench.schema_export import stale_schemas, write_schemas
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -37,6 +39,8 @@ app.add_typer(ingest_app, name="ingest")
 app.add_typer(extract_app, name="extract")
 catalog_app = typer.Typer(no_args_is_help=True, help="Snapshot official regulatory catalogs.")
 app.add_typer(catalog_app, name="catalog")
+references_app = typer.Typer(no_args_is_help=True, help="Find and resolve citations in letters.")
+app.add_typer(references_app, name="references")
 
 SchemaDir = Annotated[Path, typer.Option(help="Directory holding the committed schemas.")]
 RawDir = Annotated[Path, typer.Option(help="Where raw downloads go (never committed).")]
@@ -159,6 +163,32 @@ def catalog_ich(
     )
     for code, why in meta.unverified.items():
         typer.echo(f"unverified: {code}: {why}")
+
+
+@references_app.command("letters")
+def references_letters(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text (never committed).")] = (
+        Path("data/interim")
+    ),
+    report_path: Annotated[Path, typer.Option(help="Committed resolution report.")] = Path(
+        "reports/reference-resolution.md"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Resolve every citation in every included letter; write the inventory and report."""
+    try:
+        res = build_inventory(raw_dir, manifest_dir, interim_dir, report_path, export)
+    except (CatalogsMissingError, SnapshotError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    by = Counter(r.status.value for r in res.rows)
+    typer.echo(
+        f"{res.meta.letter_count} letters, {res.meta.record_count} references: "
+        + ", ".join(f"{k} {by[k]}" for k in sorted(by))
+        + f"; wrote {report_path}"
+    )
 
 
 @extract_app.command("pages")

@@ -30,3 +30,21 @@ def test_schemas_check_detects_drift(tmp_path: Path) -> None:
     result = runner.invoke(app, ["schemas", "check", "--directory", str(tmp_path)])
     assert result.exit_code == 1
     assert "remediation_output" in result.stderr
+
+
+def test_references_letters_reports_missing_catalogs(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "references",
+            "letters",
+            "--manifest-dir",
+            str(tmp_path),
+            "--raw-dir",
+            str(tmp_path),
+            "--report-path",
+            str(tmp_path / "r.md"),
+        ],
+    )
+    assert result.exit_code == 1
+    assert not (tmp_path / "r.md").exists()

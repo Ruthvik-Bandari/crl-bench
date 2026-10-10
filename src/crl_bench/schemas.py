@@ -550,3 +550,28 @@ class ResolvedReference(_Model):
     status: CitationStatus
     targets: list[str]  # catalog ids: all candidates when ambiguous, the one match when resolved
     reason: str
+
+
+class LetterReference(ResolvedReference):
+    """One row of the committed reference inventory: a resolved reference and its letter."""
+
+    letter_id: NonEmptyStr
+
+
+class ReferencesMeta(_Model):
+    """Inputs and outputs of one frozen reference inventory. Committed next to its manifest.
+
+    A change in any pinned input catalog makes ``references letters`` refuse until the
+    snapshot is deliberately re-frozen. No timestamps.
+    """
+
+    letters_export_date: date
+    letters_manifest_sha256: Sha256  # the openFDA letters manifest (letter ids and dates)
+    extraction_meta_sha256: Sha256  # sha256 of the extraction meta file
+    guidance_manifest_sha256: Sha256
+    cfr_manifest_sha256: Sha256
+    ecfr_versions_sha256: dict[str, Sha256]  # part -> sha256 of the eCFR versions response
+    ich_manifest_sha256: Sha256
+    letter_count: int = Field(ge=0)
+    record_count: int = Field(ge=0)
+    manifest_sha256: Sha256

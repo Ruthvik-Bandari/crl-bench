@@ -175,3 +175,59 @@ citations) index into.
   `extractor_version` and invalidates annotations keyed on old offsets.
 - The text-free manifest `data/manifests/extraction-<export>.jsonl` and
   `reports/extraction-quality.md` are committed; `data/interim/letters/` is not.
+
+### D-014 · 2026-10-10 · adopted: Regulatory catalogs, citation resolver and letter reference inventory
+The resolver (`crl_bench.references.resolve`) is the benchmark's citation guardrail; D-003 statuses
+(`resolved`, `ambiguous`, `unresolved`, `verified_invalid`) are implemented as below. `unresolved`
+is never evidence of a bad citation.
+
+**Sources.**
+- **FDA guidance catalog**: 2,792 records (2,382 final, 410 draft), frozen 2026-10-10, **current-only**
+  (withdrawn or superseded guidance is absent).
+- **eCFR versioner**, point-in-time: title 21, parts 201, 208, 210, 211, 312, 314, 320, 600, 601, 610.
+  History starts per part (2016-11-29 for 201, 208, 210, 211, 600, 601, 610; 2016-12-23 for 312, 314,
+  320). A date before a part's own start is clamped to it and `exists` is `None` (unknown), never
+  absent. The CFR catalog has 1,309 (section, date) rows, all existing, 207 clamped.
+- **ICH**: metadata and hashes only (copyright; PDFs stay in git-ignored `data/raw/`). 87 entries,
+  67 verified, discovered via a live-verified seed list (the admin API did not expose the catalog).
+
+**Status semantics as implemented (D-003 refinements).**
+- CFR: titles other than 21 and parts outside the covered list are `unresolved`. A section absent
+  from a covered part as of the letter date is `verified_invalid`; before the part's history, or
+  with no letter date, it is `unresolved`. Paragraph labels are checked at section level only
+  ("paragraph not checked").
+- ICH is not a closed historical set: a superseded revision not in the catalog is `unresolved`;
+  `verified_invalid` only for a base number beyond the family's catalog maximum + 5 (and the
+  reference carries "ICH"); continuation-only codes ("ICH Q3D, M50") are never invalid;
+  unverified entries are never targets. A bare code with several verified revisions is `ambiguous`.
+- FDA guidance is never `verified_invalid`. Statutes come from a small table (FD&C 505, 505(b)(1),
+  505(b)(2), 505(j), 502, 501(a)(2)(B); PHS 351(a), 351(k)); anything else is `unresolved`.
+
+**Guidance matching** is built for precision: difflib similarity >= 0.92 on normalized titles,
+then the discriminating-token filter (digits, roman numerals, acronyms) and a 0.02 margin over the
+runner-up, then the stopword-only-difference rule (the titles must be near-exact after
+normalization). OCR typos and year-suffixed titles ("... (2017)") therefore end up `unresolved`;
+an OCR-tolerant and year-aware retry is future work. `resolve()` is pure (no I/O) and matches on
+the full extracted text (`match_text`, never serialized); the stored `raw` is clipped to 120
+characters.
+
+**Inventory, export 2026-10-05**: 448 letters, 2,861 references
+(`data/manifests/references-2026-10-05.jsonl` plus `.meta.json`, which pins the sha256 of the
+FDA guidance, CFR (and its eCFR versions) and ICH catalogs, the letters manifest and the extraction
+meta; if any input changes, `references letters` refuses until deliberately re-frozen).
+- cfr 1,905: 1,845 resolved, 60 unresolved (58 part not covered, 1 title not covered, 1 section suffix).
+- ich 67: 35 resolved, 27 ambiguous (bare codes with several revisions), 5 unresolved (unverified entry).
+- fda_guidance 549: 424 resolved, 125 unresolved (52 distinct strings; none ambiguous).
+- statute 340: 251 resolved, 89 unresolved (section not in the table).
+- verified_invalid: **0**.
+`reports/reference-resolution.md` (deterministic, aggregates only) lists the top 30 targets per kind
+and the "Retrieval corpus seed" (guidance and ICH targets cited by >= 2 letters, plus all cited CFR
+sections), which seeds the retrieval corpus in the next PR.
+
+**Known limits.**
+- Guidance targets can post-date the letter, because the catalog is current-only.
+- The twin draft/final tie-break uses `issue_date` (the one dated on or before the letter date).
+- 0 `verified_invalid` in real letters is expected: FDA letters cite real authorities. The status is
+  exercised by synthetic tests, not by this corpus.
+- The largest unresolved guidance group is the "Formal Meetings" family (PDUFA/BsUFA title
+  variants), which the precision-first matcher leaves unresolved.

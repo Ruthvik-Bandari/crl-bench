@@ -60,24 +60,24 @@ def load_canonical(
 ) -> dict[str, CanonicalLetter]:
     """Canonical extracted letters (with manifest dates), optionally only ``letter_ids``."""
     dates: dict[str, date | None] = {}
-    manifest_sha: dict[str, str | None] = {}
     manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
     for line in manifest.read_text("utf-8").splitlines():
         rec = LetterRecord.model_validate_json(line)
         dates[rec.letter_id] = rec.letter_date
-        manifest_sha[rec.letter_id] = rec.text_sha256
     out: dict[str, CanonicalLetter] = {}
     with (interim_dir / "letters" / export / "extracted.jsonl").open(encoding="utf-8") as fh:
         for line in fh:
             row = ExtractedLetter.model_validate_json(line)
             if letter_ids is None or row.letter_id in letter_ids:
+                # Recompute against the extracted row only. LetterRecord.text_sha256 in the letters
+                # manifest hashes the RAW openFDA text, a different string by design (the canonical
+                # text is PDF-derived and normalized, D-013), so comparing to it rejects every
+                # real letter.
                 actual = sha256_text(row.text)
-                expected = manifest_sha.get(row.letter_id)
-                if actual != row.text_sha256 or (expected is not None and actual != expected):
+                if actual != row.text_sha256:
                     raise TaskExportError(
                         f"letter {row.letter_id}: canonical text hashes to {actual}, but the "
-                        f"extracted row says {row.text_sha256} and the letters manifest says "
-                        f"{expected}; re-run `crl-bench extract letters`"
+                        f"extracted row says {row.text_sha256}; re-run `crl-bench extract letters`"
                     )
                 out[row.letter_id] = CanonicalLetter(row, dates.get(row.letter_id))
     return out

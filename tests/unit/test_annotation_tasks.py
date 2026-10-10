@@ -147,6 +147,15 @@ def test_load_canonical_recomputes_the_sha(tmp_path: Path) -> None:
         load_canonical(man, interim, "2026-10-05", {"crl-syn-20200101"})
 
 
+def test_manifest_hash_of_raw_text_is_not_compared(tmp_path: Path) -> None:
+    man, interim = _repo(tmp_path)
+    path = man / "openfda-crl-2026-10-05.jsonl"
+    rec = json.loads(path.read_text())
+    rec["text_sha256"] = sha256_text("raw openFDA text, a different string by design")
+    path.write_text(json.dumps(rec) + "\n")
+    assert "crl-syn-20200101" in load_canonical(man, interim, "2026-10-05", {"crl-syn-20200101"})
+
+
 def test_no_proposals_gives_no_prediction() -> None:
     assert build_task(letter("Dear Sponsor:\n"), [], {})["predictions"] == []
 

@@ -6,6 +6,12 @@
 #   CMD='uv run crl-bench pilot --model vllm-qwen3-8b' scripts/slurm/vllm_serve_and_run.sbatch
 # See docs/HPC.md. Every <PLACEHOLDER> below is a site value you must replace.
 #
+# SECURITY: CMD is trusted shell code. It is run with `bash -c` as you; never build it from
+# untrusted input. VLLM_ARGS is split on whitespace into words (no globbing, no quoting).
+# MODEL and REVISION are optional: when unset they are taken from configs/models.yaml
+# (`model`, `revision` of MODEL_ALIAS); when set they must equal those values, so the served
+# weights and the cache key's pinned version can never disagree. A null/empty `revision` fails.
+#
 # ---- site values (placeholders; set once for your cluster) ---------------------------------
 #SBATCH --job-name=crl-bench-vllm
 #SBATCH --partition=<PARTITION>
@@ -21,13 +27,12 @@ set -euo pipefail
 
 SCRATCH="${SCRATCH:-<SCRATCH_PATH>}"
 APPTAINER_IMAGE="${APPTAINER_IMAGE:-$SCRATCH/vllm-openai.sif}"
-MODEL="${MODEL:?set MODEL, e.g. Qwen/Qwen3-8B}"
-# A model version must be pinned: the runner refuses an unpinned model, and vLLM must load
-# exactly this Hugging Face commit.
-REVISION="${REVISION:?set REVISION to the Hugging Face commit sha of MODEL}"
+MODEL="${MODEL:-}"        # optional; checked against / taken from configs/models.yaml
+REVISION="${REVISION:-}"  # optional; a model version must be pinned (see the header)
 MODEL_ALIAS="${MODEL_ALIAS:?set MODEL_ALIAS, the entry in configs/models.yaml that CMD uses}"
 PORT="${PORT:-8000}"
 READY_TIMEOUT_S="${READY_TIMEOUT_S:-900}"
+READY_POLL_S="${READY_POLL_S:-2}"
 HF_HOME="${HF_HOME:-$SCRATCH/hf}"
 CMD="${CMD:?set CMD, the command to run once the server is ready}"
 SRC_DIR="${SLURM_SUBMIT_DIR:-$PWD}"
@@ -40,21 +45,44 @@ case "$SCRATCH$APPTAINER_IMAGE" in
 esac
 [ -f "$APPTAINER_IMAGE" ] || { echo "image not found: $APPTAINER_IMAGE" >&2; exit 2; }
 
-# The port CMD talks to is the base_url of the models.yaml entry; it must be the port we serve.
-CONFIG_PORT="$("$PYTHON" - "$SRC_DIR/configs/models.yaml" "$MODEL_ALIAS" <<'PY'
+# The yaml entry of MODEL_ALIAS is the source of truth: the port CMD talks to, and the model and
+# the pinned revision that vLLM must serve (the runner builds the cache key from the same entry).
+CONFIG="$("$PYTHON" - "$SRC_DIR/configs/models.yaml" "$MODEL_ALIAS" <<'PY'
 import sys
 from urllib.parse import urlparse
 
 import yaml
 
-entries = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
-print(urlparse(entries[sys.argv[2]]["base_url"]).port)
+entry = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]]
+print(urlparse(entry["base_url"]).port)
+print(entry.get("model") or "")
+print(entry.get("revision") or "")
 PY
 )"
+CONFIG_PORT="$(printf '%s\n' "$CONFIG" | sed -n 1p)"
+CONFIG_MODEL="$(printf '%s\n' "$CONFIG" | sed -n 2p)"
+CONFIG_REVISION="$(printf '%s\n' "$CONFIG" | sed -n 3p)"
 if [ "$CONFIG_PORT" != "$PORT" ]; then
   echo "PORT=$PORT but configs/models.yaml:$MODEL_ALIAS uses port $CONFIG_PORT; make them equal" >&2
   exit 2
 fi
+if [ -z "$CONFIG_REVISION" ]; then
+  echo "configs/models.yaml:$MODEL_ALIAS has no revision; pin the Hugging Face commit sha" >&2
+  exit 2
+fi
+if [ -n "$MODEL" ] && [ "$MODEL" != "$CONFIG_MODEL" ]; then
+  echo "MODEL=$MODEL differs from configs/models.yaml:$MODEL_ALIAS model $CONFIG_MODEL" >&2
+  exit 2
+fi
+if [ -n "$REVISION" ] && [ "$REVISION" != "$CONFIG_REVISION" ]; then
+  echo "REVISION=$REVISION differs from configs/models.yaml:$MODEL_ALIAS revision" \
+    "$CONFIG_REVISION" >&2
+  exit 2
+fi
+MODEL="$CONFIG_MODEL"
+REVISION="$CONFIG_REVISION"
+# Word-split VLLM_ARGS into an array (read does not glob), so a stray * never expands.
+read -r -a VLLM_ARGV <<<"${VLLM_ARGS:-}"
 
 SERVER_PID=""
 CMD_PID=""
@@ -63,7 +91,7 @@ stop_pid() {
   local pid="$1"
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     kill "$pid" 2>/dev/null || true
-    for _ in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
+    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.1; done
     kill -9 "$pid" 2>/dev/null || true
   fi
 }
@@ -79,9 +107,9 @@ trap 'cleanup; exit 143' TERM INT
 
 mkdir -p "$HF_HOME"
 echo "starting vLLM: $MODEL@$REVISION on port $PORT (log: $SERVER_LOG)"
-# shellcheck disable=SC2086  # VLLM_ARGS is deliberately word-split into flags
 apptainer exec --nv --bind "$HF_HOME:$HF_HOME" --env HF_HOME="$HF_HOME" "$APPTAINER_IMAGE" \
-  vllm serve "$MODEL" --revision "$REVISION" --port "$PORT" --host 127.0.0.1 ${VLLM_ARGS:-} \
+  vllm serve "$MODEL" --revision "$REVISION" --port "$PORT" --host 127.0.0.1 \
+  ${VLLM_ARGV[@]+"${VLLM_ARGV[@]}"} \
   >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 
@@ -98,7 +126,7 @@ until curl -sf --max-time 5 "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
     tail -n 30 "$SERVER_LOG" >&2
     exit 1
   fi
-  sleep 2
+  sleep "$READY_POLL_S"
 done
 echo "vLLM ready"
 

@@ -20,6 +20,8 @@ from pathlib import Path
 from statistics import mean, median
 from typing import Final
 
+from pydantic import BaseModel
+
 from crl_bench.evaluation.quotes import FLAGS, match_quote
 from crl_bench.hashing import cache_key
 from crl_bench.io import atomic_write_text
@@ -309,7 +311,12 @@ def run_pilot(
     t23_template = load_prompt(T23_PROMPT, prompts_dir)
 
     def lookup(
-        c: ModelConfig, t: PromptTemplate, task: Task, item: BatchItem, trial: int
+        c: ModelConfig,
+        t: PromptTemplate,
+        task: Task,
+        item: BatchItem,
+        trial: int,
+        output_model: type[BaseModel],
     ) -> RunRecord | None:
         key = build_key(
             c,
@@ -321,6 +328,7 @@ def run_pilot(
             version,
             trial,
             _seed(c, trial),
+            output_model,
         )
         return store.get(key)
 
@@ -340,7 +348,7 @@ def run_pilot(
     t1_records: dict[tuple[str, int], RunRecord] = {}
     for item in t1_items:
         for trial in range(trials):
-            rec = lookup(cfg, t1_template, Task.T1_EXTRACTION, item, trial)
+            rec = lookup(cfg, t1_template, Task.T1_EXTRACTION, item, trial, ExtractionOutput)
             if rec is not None:
                 t1_records[(item.item_id, trial)] = rec
 
@@ -372,14 +380,16 @@ def run_pilot(
     t23_records: dict[tuple[str, int], RunRecord] = {}
     for item in t23_items:
         for trial in range(trials):
-            rec = lookup(cfg, t23_template, Task.T2_CLASSIFICATION, item, trial)
+            rec = lookup(
+                cfg, t23_template, Task.T2_CLASSIFICATION, item, trial, ClassificationMappingOutput
+            )
             if rec is not None:
                 t23_records[(item.item_id, trial)] = rec
 
     keys: set[str] = set()
-    for mc, t, task, items in (
-        (cfg, t1_template, Task.T1_EXTRACTION, t1_items),
-        (cfg, t23_template, Task.T2_CLASSIFICATION, t23_items),
+    for mc, t, task, items, model_out in (
+        (cfg, t1_template, Task.T1_EXTRACTION, t1_items, ExtractionOutput),
+        (cfg, t23_template, Task.T2_CLASSIFICATION, t23_items, ClassificationMappingOutput),
     ):
         for item in items:
             for trial in range(trials):
@@ -395,6 +405,7 @@ def run_pilot(
                             version,
                             trial,
                             _seed(mc, trial),
+                            model_out,
                         )
                     )
                 )
@@ -706,6 +717,13 @@ def render_report(
     ):
         w(f"- {flag}: {sum(flag in r.flags for r in rows)} ({note})")
     w("- post_dated: not checkable; the ICH catalog records no publication dates")
+    w("")
+    w(
+        "`resolved` means only that the identifier exists on the letter date, not that it is "
+        "relevant or correct; `code_title_mismatch` and `copied_from_input` rows sit inside "
+        "`resolved`. H1 (retrieval lowers nonexistent citations) can be tested automatically "
+        "only for CFR; ICH and guidance require the manual audit."
+    )
     w("")
 
     # cost and latency

@@ -34,8 +34,8 @@ uv run crl-bench pilot --model ollama-crl-qwen2.5-14b-16k   # Week-1 pilot (need
 ```
 
 ## Reproducibility
-`make verify` and the citation resolver (`load_catalogs` + `resolve_text`, which PR 4 scores
-model output with) work on a clean clone: they read only committed files (`data/manifests/`,
+`make verify` and the citation resolver (`load_catalogs` + `resolve_all`, with a `resolve_text`
+fallback for bare titles, which PR 4 scores model output with) work on a clean clone: they read only committed files (`data/manifests/`,
 `data/catalogs/`, including the eCFR history in `data/catalogs/ecfr/`) and never touch the network.
 The git-ignored `data/raw/` and `data/interim/` are rebuilt from upstream. Like `data/`, the git-ignored `runs/` (response cache, per-writer cost ledger) is relative to the working directory, so run commands from the repo root.
 
@@ -49,6 +49,11 @@ The git-ignored `data/raw/` and `data/interim/` are rebuilt from upstream. Like 
 | `catalog fda-guidance` | needs network | yes (reuses `data/raw` if its sha matches) | no |
 | `catalog ich` | needs network | yes (ICH PDFs; reuses `data/raw` if its sha matches) | yes |
 | `catalog cfr` | needs network | yes (eCFR; reuses `data/raw/ecfr` if cached) | yes |
+| `pilot` | no (needs Ollama, the same model digest and PR 2 `data/interim`); `make verify` works on a clean clone | no (local Ollama only) | yes |
+
+A pilot re-run is not byte-reproducible across Ollama/llama.cpp builds or hardware, even with the
+same model digest and seed; each run record stores the full digest, the server version and the
+code commit so a difference can be traced. A warm-cache re-render is byte-identical.
 
 Upstream sources drift (FDA's guidance list changes, eCFR gets amended), and every catalog is
 frozen by a sha256 in its `.meta.json`. Re-fetching a catalog can therefore fail its frozen-sha
@@ -63,8 +68,8 @@ never an overwrite. A missing input prints one line naming the command that prod
   (`run_batch` refuses otherwise).
 - HPC / local Ollama: start the server with `OLLAMA_NUM_PARALLEL=1` so seeded sampling is
   reproducible.
-- A model version must be pinned (`name@sha256:...`, a revision, or a fingerprint) before any
-  call. Version resolution happens before the cache lookup, so resuming with the server down
+- A model version must be pinned (`name@sha256:...` from the digest probe, or an explicit
+  `revision`; hosted models need `revision`) before any call. Version resolution happens before the cache lookup, so resuming with the server down
   yields `error` records rather than cache hits; errors are not cached and are retried on resume.
 
 ## Pilot (local model, $0)
@@ -78,6 +83,7 @@ ollama pull qwen2.5:14b
 # Ollama's OpenAI endpoint silently truncates prompts to the model's default num_ctx, so run
 # the pilot on a derived 16k-context model (the Modelfile is committed):
 ollama create crl-qwen2.5-14b-16k -f configs/ollama/crl-qwen2.5-14b-16k.Modelfile
+ollama list    # verify: qwen2.5:14b is 7cdf5a0187d5, crl-qwen2.5-14b-16k is dce32098f420
 OLLAMA_NUM_PARALLEL=1 ollama serve        # one request at a time keeps seeded sampling reproducible
 uv run crl-bench pilot --model ollama-crl-qwen2.5-14b-16k   # resumes from runs/ if interrupted
 uv run crl-bench pilot export-template     # annotation/pilot-gold-template.csv for hand-segmentation

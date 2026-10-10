@@ -20,7 +20,9 @@ immediately with an ``attempt_id``, whatever the item's outcome.
 
 from __future__ import annotations
 
+import functools
 import logging
+import subprocess
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -31,7 +33,7 @@ from typing import Final, Literal
 from pydantic import BaseModel, ValidationError
 
 from crl_bench.hashing import cache_key, canonical_json, sha256_text
-from crl_bench.prompts import PromptTemplate, render
+from crl_bench.prompts import PromptTemplate, neutralize, render
 from crl_bench.providers.base import ChatRequest, ChatResponse, Provider, ProviderError
 from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import CacheError
@@ -97,7 +99,7 @@ def _validation_text(exc: ValidationError) -> str:
 def _repair_user(user: str, invalid: str, error: str) -> str:
     return (
         f"{user}\n\n"
-        f"Your previous output was:\n{invalid}\n\n"
+        f"Your previous output was:\n{neutralize(invalid)}\n\n"
         f"It failed validation with this error:\n{error}\n\n"
         f"{REPAIR_INSTRUCTION}"
     )
@@ -120,6 +122,36 @@ def effective_max_tokens(cfg: ModelConfig, task: Task) -> int:
     return cfg.task_max_tokens.get(task.value, cfg.params.max_tokens)
 
 
+def output_schema_sha256(cfg: ModelConfig, output_model: type[BaseModel]) -> str:
+    """Hash of everything besides the template and input that shapes the request's output spec."""
+    return sha256_text(
+        canonical_json(
+            {
+                "schema": output_model.model_json_schema(),
+                "json_mode": "json_schema" if cfg.supports_json_schema else "json_object",
+                "schema_heading": SCHEMA_HEADING,
+                "repair_instruction": REPAIR_INSTRUCTION,
+            }
+        )
+    )
+
+
+@functools.cache
+def current_code_sha() -> str | None:
+    """``git rev-parse HEAD`` once per process; None when not a git checkout."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
+
+
 def build_key(
     cfg: ModelConfig,
     template: PromptTemplate,
@@ -130,6 +162,7 @@ def build_key(
     model_version: str,
     trial_id: int,
     seed: int | None,
+    output_model: type[BaseModel],
 ) -> RunKey:
     """``params`` = config params with the per-trial effective seed, plus ``trial_id``."""
     params: dict[str, float | int | str | bool | None] = {
@@ -146,6 +179,7 @@ def build_key(
         model_version=model_version,
         prompt_sha256=template.sha256,
         input_sha256=sha256_text(canonical_json(dict(fields))),
+        output_schema_sha256=output_schema_sha256(cfg, output_model),
         params=params,
         trial_id=trial_id,
     )
@@ -165,7 +199,10 @@ def _error_record(key: RunKey, started: datetime, reason: str, raw: str | None =
 
 def _version_problem(version: str) -> str | None:
     if "@" not in version:
-        return f"model version {version!r} is not pinned (no @digest/revision/fingerprint)"
+        return (
+            f"model version {version!r} is not pinned (no @digest from the version probe or "
+            "explicit revision; hosted models need `revision`)"
+        )
     return None
 
 
@@ -195,10 +232,21 @@ def execute_item(
     if problem is not None:
         log.warning("%s: %s", tag, problem)
         key = build_key(
-            model_cfg, template, task, condition, item_id, fields, version, trial_id, seed
+            model_cfg,
+            template,
+            task,
+            condition,
+            item_id,
+            fields,
+            version,
+            trial_id,
+            seed,
+            output_model,
         )
         return ItemOutcome(_error_record(key, started, problem), cached=False, provider_calls=0)
-    key = build_key(model_cfg, template, task, condition, item_id, fields, version, trial_id, seed)
+    key = build_key(
+        model_cfg, template, task, condition, item_id, fields, version, trial_id, seed, output_model
+    )
     path = store.cache.path_for(key)
     try:
         hit = store.get(key)
@@ -292,6 +340,9 @@ def execute_item(
         output_tokens=out_tok,
         cost_usd=compute_cost(model_cfg, in_tok, out_tok),
         error_reason=verdict.reason,
+        model_digest_full=getattr(provider, "model_digest_full", None),
+        server_version=getattr(provider, "server_version", None),
+        code_sha=current_code_sha(),
         started_at=started,
         finished_at=datetime.now(UTC),
     )

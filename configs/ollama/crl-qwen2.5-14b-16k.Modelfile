@@ -1,2 +1,4 @@
+# Base: qwen2.5:14b, digest 7cdf5a0187d5. After `ollama create`, `ollama list` must show the
+# derived model with digest dce32098f420 (a different digest means a different build; record it).
 FROM qwen2.5:14b
 PARAMETER num_ctx 16384

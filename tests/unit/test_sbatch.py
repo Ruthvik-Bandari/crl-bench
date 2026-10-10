@@ -41,7 +41,7 @@ class Env:
         self.src = tmp / "src"
         (self.src / "configs").mkdir(parents=True)
         (self.src / "configs" / "models.yaml").write_text(
-            f"m1:\n  base_url: http://localhost:{port}/v1\n"
+            f"m1:\n  base_url: http://localhost:{port}/v1\n  model: org/model\n  revision: abc123\n"
         )
         (self.src / "marker.txt").write_text("hello")
         (self.src / "runs").mkdir()
@@ -63,6 +63,7 @@ class Env:
             "MODEL_ALIAS": "m1",
             "PYTHON": sys.executable,
             "READY_TIMEOUT_S": "20",
+            "READY_POLL_S": "0.1",
         }
 
     def run(self, cmd: str, **extra: str) -> subprocess.CompletedProcess[str]:
@@ -106,7 +107,7 @@ def test_cmd_failure_propagates_exit_code_and_stops_server(tmp_path: Path) -> No
 
 def test_readiness_timeout_fails_and_stops_server(tmp_path: Path) -> None:
     e = Env(tmp_path)
-    r = e.run("echo should-not-run", STUB_NEVER_READY="1", READY_TIMEOUT_S="3")
+    r = e.run("echo should-not-run", STUB_NEVER_READY="1", READY_TIMEOUT_S="1")
     assert r.returncode == 1
     assert "timed out" in r.stderr
     assert "should-not-run" not in r.stdout
@@ -122,7 +123,7 @@ def test_port_must_match_models_yaml(tmp_path: Path) -> None:
     assert not (e.stub / "server.pid").exists()
 
 
-@pytest.mark.parametrize("missing", ["REVISION", "MODEL_ALIAS", "MODEL"])
+@pytest.mark.parametrize("missing", ["MODEL_ALIAS"])
 def test_required_variables(tmp_path: Path, missing: str) -> None:
     e = Env(tmp_path)
     del e.env[missing]
@@ -131,19 +132,58 @@ def test_required_variables(tmp_path: Path, missing: str) -> None:
     assert missing in r.stderr
 
 
+def test_model_and_revision_default_to_the_yaml_entry(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    del e.env["MODEL"], e.env["REVISION"]
+    r = e.run("echo ok")
+    assert r.returncode == 0, r.stderr
+    args = (e.stub / "apptainer.args").read_text()
+    assert "vllm serve org/model --revision abc123" in args
+
+
+@pytest.mark.parametrize("empty", ["revision: null\n", "revision: ''\n", ""])
+def test_null_or_missing_yaml_revision_fails_before_serving(tmp_path: Path, empty: str) -> None:
+    e = Env(tmp_path)
+    (e.src / "configs" / "models.yaml").write_text(
+        f"m1:\n  base_url: http://localhost:8000/v1\n  model: org/model\n  {empty}"
+    )
+    r = e.run("echo no")
+    assert r.returncode == 2
+    assert "no revision" in r.stderr
+    assert not (e.stub / "server.pid").exists()
+
+
+@pytest.mark.parametrize(("var", "value"), [("REVISION", "deadbeef"), ("MODEL", "other/model")])
+def test_env_model_or_revision_mismatching_yaml_fails(tmp_path: Path, var: str, value: str) -> None:
+    e = Env(tmp_path)
+    r = e.run("echo no", **{var: value})
+    assert r.returncode == 2
+    assert f"{var}={value} differs" in r.stderr
+    assert not (e.stub / "server.pid").exists()
+
+
+def test_vllm_args_are_split_without_globbing(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    r = e.run("echo ok", VLLM_ARGS="--max-model-len 32768 *")
+    assert r.returncode == 0, r.stderr
+    args = (e.stub / "apptainer.args").read_text().split()
+    assert args[-3:] == ["--max-model-len", "32768", "*"]  # the star stays literal
+
+
 def test_sigterm_stops_server_and_exits_143(tmp_path: Path) -> None:
     e = Env(tmp_path)
+    started = e.stub / "cmd.started"
     proc = subprocess.Popen(  # noqa: S603
         [BASH, str(SCRIPT)],
-        env={**e.env, "CMD": "sleep 100"},
+        env={**e.env, "CMD": f"touch {started}; exec sleep 100"},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     deadline = time.time() + 30
-    while not (e.stub / "ready").exists() and time.time() < deadline:
-        time.sleep(0.1)
-    time.sleep(2.5)  # let the script reach `wait` on CMD
+    while not started.exists() and time.time() < deadline:  # CMD is running; the script waits
+        time.sleep(0.05)
+    time.sleep(0.3)  # the script assigns CMD_PID right after launching CMD
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=30)
     assert proc.returncode == 143

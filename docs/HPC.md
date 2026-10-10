@@ -41,6 +41,10 @@ uv sync --locked            # or: module load python && pip install -e .
 
 Copy the (git-ignored) letter text over from your laptop: `data/interim/letters/<export>/`.
 
+Compute nodes may be offline: install on the login node, then run with the environment frozen
+and no network, for example `CMD='uv run --frozen --offline crl-bench pilot ...'` (or export
+`UV_OFFLINE=1`).
+
 ## 4. Model config for vLLM
 
 Uncomment and adjust the `vllm-*` example in `configs/models.yaml`:
@@ -50,16 +54,21 @@ Uncomment and adjust the `vllm-*` example in `configs/models.yaml`:
   `configs/models.yaml` with Python and PyYAML; set `PYTHON` to an interpreter that has `yaml`,
   for example the project's `.venv/bin/python`).
 - `model` is the Hugging Face id passed to `vllm serve`.
-- `revision`: the Hugging Face commit sha. **`REVISION` is required**: the job runs
-  `vllm serve "$MODEL" --revision "$REVISION"`, and the runner needs the same value in
-  `models.yaml` to build a pinned version (`model@revision`); an unpinned model is refused.
+- `revision`: the Hugging Face commit sha. **It must be set in `models.yaml`** (a null or empty
+  `revision` fails the job before vLLM starts): the job runs
+  `vllm serve "$MODEL" --revision "$REVISION"`, and the runner builds the pinned version
+  (`model@revision`) from the same entry; an unpinned model is refused. `MODEL` and `REVISION`
+  are optional in the submission: when unset they are taken from the yaml entry of
+  `MODEL_ALIAS`, and when set they must equal it (a mismatch fails the job), so the served
+  weights and the cache key cannot disagree.
 - `context_window`: set it to vLLM's `--max-model-len` (pass `VLLM_ARGS='--max-model-len 32768'`,
   matching the full-run entry `ollama-crl-qwen2.5-14b-32k`) so a prompt that would be truncated
   is reported as an error instead. Set `task_max_tokens: {T1: 8192, T2: 1024}` as well: the
   longest letter needs about 10.4k input tokens and a T1 answer can exceed 4096 tokens.
 - `supports_json_schema`: verify per server before enabling it.
 - Seeds: vLLM honours a per-request `seed`, and the runner sends `seed + trial_id` on every
-  request, so multi-trial runs are independent and reproducible. Keep `temperature` at 0.7 for
+  request, so multi-trial runs are independent, and reproducible on the same server build and
+  hardware (not across vLLM versions or GPUs). Keep `temperature` at 0.7 for
   `trials > 1` (the runner refuses temperature 0 with several trials).
 
 Compute nodes often have no internet. Download the model once on a node that does (this fills
@@ -77,9 +86,13 @@ sbatch --export=ALL,MODEL=<HF_MODEL_ID>,REVISION=<HF_COMMIT_SHA>,MODEL_ALIAS=<AL
 CMD='uv run crl-bench pilot --model <ALIAS>' scripts/slurm/vllm_serve_and_run.sbatch
 ```
 
-Required variables: `MODEL`, `REVISION`, `MODEL_ALIAS`, `CMD`. Optional: `PORT` (8000),
+Required variables: `MODEL_ALIAS`, `CMD`. Optional: `MODEL`, `REVISION` (cross-checked against
+`models.yaml`, see section 4), `PORT` (8000), `READY_POLL_S` (2),
 `APPTAINER_IMAGE` (`$SCRATCH/vllm-openai.sif`), `READY_TIMEOUT_S` (900), `VLLM_ARGS` (extra
-`vllm serve` flags), `HF_HOME` (`$SCRATCH/hf`), `WORKDIR` (`$SCRATCH/work/<jobid>`), `PYTHON`.
+`vllm serve` flags, split on whitespace without globbing), `HF_HOME` (`$SCRATCH/hf`), `WORKDIR` (`$SCRATCH/work/<jobid>`), `PYTHON`.
+
+`CMD` is trusted shell code: it is run with `bash -c` as you, so never build it from untrusted
+input.
 
 The job rsyncs the repository (without `.git`, `.venv` and `runs/`) into `WORKDIR` and runs `CMD`
 there, so the cache, ledger and reports land on scratch, not in your home directory. The server
@@ -104,12 +117,16 @@ directory) and resubmit the same `CMD`; only the missing calls are made.
 `runs/` (cache and ledger) is git-ignored. The job's results are in `$WORKDIR`; from your laptop:
 
 ```bash
-rsync -av <LOGIN_HOST>:<SCRATCH_PATH>/work/<JOBID>/runs/ runs/
+rsync -av --ignore-existing <LOGIN_HOST>:<SCRATCH_PATH>/work/<JOBID>/runs/cache/ runs/cache/
+rsync -av <LOGIN_HOST>:<SCRATCH_PATH>/work/<JOBID>/runs/ledger/ runs/ledger/
 rsync -av <LOGIN_HOST>:<SCRATCH_PATH>/work/<JOBID>/reports/ reports/
 ```
 
-Records are content-addressed and never overwritten, and the ledger has one file per writer, so
-merging two machines' `runs/` directories is safe. Then re-run the report command locally: with
+Why `--ignore-existing` for the cache: records are content-addressed and **never overwritten**
+(a different record at an existing key is a nondeterminism bug that must surface, not be
+silently replaced), and a plain `rsync -av` would overwrite a local file whose content differs
+(for example a record written twice with different timestamps or metadata). The ledger has one
+file per writer, so those files never collide and a plain copy is safe. Then re-run the report command locally: with
 a warm cache it makes no calls.
 
 ## Local Mac path (Ollama)

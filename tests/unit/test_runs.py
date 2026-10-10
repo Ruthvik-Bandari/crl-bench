@@ -56,6 +56,7 @@ def _key(trial: int = 0, *, model: str = "m1", task: Task = Task.T1_EXTRACTION) 
         model_version="m1@abc",
         prompt_sha256="a" * 64,
         input_sha256="b" * 64,
+        output_schema_sha256="e" * 64,
         params={"temperature": 0.0},
         trial_id=trial,
     )
@@ -113,6 +114,7 @@ def test_distinct_trial_ids_distinct_files(tmp_path: Path) -> None:
         ("model_version", "m1@def"),
         ("prompt_sha256", "c" * 64),
         ("input_sha256", "d" * 64),
+        ("output_schema_sha256", "f" * 64),
         ("params", {"temperature": 0.7}),
         ("trial_id", 1),
     ],

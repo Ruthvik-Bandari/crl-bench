@@ -484,6 +484,9 @@ class RunKey(_Model):
     model_version: NonEmptyStr
     prompt_sha256: Sha256
     input_sha256: Sha256
+    # sha256 of the canonical JSON of the output schema, the JSON mode and the schema/repair
+    # wording the runner adds to the prompt: changing any of them must not reuse a cached answer.
+    output_schema_sha256: Sha256
     params: dict[str, float | int | str | bool | None] = Field(default_factory=dict)
     trial_id: int = Field(ge=0)
 
@@ -498,6 +501,10 @@ class RunRecord(_Model):
     output_tokens: int | None = Field(default=None, ge=0)
     cost_usd: float | None = Field(default=None, ge=0)
     error_reason: str | None = None  # why status is error/refusal/format_failure, when known
+    # Reproducibility metadata, deliberately not part of the key.
+    model_digest_full: str | None = None  # full sha256 of the served weights (Ollama /api/tags)
+    server_version: str | None = None  # Ollama GET /api/version, vLLM GET /version
+    code_sha: str | None = None  # git rev-parse HEAD at run start; None outside a git checkout
     started_at: datetime
     finished_at: datetime
 

@@ -35,7 +35,7 @@ from crl_bench.schemas import ResolvedReference
 
 TITLE_SIMILARITY_MIN = 0.5
 RAW_MAX = 120
-AUDIT_COLUMNS = ("letter_id", "item_id", "raw", "kind", "status", "flags", "audit_class")
+AUDIT_COLUMNS = ("letter_id", "item_id", "raw", "kind", "status", "reason", "flags", "audit_class")
 AUDIT_CLASSES = (
     "invented",
     "paraphrase_of_real",
@@ -176,6 +176,7 @@ def write_reference_audit(path: Path, rows: Sequence[RefRow]) -> None:
                 r.raw,
                 r.kind,
                 r.status,
+                r.reason,
                 ";".join(r.flags),
                 kept.get((r.item_id, r.raw, r.kind), ""),
             ]

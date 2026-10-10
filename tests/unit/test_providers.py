@@ -69,6 +69,8 @@ def _provider(
             return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
         if not raw and request.url.path == "/api/tags":
             return httpx2.Response(200, json={"models": [{"name": "m1", "digest": DIGEST}]})
+        if not raw and request.url.path in ("/version", "/api/version"):
+            return httpx2.Response(200, json={"version": "9.9.9"})
         return handler(request)
 
     client = httpx2.Client(transport=httpx2.MockTransport(routed))
@@ -221,7 +223,7 @@ def test_resolve_model_version_queries_models_once() -> None:
     p = _provider(handler, raw=True)
     assert p.resolve_model_version() == "m1"
     assert p.resolve_model_version() == "m1"
-    assert calls == ["/v1/models"]
+    assert calls == ["/v1/models", "/version"]  # models once, then the best-effort version probe
     assert p.served_model_id == "m1"
 
 
@@ -514,3 +516,27 @@ def test_context_manager_closes_owned_client_only() -> None:
     with OpenAICompatibleProvider(_config()) as owned:
         http = owned._http
     assert http.is_closed
+
+
+def test_reproducibility_metadata_ollama() -> None:
+    p = _provider(lambda _r: httpx2.Response(404), version_probe="ollama_digest")
+    p.resolve_model_version()
+    assert p.model_digest_full == DIGEST  # the full 64 hex, not the 12-char pin
+    assert p.server_version == "9.9.9"
+    assert p.pinned_version == "m1@sha256:7cdf5a0187d5"
+
+
+def test_server_version_paths_and_soft_failure() -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/models"):
+            return httpx2.Response(200, json={"object": "list", "data": [{"id": "m1"}]})
+        return httpx2.Response(404)
+
+    p = _provider(handler, raw=True, revision="abc123")  # vLLM style: /version, 404 -> None
+    assert p.resolve_model_version() == "m1@abc123"
+    assert paths[-1] == "/version"
+    assert p.server_version is None
+    assert p.model_digest_full is None

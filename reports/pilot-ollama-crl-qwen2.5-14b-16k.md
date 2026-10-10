@@ -110,13 +110,15 @@ Automated flags (rows; a flag does not decide validity):
 - code_title_mismatch: 3 (a "CODE: title" string whose title has difflib similarity < 0.5 to the catalog title)
 - post_dated: not checkable; the ICH catalog records no publication dates
 
+`resolved` means only that the identifier exists on the letter date, not that it is relevant or correct; `code_title_mismatch` and `copied_from_input` rows sit inside `resolved`. H1 (retrieval lowers nonexistent citations) can be tested automatically only for CFR; ICH and guidance require the manual audit.
+
 ## Cost, latency, tokens
 
 - ledgered calls for these runs: 49 (primary 49, repair 0)
 - percentiles use linear interpolation between order statistics
-- latency per call: p50 4.7s, p95 32.7s
-  - T1: 10 calls, p50 25.5s, p95 97.5s
-  - T2+T3: 39 calls, p50 4.1s, p95 6.1s
+- latency per call: p50 4.7s, p95 32.6s
+  - T1: 10 calls, p50 26.5s, p95 98.2s
+  - T2+T3: 39 calls, p50 4.1s, p95 6.0s
 - total tokens: input 56076, output 9462
 - cost: $0.00
 - max input tokens, T1: 5818 against the limit 12288 (window 16384 - max_tokens 4096)

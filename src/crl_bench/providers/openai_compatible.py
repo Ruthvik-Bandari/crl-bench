@@ -37,6 +37,8 @@ class OpenAICompatibleProvider:
         )
         self.served_model_id: str | None = None
         self.pinned_version: str | None = None  # digest/revision version, when available
+        self.model_digest_full: str | None = None  # full sha256 from /api/tags (Ollama)
+        self.server_version: str | None = None  # Ollama /api/version, vLLM /version
 
     def __repr__(self) -> str:
         return f"OpenAICompatibleProvider(name={self._config.name!r})"
@@ -137,12 +139,28 @@ class OpenAICompatibleProvider:
                 f"{self._config.name}: server does not serve {self._config.model!r} (has {ids})"
             )
         if self._config.version_probe == "ollama_digest":
-            digest = self._ollama_digest()[:_DIGEST_CHARS]
-            self.pinned_version = f"{self._config.model}@sha256:{digest}"
+            self.model_digest_full = self._ollama_digest()
+            self.pinned_version = (
+                f"{self._config.model}@sha256:{self.model_digest_full[:_DIGEST_CHARS]}"
+            )
         elif self._config.revision:
             self.pinned_version = f"{self._config.model}@{self._config.revision}"
+        self.server_version = self._server_version()
         self.served_model_id = self._config.model
         return self.pinned_version or self.served_model_id
+
+    def _server_version(self) -> str | None:
+        """Best effort: Ollama ``/api/version``, else vLLM ``/version``; None if unavailable."""
+        root = self._config.base_url.rstrip("/").removesuffix("/v1")
+        headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
+        path = "/api/version" if self._config.version_probe == "ollama_digest" else "/version"
+        try:
+            r = self._http.get(f"{root}{path}", headers=headers)
+            r.raise_for_status()
+            version = r.json()["version"]
+        except (httpx2.HTTPError, ValueError, KeyError, TypeError):
+            return None
+        return version if isinstance(version, str) and version else None
 
     def _ollama_digest(self) -> str:
         root = self._config.base_url.rstrip("/")

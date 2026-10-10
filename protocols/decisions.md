@@ -292,7 +292,12 @@ sections), which seeds the retrieval corpus in the next PR.
   ("continuation not verifiable"). Continuations use only "and", ",", "or" and "through" (no
   dashes), skip a number followed by a unit or quantity word (mg, mL, %, months, lots, ...), and a
   part-only continuation may not be a 19xx or 20xx year. The inventory has 12 continuation
-  references (9 resolved, 3 unresolved); no status changed, only the new field was added to every
+  references (9 resolved, 3 unresolved) although only 9 references were added at the Task 0
+  re-freeze (6 resolved, 3 unresolved): 3 of the 12 flagged rows (the bare part "211" in
+  crl-nda215352-20211022, crl-nda218223-20240308 and crl-nda215092-20211109) were already
+  extracted as ordinary references before the continuation extractor, at the same spans, and now
+  carry the flag (checked by diffing the manifests at 8e826e2, 354c7bd and a34a125: 2,886 to
+  2,895 rows, 9 added, none removed, same 2,895 spans after the flag). No status changed, only the new field was added to every
   row. The ICH re-freeze also changed 9 ambiguous rows' candidate lists (counted from the data;
   the review had estimated 6 and 3): bare M7 gained M7(R1) in 5 rows and bare Q3C gained Q3C(R8) in
   4 rows. The 2 unresolved-to-resolved ICH rows are M7(R1) and S1B(R1). The ICH catalog code does
@@ -313,6 +318,12 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    `reports/pilot-ollama-crl-qwen2.5-14b-16k-t1v2.md` (T1 prompt v2: no ellipses, omit page
    headers and footers, keep "(b) (4)", one numbered item with its lettered sub-items is one
    deficiency). Both runs: 0 repairs, 0 format failures, 0 errors.
+   Both pilots were re-run from scratch under the run-key format that includes
+   `output_schema_sha256` (item 5; every call was made again, 59 for v2 and 34 for v1 since 15
+   T2+T3 items are shared with v2's cache), and the numbers below are those of the committed
+   reports. The model is deterministic at the fixed seeds: every count (schema passes, deficiency
+   and quote tiers, flags, reference rows) is identical to the pre-fix run; only the latency
+   percentiles moved (v1 p95 32.7 s to 32.6 s, v2 p95 49.6 s to 49.8 s).
 
    | | T1 prompt v1 | T1 prompt v2 |
    |---|---|---|
@@ -326,7 +337,7 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    | tier 3 flags: ocr_repair / elision / punctuation | 1 / 2 / 2 | 2 / 3 / 1 |
    | closed-book reference rows | 83 | 107 |
    | reference flags: copied_from_input / code_title_mismatch | 6 / 3 | 9 / 8 |
-   | latency p50 / p95 per call (all) | 4.7 s / 32.7 s | 4.7 s / 49.6 s |
+   | latency p50 / p95 per call (all) | 4.7 s / 32.6 s | 4.7 s / 49.8 s |
    | max input tokens (T1) | 5,818 | 5,936 |
 
    Reading: "verbatim" means tier 1, 2 or 2h (exact, whitespace-normalized, or modulo whole
@@ -360,21 +371,31 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    effective seed is `seed + trial_id`, recorded in the run key and sent with every request, so
    trials are reproducible yet distinct. The runner fails fast (`TrialConfigError`) when
    `trials > 1` and temperature is 0 (or no seed is set), because those trials would be identical
-   copies. Single-trial runs at temperature 0 remain allowed. The PI may revisit this rule.
+   copies. Pass@1, accuracy and ECE are measured on the same temperature-0.7 samples; single-trial
+   runs at temperature 0 are allowed only for debugging and are not reported. The 0.7 choice
+   (the `vllm-*` example in `configs/models.yaml` uses it too) is the PI's to revisit: PI may
+   revisit.
 4. **Repair policy.** Output is validated with the Pydantic models in `schemas.py`. An invalid
    output gets exactly one repair call (the original prompt, the invalid output and the validation
    error). A second failure is `format_failure` and counts as wrong in scoring. A truncated output
    (`finish_reason=length`) and a refusal are not repaired. `repaired` is recorded.
 5. **Cache and ledger semantics.** The cache key covers the task, condition, item, model, pinned
-   model version, prompt sha256, input sha256, params (including the effective seed) and trial. A
+   model version, prompt sha256, input sha256, params (including the effective seed), trial and
+   `output_schema_sha256` (the canonical-JSON hash of the output model's JSON schema, the JSON
+   mode, `SCHEMA_HEADING` and `REPAIR_INSTRUCTION`, so changing the schema or the runner's
+   wording never reuses an old answer). Each record also carries, outside the key,
+   `model_digest_full`, `server_version` (Ollama `/api/version`, vLLM `/version`) and `code_sha`
+   (`git rev-parse HEAD` at run start). A
    record is never overwritten. `ok`, `format_failure` and `refusal` records are cached; an
    `error` (provider failure, cache conflict, ledger write failure, context overflow) is returned
    uncached and retried on resume. The ledger (`runs/ledger/`, one file per writer) gets a line for
    every completed provider call, primary or repair, written immediately and carrying an
    `attempt_id`. A ledger write failure (`OSError`) makes that item an `error`; the batch
-   continues. `runs/` is git-ignored; only text-free reports are committed.
-6. **Strict version pinning.** A model version must contain `@` (an Ollama digest, a vLLM
-   revision or a server fingerprint) before any call, and it is resolved before the cache lookup.
+   continues. `runs/` is git-ignored. The reports are text-free (aggregates and letter ids); the audit CSVs
+   (`annotation/pilot-reference-audit*.csv`) commit the model-emitted reference strings (at most
+   120 characters each, with the resolver's reason) for the manual audit.
+6. **Strict version pinning.** A model version must contain `@` (an Ollama digest from the
+   version probe, or an explicit `revision`; hosted models will need `revision`) before any call, and it is resolved before the cache lookup.
    With the server down a resume yields errors, not cache hits.
 7. **Context-window rule.** Ollama's OpenAI-compatible endpoint uses the model's default
    `num_ctx` and silently truncates longer prompts. The pilot therefore runs a derived model,
@@ -401,7 +422,7 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    `max_tokens` (the task entry, else `params.max_tokens`) is sent with every request, drives the
    overflow rule, and is recorded in the run key's params, so a different output budget is a
    different cache entry. The 16k entry now states its budgets (`{T1: 4096, T2: 1024}`); its
-   cached pilot keys are unchanged.
+   pilot was re-run under the key format that includes `output_schema_sha256` (item 5).
 8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it; it restates the T1
    prompt, so annotators and the model segment the same way).**
    - A deficiency is one item as FDA presents it, usually a numbered or headed item. One numbered
@@ -424,8 +445,27 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    Pilot scoring: `t1_recall` assigns predicted quotes to gold quotes one-to-one, greedily by
    token-set ratio (>= 0.8 on whitespace-normalized text), a predicted quote more than 3 times
    as long as its gold quote cannot match, and it returns recall and precision. Quote
-   verbatim-ness is judged in tiers (`crl_bench.evaluation.quotes`): verbatim means an exact or
-   whitespace-normalized contiguous span of the letter.
+   verbatim-ness is judged in tiers (`crl_bench.evaluation.quotes`): verbatim means tiers 1, 2
+   and 2h.
 9. **`live` marker.** Tests that call a real local model carry `@pytest.mark.live` and are
    skipped unless `CRL_BENCH_LIVE=1`; CI has no network, no Ollama and no GPU, and every network
    path is tested through an injected transport.
+10. **The 10 pilot letters are development data.** Their families are `fam-bla761148`,
+    `fam-bla761308`, `fam-bla761427`, `fam-bla761451`, `fam-nda204311`, `fam-nda210605`,
+    `fam-nda210875`, `fam-nda214581`, `fam-nda215029` and `fam-nda215291`. Prompts were revised on
+    them (v1 to v2) and the gold template comes from them, so they are excluded from all headline
+    test-set numbers; the PR 5 split must enforce this. `data/manifests/dev-families-2026-10-05.json`
+    lists the family ids, the reason and the source (the pilot selection) so PR 5 can enforce it
+    in code.
+11. **Reproducibility.** The pilot is not byte-reproducible across Ollama/llama.cpp builds or
+    hardware, even at a fixed seed and digest; the record metadata (item 5) exists to trace
+    differences. vLLM seeds are reproducible on the same server build and hardware only. The
+    sbatch job cross-checks `MODEL` and `REVISION` against `configs/models.yaml` and refuses a
+    null revision. When merging `runs/` from another machine, copy `runs/cache/` with
+    `rsync -av --ignore-existing` and `runs/ledger/` as is (`docs/HPC.md` section 7).
+
+**Open items for PR 5** (known, deliberately not done in PR 4): a lower length bound in
+`t1_recall` (a very short predicted quote can match a gold quote); an `--offline` render mode, a
+text-free scored fixture and a sha-pinned raw-cache tarball; a gold-input T2/T3 condition with a
+`#g<idx>` id namespace; a helper for missing (item, trial) pairs; scoring a non-empty closed-book
+`citation_ids` as fabricated; a T3-only `max_tokens` key (today T2 covers the T2+T3 call).

@@ -209,6 +209,7 @@ def test_pilot_context_overflow_letter_is_excluded_and_reported(
     )
     assert set(run.excluded) == {c.letter_id for c in chosen}
     report = render_report(run, real_catalogs, "2026-10-05", 5)
+    assert "`resolved` means only that the identifier exists on the letter date" in report
     assert "context overflow" in report
     assert "excluded" in report
     assert SCHEMA_HEADING not in report
@@ -227,6 +228,8 @@ def test_reference_audit_csv_is_blank_and_keeps_human_labels(
         got = list(csv.DictReader(fh))
     assert tuple(got[0]) == AUDIT_COLUMNS
     assert all(r["audit_class"] == "" for r in got)
+    assert "reason" in AUDIT_COLUMNS
+    assert all(r["reason"] for r in got)  # the resolver's reason is exported
     assert {r["kind"] for r in got} == {"cfr", "ich", "fda_guidance"}
     got[0]["audit_class"] = "invented"
     with path.open("w", newline="") as fh:

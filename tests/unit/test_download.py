@@ -1,15 +1,23 @@
 from __future__ import annotations
 
 import io
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from http.client import HTTPMessage
 from pathlib import Path
 from typing import IO
 
 import pytest
 
 from crl_bench.hashing import sha256_bytes
-from crl_bench.ingest.download import DownloadError, Opener, check_url, download
+from crl_bench.ingest.download import (
+    CheckedRedirectHandler,
+    DownloadError,
+    Opener,
+    check_url,
+    download,
+)
 
 URL = "https://download.open.fda.gov/x.zip"
 
@@ -88,3 +96,24 @@ def test_empty_body_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(DownloadError, match="empty"):
         download(URL, tmp_path / "a.zip", opener=opener_for(b""))
     assert list(tmp_path.iterdir()) == []
+
+
+def _redirect(newurl: str) -> urllib.request.Request | None:
+    return CheckedRedirectHandler().redirect_request(
+        urllib.request.Request(URL), io.BytesIO(), 302, "Found", HTTPMessage(), newurl
+    )
+
+
+@pytest.mark.parametrize(
+    "newurl",
+    ["https://evil.example.com/x", "http://download.open.fda.gov/x"],
+)
+def test_redirect_to_disallowed_target_is_refused(newurl: str) -> None:
+    with pytest.raises(DownloadError, match="refusing"):
+        _redirect(newurl)
+
+
+def test_redirect_to_allowed_target_is_followed() -> None:
+    new = _redirect("https://download.open.fda.gov/y")
+    assert new is not None
+    assert new.full_url == "https://download.open.fda.gov/y"

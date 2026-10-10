@@ -371,6 +371,10 @@ class ExtractionOutput(_Model):
     """T1: all deficiencies in a letter; boilerplate excluded."""
 
     deficiencies: list[ExtractedDeficiency]
+    abstain_reason: str | None = Field(
+        default=None,
+        description="One sentence on why nothing could be extracted (unreadable or not a CRL).",
+    )
 
 
 class GuidanceReference(_Model):
@@ -390,11 +394,21 @@ class ClassificationMappingOutput(_Model):
     secondary_category: Category | None = None
     confidence: float = Field(ge=0.0, le=1.0)
     references: list[GuidanceReference] = Field(max_length=3)
+    abstain_reason: str | None = Field(
+        default=None,
+        description="One sentence on why not classifiable; needs confidence <= 0.2.",
+    )
 
     @model_validator(mode="after")
     def _distinct_categories(self) -> Self:
         if self.secondary_category == self.primary_category:
             raise ValueError("secondary_category must differ from primary_category")
+        return self
+
+    @model_validator(mode="after")
+    def _abstain_low_confidence(self) -> Self:
+        if self.abstain_reason is not None and self.confidence > 0.2:
+            raise ValueError("confidence must be <= 0.2 when abstain_reason is set")
         return self
 
 

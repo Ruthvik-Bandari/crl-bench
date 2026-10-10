@@ -36,6 +36,19 @@
   "additionalProperties": false,
   "description": "T1: all deficiencies in a letter; boilerplate excluded.",
   "properties": {
+    "abstain_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "One sentence on why nothing could be extracted (unreadable or not a CRL).",
+      "title": "Abstain Reason"
+    },
     "deficiencies": {
       "items": {
         "$ref": "#/$defs/ExtractedDeficiency"

@@ -21,7 +21,14 @@ USER_MARKER: Final = "---USER---"
 _NAME_RE = re.compile(r"^(?P<stem>.+)\.(?P<version>v\d+)$")
 # Opening or closing delimiter tags, any case. Group 1 is the "<" (plus optional "/").
 _OPEN: Final = chr(0x2039)  # single left-pointing angle quotation mark
-_DELIMITER_RE = re.compile(r"<(/?\s*(?:letter|deficiency))", re.IGNORECASE)
+_TAGS: Final = ("letter", "deficiency")
+_GAP = "[\\s\u200b-\u200d\u2060]*"
+# "<" or its fullwidth / small-form lookalikes, optional gap, optional "/", optional gap, tag name.
+_DELIMITER_RE = re.compile(
+    "([<\uff1c\ufe64])(?=" + _GAP + "/?" + _GAP + "(?:" + "|".join(_TAGS) + r")\b)",
+    re.IGNORECASE,
+)
+_C0_RE = re.compile("[\x00-\x08\x0b-\x1f]")
 
 
 class PromptError(ValueError):
@@ -44,6 +51,10 @@ def load_prompt(name: str, prompts_dir: Path | None = None) -> PromptTemplate:
     if match is None:
         raise PromptError(f"prompt name {name!r} must end in a version such as '.v1'")
     raw = ((prompts_dir or PROMPTS_DIR) / f"{name}.md").read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise PromptError(f"{name}: UTF-8 BOM not allowed")
+    if b"\r" in raw:
+        raise PromptError(f"{name}: carriage returns not allowed (use LF)")
     lines = raw.decode("utf-8").split("\n")
     if lines.count(USER_MARKER) != 1:
         raise PromptError(f"{name}: expected exactly one line {USER_MARKER!r}")
@@ -58,8 +69,8 @@ def load_prompt(name: str, prompts_dir: Path | None = None) -> PromptTemplate:
 
 
 def neutralize(text: str) -> str:
-    """Replace the ``<`` of any letter/deficiency delimiter tag with U+2039."""
-    return _DELIMITER_RE.sub(lambda m: _OPEN + m.group(1), text)
+    """Defang delimiter tags (and lookalikes) by swapping ``<`` for U+2039; drop C0 controls."""
+    return _DELIMITER_RE.sub(_OPEN, _C0_RE.sub("\ufffd", text))
 
 
 def render(template: PromptTemplate, **fields: str) -> str:
@@ -71,12 +82,8 @@ def render(template: PromptTemplate, **fields: str) -> str:
         )
     safe = {key: neutralize(value) for key, value in fields.items()}
     out = Template(template.user_template).substitute(safe)
-    # Verify single expansion: stripping every value from the output must leave exactly
-    # the template's literal text (no data was re-expanded or altered by substitution).
-    literal = Template(template.user_template).substitute(dict.fromkeys(safe, ""))
-    remainder = out
-    for value in sorted(safe.values(), key=len, reverse=True):
-        remainder = remainder.replace(value, "")
-    if len(remainder) > len(literal) or any(v not in out for v in safe.values()):
-        raise PromptError(f"{template.name}: render verification failed")
+    for tag in _TAGS:
+        present = f"<{tag}>" in template.user_template or f"</{tag}>" in template.user_template
+        if present and (out.count(f"<{tag}>") != 1 or out.count(f"</{tag}>") != 1):
+            raise PromptError(f"{template.name}: <{tag}> delimiter must appear exactly once")
     return out

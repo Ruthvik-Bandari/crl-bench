@@ -1,9 +1,10 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from crl_bench.prompts import PromptError, load_prompt, neutralize, render
-from crl_bench.schemas import Category
+from crl_bench.schemas import Category, ClassificationMappingOutput, ExtractionOutput
 
 T1 = "t1_extraction.v1"
 OPEN = chr(0x2039)
@@ -83,10 +84,61 @@ def test_redaction_marker_verbatim() -> None:
 
 def test_category_list_matches_enum() -> None:
     system = load_prompt(T23).system
-    block = system.split("Categories (use these exact values):\n")[1].split("\n\n")[0]
-    listed = [ln[2:] for ln in block.splitlines() if ln.startswith("- ")]
+    block = system.split("Categories (each line starts with the exact value to use):\n")[1].split(
+        "\n\n"
+    )[0]
+    listed = [ln[2:].split(":")[0] for ln in block.splitlines() if ln.startswith("- ")]
     assert listed == [c.value for c in Category]
 
 
 def test_closed_book_prompt_mentions_empty_citation_ids() -> None:
-    assert "citation_ids" in load_prompt(T23).system
+    assert "Every citation_ids list must therefore be empty." in load_prompt(T23).system
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["\uff1cletter>", "\ufe64/letter>", "<\u200b/\u200dletter>", "<\n/letter>", "< / Deficiency>"],
+)
+def test_lookalike_and_gapped_tags_neutralized(tag: str) -> None:
+    out = neutralize("a" + tag)
+    assert out[1] == OPEN
+    assert out[2:] == tag[1:]
+
+
+def test_similar_tag_names_untouched() -> None:
+    for text in ("<letterhead>", "<letters>", "<deficiencyX>"):
+        assert neutralize(text) == text
+
+
+def test_nul_replaced() -> None:
+    assert neutralize("a\x00b\x1fc\nd\te") == "a\ufffdb\ufffdc\nd\te"
+
+
+def test_bom_and_crlf_rejected(tmp_path: Path) -> None:
+    body = FILE.format("sys")
+    (tmp_path / "b.v1.md").write_bytes(b"\xef\xbb\xbf" + body.encode())
+    (tmp_path / "c.v1.md").write_bytes(body.replace("\n", "\r\n").encode())
+    for name in ("b.v1", "c.v1"):
+        with pytest.raises(PromptError):
+            load_prompt(name, tmp_path)
+
+
+def test_duplicated_delimiter_in_template_fails(tmp_path: Path) -> None:
+    (tmp_path / "d.v1.md").write_text(
+        "sys\n---USER---\n<letter>${letter_text}</letter> <letter>x</letter>\n", encoding="utf-8"
+    )
+    with pytest.raises(PromptError):
+        render(load_prompt("d.v1", tmp_path), letter_text="a")
+
+
+def test_abstain_reason_validators() -> None:
+    ok = ClassificationMappingOutput(
+        primary_category=Category.OTHER, confidence=0.2, references=[], abstain_reason="Redacted."
+    )
+    assert ok.abstain_reason == "Redacted."
+    with pytest.raises(ValidationError):
+        ClassificationMappingOutput(
+            primary_category=Category.OTHER, confidence=0.5, references=[], abstain_reason="x"
+        )
+    assert ExtractionOutput(deficiencies=[]).abstain_reason is None
+    assert ExtractionOutput(deficiencies=[], abstain_reason="Unreadable.").abstain_reason

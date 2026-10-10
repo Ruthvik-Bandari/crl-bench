@@ -463,6 +463,9 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
     sbatch job cross-checks `MODEL` and `REVISION` against `configs/models.yaml` and refuses a
     null revision. When merging `runs/` from another machine, copy `runs/cache/` with
     `rsync -av --ignore-existing` and `runs/ledger/` as is (`docs/HPC.md` section 7).
+    `RunRecord.code_sha` is `<sha>-dirty` when tracked files had uncommitted changes at run start
+    (untracked files are ignored). The PR 4 pilot records carry `code_sha` c3838be because they ran
+    on uncommitted changes that were committed as 86cf0b5.
 
 **Open items for PR 5** (known, deliberately not done in PR 4): a lower length bound in
 `t1_recall` (a very short predicted quote can match a gold quote); an `--offline` render mode, a

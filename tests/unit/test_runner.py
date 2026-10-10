@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from crl_bench.runs.runner import (
     BatchItem,
     TrialConfigError,
     build_key,
+    current_code_sha,
     run_batch,
     run_item,
 )
@@ -614,7 +616,7 @@ def test_record_carries_reproducibility_metadata_outside_the_key(tmp_path: Path)
     rec = _run(_MetaProvider([GOOD]), RunStore(tmp_path))
     assert rec.model_digest_full == "a" * 64
     assert rec.server_version == "0.40.0"
-    assert rec.code_sha is None or len(rec.code_sha) == 40
+    assert rec.code_sha is None or re.fullmatch(r"[0-9a-f]{40}(-dirty)?", rec.code_sha)
     plain = _run(FakeProvider([GOOD]), RunStore(tmp_path / "b"))
     assert plain.key == rec.key  # metadata is not part of the key
     assert (plain.model_digest_full, plain.server_version) == (None, None)
@@ -710,3 +712,72 @@ def test_live_ollama_three_trials(tmp_path: Path) -> None:
         print("trial", r["key"]["trial_id"], "seed", r["key"]["params"]["seed"], r["status"])
     print("summary:", dict(summary.by_status), "errors:", summary.errors)
     assert [r["key"]["params"]["seed"] for r in recs] == [0, 1, 2]
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],  # noqa: S607
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    r = tmp_path / "repo"
+    r.mkdir()
+    _git(r, "init", "-q")
+    (r / "a.txt").write_text("one\n")
+    _git(r, "add", "a.txt")
+    _git(r, "commit", "-q", "-m", "init")
+    return r
+
+
+def test_code_sha_clean_checkout_is_plain_sha(repo: Path) -> None:
+    assert current_code_sha(repo) == _git(repo, "rev-parse", "HEAD")
+
+
+def test_code_sha_tracked_change_is_dirty(repo: Path) -> None:
+    (repo / "a.txt").write_text("two\n")
+    assert current_code_sha(repo) == _git(repo, "rev-parse", "HEAD") + "-dirty"
+
+
+def test_code_sha_ignores_untracked_files(repo: Path) -> None:
+    (repo / "scratch.txt").write_text("x")
+    assert current_code_sha(repo) == _git(repo, "rev-parse", "HEAD")
+
+
+def test_code_sha_not_a_repo_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert current_code_sha(plain) is None
+
+
+def test_run_batch_computes_code_sha_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def fake_sha() -> str:
+        calls.append(1)
+        return "abc-dirty"
+
+    monkeypatch.setattr(runner, "current_code_sha", fake_sha)
+    items = [BatchItem("d1", FIELDS), BatchItem("d2", {"deficiency_text": "other"})]
+    store = RunStore(tmp_path)
+    run_batch(
+        FakeProvider([GOOD, GOOD]),
+        _cfg(),
+        TEMPLATE,
+        Task.T2_CLASSIFICATION,
+        Condition.CLOSED_BOOK,
+        items,
+        ClassificationMappingOutput,
+        1,
+        store,
+        progress=None,
+    )
+    assert calls == [1]
+    shas = [json.loads(f.read_text())["code_sha"] for f in (tmp_path / "cache").rglob("*.json")]
+    assert shas == ["abc-dirty", "abc-dirty"]

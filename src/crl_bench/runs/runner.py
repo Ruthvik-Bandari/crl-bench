@@ -20,7 +20,6 @@ immediately with an ``attempt_id``, whatever the item's outcome.
 
 from __future__ import annotations
 
-import functools
 import logging
 import subprocess
 import uuid
@@ -28,6 +27,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Final, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -136,20 +136,34 @@ def output_schema_sha256(cfg: ModelConfig, output_model: type[BaseModel]) -> str
     )
 
 
-@functools.cache
-def current_code_sha() -> str | None:
-    """``git rev-parse HEAD`` once per process; None when not a git checkout."""
+def _git(args: list[str], cwd: Path | None) -> str | None:
     try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],  # noqa: S607
+        return subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
             capture_output=True,
             text=True,
             timeout=10,
             check=True,
+            cwd=cwd,
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
-    return out or None
+
+
+def current_code_sha(cwd: Path | None = None) -> str | None:
+    """``git rev-parse HEAD``, suffixed ``-dirty`` when tracked files have uncommitted changes.
+
+    Untracked files are ignored on purpose (``runs/`` and ``data/`` are git-ignored and scratch
+    files do not change committed code). None when git is missing or ``cwd`` is not a checkout.
+    """
+    sha = _git(["rev-parse", "HEAD"], cwd)
+    if not sha:
+        return None
+    status = _git(["status", "--porcelain", "--untracked-files=no"], cwd)
+    return f"{sha}-dirty" if status else sha
+
+
+_UNSET: Final = object()
 
 
 def build_key(
@@ -217,6 +231,7 @@ def execute_item(
     output_model: type[BaseModel],
     trial_id: int,
     store: RunStore,
+    code_sha: str | object | None = _UNSET,
 ) -> ItemOutcome:
     """Version resolution precedes the cache lookup (the key needs the pinned version), so a
     resume while the server is down yields errors, not cache hits."""
@@ -342,7 +357,7 @@ def execute_item(
         error_reason=verdict.reason,
         model_digest_full=getattr(provider, "model_digest_full", None),
         server_version=getattr(provider, "server_version", None),
-        code_sha=current_code_sha(),
+        code_sha=current_code_sha() if code_sha is _UNSET else code_sha,  # type: ignore[arg-type]
         started_at=started,
         finished_at=datetime.now(UTC),
     )
@@ -424,6 +439,7 @@ def run_batch(
         )
     summary = BatchSummary()
     total = len(items) * trials
+    code_sha = current_code_sha()  # once per batch, not per call
     for item in items:
         for trial in range(trials):
             out = execute_item(
@@ -437,6 +453,7 @@ def run_batch(
                 output_model,
                 trial,
                 store,
+                code_sha=code_sha,
             )
             summary.total += 1
             summary.by_status[out.record.status] += 1

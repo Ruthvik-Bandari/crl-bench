@@ -683,6 +683,62 @@
     "M13A_Guideline.pdf"
    ],
    "word": "Bioequivalence"
+  },
+  {
+   "code": "E20",
+   "title": "Adaptive Designs for Clinical Trials",
+   "files": [
+    "ICH_E20_Step2_Draft_Guideline_2025_0625.pdf"
+   ],
+   "word": "Adaptive"
+  },
+  {
+   "code": "E21",
+   "title": "Inclusion of Pregnant and Breastfeeding Individuals in Clinical Trials",
+   "files": [
+    "ICH_E21EWG_Step2_Draft_Guideline_2025_0514.pdf"
+   ],
+   "word": "Pregnant"
+  },
+  {
+   "code": "E22",
+   "title": "General Considerations for Patient Preference Studies",
+   "files": [
+    "ICH_E22_Step2_draftGuideline_Assembly_Endorsed_FINAL_2025_1119.pdf"
+   ],
+   "word": "Preference"
+  },
+  {
+   "code": "M13B",
+   "title": "Bioequivalence for Immediate-Release Solid Oral Dosage Forms: Additional Strengths Biowaiver",
+   "files": [
+    "M13B_Draft%20Guideline_Step2_2025_0212_0.pdf"
+   ],
+   "word": "Additional"
+  },
+  {
+   "code": "M14",
+   "title": "General Principles on Planning, Designing, Analysing, and Reporting of Non-interventional Studies That Utilise Real-World Data for Safety Assessment of Medicines",
+   "files": [
+    "ICH_M14_Step4_Final_Guideline_2025_0905.pdf"
+   ],
+   "word": "Planning"
+  },
+  {
+   "code": "M15",
+   "title": "General Principles for Model-Informed Drug Development",
+   "files": [
+    "ICH_M15_Step4_Final_Guideline_2026_0129.pdf"
+   ],
+   "word": "Model"
+  },
+  {
+   "code": "Q3E",
+   "title": "Guideline for Extractables and Leachables",
+   "files": [
+    "ICH_Q3E_EWG_Step2_DraftGuideline_2025_0704.pdf"
+   ],
+   "word": "Leachables"
   }
  ]
 }

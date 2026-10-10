@@ -1,7 +1,7 @@
 {
   "source": "ich_seed",
   "discovery": "seed list verified against database.ich.org PDFs; admin.ich.org API probed (9 requests): bundles guideline, guideline_item, accordion and basic_page are empty, /nodes?bundle=page lists 121 pages capped at 10 per response with the guideline lists inside nested paragraphs, so it was not used",
-  "seed_sha256": "6354652eae5d4406a512d2363019c15f4d5ee1827461a3d4924f36e1ad8802f6",
+  "seed_sha256": "4cfc7de9066f97e0b5ea7debbaba08b2a447237189826f02c6854b465e8a04bf",
   "fetch_date": "2026-10-10",
   "letters_export_date": "2026-10-05",
   "cited_codes": [
@@ -29,11 +29,12 @@
     "Q6B",
     "S7B"
   ],
-  "record_count": 80,
-  "verified_count": 61,
+  "record_count": 87,
+  "verified_count": 67,
   "unverified": {
     "E11(R1)": "E11%28R1%29%20Guideline_Step4_2017_1018.pdf: HTTP Error 404: Not Found; E11%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
     "E19": "E19_Step4_Guideline_2022_0916.pdf: HTTP Error 404: Not Found; E19_Guideline_Step4_2022_0916.pdf: HTTP Error 404: Not Found; E19_Guideline.pdf: HTTP Error 404: Not Found",
+    "E20": "ICH_E20_Step2_Draft_Guideline_2025_0625.pdf: HTTP Error 404: Not Found",
     "E2B(R3)": "E2B%28R3%29%20Step%204_Guideline_2013_0720.pdf: HTTP Error 404: Not Found; E2B%28R3%29_Guideline.pdf: HTTP Error 404: Not Found",
     "E2C(R2)": "E2C%28R2%29%20Guideline_Step4_2012_1214.pdf: HTTP Error 404: Not Found; E2C%28R2%29_Guideline.pdf: HTTP Error 404: Not Found",
     "E2D(R1)": "ICH_E2D%28R1%29_Step4_Guideline_2025_0915.pdf: HTTP Error 404: Not Found; E2D%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
@@ -52,5 +53,5 @@
     "S1B(R1)": "S1B-R1_Step4_Guideline_2022_0715.pdf: HTTP Error 404: Not Found; S1B%28R1%29_Guideline.pdf: HTTP Error 404: Not Found",
     "S6(R1)": "S6_R1_Guideline.pdf: HTTP Error 404: Not Found; S6%28R1%29%20Guideline.pdf: HTTP Error 404: Not Found; S6%28R1%29_Guideline.pdf: HTTP Error 404: Not Found"
   },
-  "manifest_sha256": "f6f1785e0c06877c7e2b75a6f9de1c28a0a6f2c5f86514104c3e9b185a4c2ded"
+  "manifest_sha256": "11e9f6290475d0bcdb12566dd71e052de501bdd3456a7992dd6ec22457d10b68"
 }

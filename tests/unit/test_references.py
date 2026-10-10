@@ -14,6 +14,7 @@ from crl_bench.references.resolve import (
     load_catalogs,
     normalize_title,
     resolve,
+    resolve_text,
 )
 from crl_bench.schemas import CharSpan, CitationStatus, GuidanceRecord, IchRecord, RawReference
 
@@ -130,7 +131,8 @@ def make_history(tmp_path: Path) -> EcfrHistory:
             [
                 ("314.50", "2016-12-23", False),
                 ("314.110", "2016-12-23", False),
-                ("314.999", "2020-01-01", False),  # only exists after 2018
+                ("314.999", "2020-01-01", False),  # only exists in 2020
+                ("314.999", "2021-01-01", True),
             ]
         )
     )
@@ -215,7 +217,7 @@ def test_cfr_statuses(cat: Catalogs) -> None:
     r = resolve(ref("cfr", "21 CFR 314.50(d)(1)"), D, cat)
     assert r.status is S.RESOLVED
     assert r.targets == ["21 CFR 314.50"]
-    assert "paragraph label not checked" in r.reason  # no cached section text injected
+    assert r.reason == "paragraph not checked"
     assert resolve(ref("cfr", "21 CFR 314.50"), D, cat).status is S.RESOLVED
     assert resolve(ref("cfr", "§ 601.3"), D, cat).status is S.RESOLVED
     part = resolve(ref("cfr", "21 CFR 314"), D, cat)
@@ -242,22 +244,24 @@ def test_cfr_before_history_and_uncovered_part_never_invalid(cat: Catalogs) -> N
     assert resolve(ref("cfr", "21 CFR 314.50"), None, cat).status is S.UNRESOLVED
 
 
-def test_cfr_paragraph_check_with_injected_section_text(cat: Catalogs) -> None:
-    from crl_bench.catalogs.ecfr import CfrParagraph, CfrSection
+def test_resolve_is_pure_no_disk_io(cat: Catalogs, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: object, **k: object) -> None:
+        raise AssertionError("resolve() touched the disk")
 
-    sec = CfrSection(
-        section_id="314.50",
-        as_of=D,
-        heading="h",
-        paragraphs=[CfrParagraph(label="(d)(1)", text="x")],
-    )
-    with_text = Catalogs(cat.guidance, cat.ecfr, cat.ich, lambda d, s: sec)
-    ok = resolve(ref("cfr", "21 CFR 314.50(d)(1)"), D, with_text)
-    assert ok.status is S.RESOLVED
-    assert ok.reason == "section and paragraph label found"
-    miss = resolve(ref("cfr", "21 CFR 314.50(z)"), D, with_text)
-    assert miss.status is S.RESOLVED  # never downgraded
-    assert "not found" in miss.reason
+    monkeypatch.setattr(Path, "read_bytes", boom)
+    monkeypatch.setattr(Path, "read_text", boom)
+    monkeypatch.setattr(Path, "open", boom)
+    monkeypatch.setattr("builtins.open", boom)
+    for kind, raw in [
+        ("cfr", "21 CFR 314.50(d)(1)"),
+        ("ich", "ICH Q1A(R2)"),
+        (
+            "fda_guidance",
+            "Formal Meetings Between the FDA and Sponsors or Applicants of PDUFA Products",
+        ),
+        ("statute", "section 505(j) of the FD&C Act"),
+    ]:
+        assert resolve(ref(kind, raw), D, cat).status is S.RESOLVED
 
 
 # ---- ICH -----------------------------------------------------------------------------------
@@ -383,3 +387,184 @@ def test_statutes(cat: Catalogs, raw: str, status: CitationStatus, target: str |
 def test_load_catalogs_names_the_missing_command(tmp_path: Path) -> None:
     with pytest.raises(CatalogsMissingError, match="catalog fda-guidance"):
         load_catalogs(tmp_path / "m", tmp_path / "raw")
+
+
+# ---- fix round 1 ---------------------------------------------------------------------------
+
+OTHER_TITLES = ["40 CFR § 211.500", "42 C.F.R. § 600.999", "45 CFR §§ 314.999"]
+
+
+@pytest.mark.parametrize("raw", OTHER_TITLES)
+def test_other_cfr_titles_are_never_invalid(cat: Catalogs, raw: str) -> None:
+    (found,) = find_references(f"see {raw} here")
+    assert found.raw == raw
+    for r in (resolve(found, D, cat), resolve_text(raw, D, cat)):
+        assert r.status is S.UNRESOLVED
+        assert r.reason == "title not covered"
+
+
+def test_cfr_part_keyword_before_a_section(cat: Catalogs) -> None:
+    assert spans("21 CFR Part 820.198") == [("cfr", "21 CFR Part 820.198")]
+    assert spans("21 CFR part 1271.80(d)") == [("cfr", "21 CFR part 1271.80(d)")]
+    assert resolve_text("21 CFR part 1271.80(d)", D, cat).reason == "part not covered"
+    inv = resolve_text("21 CFR Part 314.999", date(2024, 6, 1), cat)
+    assert inv.status is S.VERIFIED_INVALID  # not a part-level pass for an invented section
+    (found,) = find_references("21 CFR Part 314.999")
+    assert resolve(found, date(2018, 1, 1), cat).status is S.VERIFIED_INVALID
+
+
+def test_cfr_short_parts_and_suffix(cat: Catalogs) -> None:
+    got = spans("21 CFR part 4, 21 CFR 25, 21 CFR 1271 and 21 CFR 314.50a")
+    assert got == [
+        ("cfr", "21 CFR part 4"),
+        ("cfr", "21 CFR 25"),
+        ("cfr", "21 CFR 1271"),
+        ("cfr", "21 CFR 314.50a"),
+    ]
+    assert resolve_text("21 CFR 25", D, cat).status is S.UNRESOLVED
+    r = resolve_text("21 CFR 314.50a", D, cat)
+    assert (r.status, r.reason) == (S.UNRESOLVED, "section suffix not recognized")
+
+
+def test_cfr_part_list_of_another_title_is_not_split() -> None:
+    assert spans("40 CFR parts 210 and 211") == [("cfr", "40 CFR parts 210")]
+
+
+def test_ich_ocr_spacing_exact_offsets() -> None:
+    text = "per ICH Q 3 B (R 2) limits"
+    (found,) = find_references(text)
+    assert found.raw == "ICH Q 3 B (R 2)"
+    assert (found.span.start, found.span.end) == (4, 19)
+
+
+def test_ich_lists_and_guidance_comma() -> None:
+    text = "ICH Q8(R2), Q9, and Q10 apply; ICH guidance, Q3D too"
+    refs = find_references(text)
+    assert [r.raw for r in refs] == ["ICH Q8(R2)", "Q9", "Q10", "ICH guidance, Q3D"]
+    assert [(r.span.start, r.span.end) for r in refs[:3]] == [(0, 10), (12, 14), (20, 23)]
+    assert all(r.kind == "ich" for r in refs)
+
+
+def test_resolve_text_classifies_and_uses_the_full_string(cat: Catalogs) -> None:
+    assert resolve_text("21 CFR 314.50", D, cat).status is S.RESOLVED
+    assert resolve_text("21 CFR 314.999", date(2024, 6, 1), cat).status is S.VERIFIED_INVALID
+    q14 = resolve_text("ICH Q14(R1)", D, cat)
+    assert q14.ref.kind == "ich"
+    assert q14.reason == "revision not in current ICH catalog"
+    formal = resolve_text(
+        "Formal Meetings Between the FDA and Sponsors or Applicants of PDUFA Products", D, cat
+    )
+    assert formal.ref.kind == "fda_guidance"
+    assert formal.targets == ["formal"]
+    assert resolve_text("section 505(b)(2) of the FD&C Act", D, cat).ref.kind == "statute"
+    # A 300-char string: only the stored field is cut; the whole string is matched.
+    long = "Formal Meetings Between the FDA and Sponsors or Applicants of PDUFA Products " + (
+        "extra words " * 20
+    )
+    r = resolve_text(long, D, cat)
+    assert len(long) > 250
+    assert len(r.ref.raw) <= 120
+    assert r.status is S.UNRESOLVED  # the extra words make it a different title
+    assert resolve_text("ICH Q3B(R2) Impurities", D, cat, kind="fda_guidance").ref.kind == (
+        "fda_guidance"
+    )
+
+
+def sibling_catalog(tmp_path: Path, titles: list[str]) -> Catalogs:
+    return Catalogs(
+        guidance=[rec(f"g{i}", t) for i, t in enumerate(titles)],
+        ecfr=make_history(tmp_path),
+        ich=[],
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "catalog"),
+    [
+        (
+            "Pediatric Study Design Part I",
+            ["Pediatric Study Design Part II", "Pediatric Study Design Part I"],
+        ),
+        (
+            "Formal Meetings Between the FDA and Sponsors or Applicants of MDUFA Products",
+            ["Formal Meetings Between the FDA and Sponsors or Applicants of PDUFA Products"],
+        ),
+        (
+            "Formal Meetings Between the FDA and Sponsors or Applicants of BsUFA Products",
+            ["Formal Meetings Between the FDA and Sponsors or Applicants of PDUFA Products"],
+        ),
+        (
+            "Compounding Under Section 503B Human Drug Products Guidance",
+            ["Compounding Under Section 503A Human Drug Products Guidance"],
+        ),
+        (
+            "Q7 Good Manufacturing Practice Guidance for Active Pharmaceutical Ingredients",
+            ["Q7A Good Manufacturing Practice Guidance for Active Pharmaceutical Ingredients"],
+        ),
+        (
+            "Formal Meetings Between the FDA and Sponsors or Applicants of XYZUFA Products",
+            ["Formal Meetings Between the FDA and Sponsors or Applicants of PDUFA Products"],
+        ),
+    ],
+)
+def test_sibling_titles_never_resolve_to_the_wrong_document(
+    tmp_path: Path, query: str, catalog: list[str]
+) -> None:
+    cat = sibling_catalog(tmp_path, catalog)
+    result = resolve_text(query, D, cat)
+    expected = [f"g{i}" for i, t in enumerate(catalog) if t == query]
+    assert result.targets == expected or result.status is not S.RESOLVED
+    if not expected:
+        assert result.status is S.UNRESOLVED
+
+
+def test_exact_title_wins_over_its_sibling(tmp_path: Path) -> None:
+    titles = ["Pediatric Study Design Part II", "Pediatric Study Design Part I"]
+    r = resolve_text("Pediatric Study Design Part I", D, sibling_catalog(tmp_path, titles))
+    assert (r.status, r.targets) == (S.RESOLVED, ["g1"])
+
+
+def test_all_caps_query_still_matches(tmp_path: Path) -> None:
+    cat = sibling_catalog(tmp_path, ["Formal Meetings Between FDA and Sponsors of PDUFA Products"])
+    r = resolve_text("FORMAL MEETINGS BETWEEN FDA AND SPONSORS OF PDUFA PRODUCTS", D, cat)
+    assert r.status is S.RESOLVED
+
+
+def test_ich_map_is_precomputed(cat: Catalogs) -> None:
+    assert cat.ich_by_code["Q1B"].code == "Q1B"
+
+
+def test_leave_one_out_over_committed_catalog_siblings(tmp_path: Path) -> None:
+    """Resolving one sibling's exact title with that sibling removed never yields the other."""
+    from difflib import SequenceMatcher
+
+    from crl_bench.catalogs.fda_guidance import load_guidance_records
+
+    manifest = Path(__file__).resolve().parents[2] / "data" / "manifests"
+    records = load_guidance_records(manifest)  # committed, offline
+    norm = [normalize_title(r.title) for r in records]
+    matcher = SequenceMatcher(autojunk=False)
+    pairs: list[tuple[int, int]] = []
+    for i, a in enumerate(norm):
+        matcher.set_seq2(a)
+        for j in range(i + 1, len(norm)):
+            if norm[j] == a:
+                continue  # draft/final twins: handled by the dated tie-break, not this test
+            matcher.set_seq1(norm[j])
+            if (
+                matcher.real_quick_ratio() >= 0.92
+                and matcher.quick_ratio() >= 0.92
+                and matcher.ratio() >= 0.92
+            ):
+                pairs.append((i, j))
+    assert pairs, "the committed catalog is expected to contain sibling titles"
+    history = make_history(tmp_path)
+    bad: list[tuple[str, str]] = []
+    for i, j in pairs:
+        for q, other in ((i, j), (j, i)):
+            rest = [r for k, r in enumerate(records) if k != q]
+            cat = Catalogs(rest, history, [])
+            res = resolve_text(records[q].title, None, cat)
+            if res.status is S.RESOLVED and records[other].guidance_id in res.targets:
+                bad.append((records[q].title, records[other].title))
+    assert not bad, bad[:5]

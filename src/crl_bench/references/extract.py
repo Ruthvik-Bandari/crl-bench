@@ -14,19 +14,28 @@ from crl_bench.schemas import CharSpan, RawReference
 
 _MAX = 120
 _PARA = r"(?:\(\s?[A-Za-z0-9]{1,4}\s?\))*"
-_CFR_PREFIX = r"21\s*C\.?\s*F\.?\s*R\.?"
-_NUM_LIST = r"\d{3}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)\d{3}(?!\d|\.\d))*"
+# The title number is captured so "40 CFR 211.5" is never mistaken for title 21.
+_CFR_PREFIX = r"(?<!\d)\d{1,2}\s*C\.?\s*F\.?\s*R\.?"
+_NUM = r"\d{1,4}(?!\d|\.\d)"
+_NUM_LIST = rf"{_NUM}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_NUM})*"
 
-# "21 CFR 314.50(d)(1)", "21 C.F.R. § 314.110", "21 CFR 314"; standalone "§ 601.3".
-_CFR_SECTION = re.compile(rf"(?:{_CFR_PREFIX}\s*(?:§§?\s*)?|§§?\s*)(\d{{3}})\.(\d+){_PARA}")
-_CFR_PART = re.compile(rf"{_CFR_PREFIX}\s*(?:parts?\s+)?(\d{{3}})(?!\d|\.\d)", re.IGNORECASE)
-_CFR_PARTS = re.compile(rf"{_CFR_PREFIX}\s*parts?\s+({_NUM_LIST})", re.IGNORECASE)
+# "21 CFR 314.50(d)(1)", "21 C.F.R. § 314.110", "21 CFR Part 314.50", "21 CFR 314"; a standalone
+# "§ 601.3" carries no title (the resolver assumes 21 for it, as in FDA letters).
+_CFR_SECTION = re.compile(
+    rf"(?:{_CFR_PREFIX}\s*(?:[Pp]arts?\s+)?(?:§§?\s*)?|§§?\s*)"
+    rf"\d{{1,4}}\.\d+(?:[A-Za-z](?![A-Za-z]))?{_PARA}"
+)
+_CFR_PART = re.compile(rf"({_CFR_PREFIX})\s*(?:parts?\s+)?{_NUM}", re.IGNORECASE)
+_CFR_PARTS = re.compile(rf"({_CFR_PREFIX})\s*parts?\s+({_NUM_LIST})", re.IGNORECASE)
 
+_ICH_CODE = (
+    r"[EQSM]\s?\d{1,3}(?:[A-Z](?![A-Za-z])|\s[A-Z](?=\s?\(\s?R\s?\d))?(?:\s?\(\s?R\s?\d\s?\))?"
+)
 _ICH = re.compile(
     r"(?i:ICH)\s+(?:(?i:(?:harmonised|harmonized)\s+(?:tripartite\s+)?)?"
-    r"(?i:guidance|guideline)\s+(?:(?i:for\s+industry)[:,]?\s+)?)?"
-    r"[EQSM]\s?\d{1,3}(?:[A-Z](?![A-Za-z]))?(?:\s?\(\s?R\s?\d\s?\))?"
+    r"(?i:guidance|guideline)(?:\s+(?i:for\s+industry))?\s*[:,]?\s+)?" + _ICH_CODE
 )
+_ICH_NEXT = re.compile(r"(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*/\s*)(" + _ICH_CODE + r")")
 
 _ACT = (
     r"(?:Federal\s+Food,?\s+Drug,?\s+and\s+Cosmetic\s+Act|FD&C\s+Act|FDCA|"
@@ -109,13 +118,20 @@ def find_references(text: str) -> list[RawReference]:
     for m in _CFR_SECTION.finditer(text):
         add("cfr", m.start(), m.end())
     for m in _CFR_PARTS.finditer(text):
-        for n in re.finditer(r"\d{3}", m.group(1)):
-            a = m.start(1) + n.start()
-            add("cfr", m.start() if n.start() == 0 else a, m.start(1) + n.end())
+        is_title_21 = re.match(r"21\D", m.group(1)) is not None
+        for n in re.finditer(r"\d{1,4}", m.group(2)):
+            if n.start() and not is_title_21:  # a continuation has no title of its own
+                break
+            a = m.start(2) + n.start()
+            add("cfr", m.start() if n.start() == 0 else a, m.start(2) + n.end())
     for m in _CFR_PART.finditer(text):
         add("cfr", m.start(), m.end())
     for m in _ICH.finditer(text):
         add("ich", m.start(), m.end())
+        end = m.end()
+        while nxt := _ICH_NEXT.match(text, end):  # "ICH Q8(R2), Q9, and Q10"
+            add("ich", nxt.start(1), nxt.end(1))
+            end = nxt.end()
     for m in _STATUTE.finditer(text):
         add("statute", m.start(), m.end())
     for a, b in _guidance(text):

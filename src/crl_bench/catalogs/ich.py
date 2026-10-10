@@ -111,7 +111,7 @@ def verify_pdf(pdf: bytes, code: str, word: str) -> str | None:
     # (After the whitespace squash "ICH Q1A" fuses into "ichq1a", so the boundary is checked
     # on the unsquashed text with optional whitespace between the code's characters.)
     spaced = r"\s*".join(re.escape(c) for c in code)
-    if not re.search(rf"(?<![A-Za-z0-9]){spaced}(?![0-9])", text, re.IGNORECASE):
+    if not re.search(rf"(?<![A-Za-z0-9]){spaced}(?![A-Za-z0-9])", text, re.IGNORECASE):
         return f"code {code} not on page 1"
     if word and _squash(word) not in squashed:
         return f"title word {word!r} not on page 1"

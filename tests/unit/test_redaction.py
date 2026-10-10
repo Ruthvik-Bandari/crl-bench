@@ -17,6 +17,13 @@ from crl_bench.extract.redaction import find_redactions, is_fully_redacted
         "see § 601.2(b)(1) for details",
         "chain 314.50(d)(b)(1) here",
         "section 3A(b)(4) here",
+        "3A(b)(4)",
+        "21 CFR 314.125 (b)(2)",
+        "505 (b)(2)",
+        "505(b)(2)",
+        "section 505 (b)(2)",
+        "§ 601.2(b)(1)",
+        "see 351 (b)(4)",
     ],
 )
 def test_statute_references_are_not_redactions(text: str) -> None:
@@ -53,6 +60,22 @@ def test_markers_detected_with_exact_offsets(marker: str, exemption: str) -> Non
 def test_ordinary_words_and_punctuation_before_marker_do_not_exclude() -> None:
     for prefix in ("your ", "at ", "the ", ", ", ": ", "", "\n"):
         assert len(find_redactions(f"{prefix}(b)(4)")) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Original 1\n(b) (4)",
+        "applicable 7\n(b)(4)",
+        "STN 125713 (b)(4)",
+        "14 (b)(4)",
+        "(dated )))(6)(4)",
+        "your (b) (4) facility",
+        "at\n\n(b)(4)",
+    ],
+)
+def test_true_redactions_are_not_statutes(text: str) -> None:
+    assert len(find_redactions(text)) == 1
 
 
 def test_two_spaces_before_marker_breaks_statute_attachment() -> None:

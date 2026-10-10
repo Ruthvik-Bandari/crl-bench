@@ -35,7 +35,10 @@ NOTE = "note"
 ABSTAIN = "ABSTAIN"
 RELATION = "relation"
 
-MODEL_PRESEGMENTER = "presegmenter-v1"
+PRESEGMENT_VERSION = "presegmenter-v1"  # bump when presegment.py changes what it proposes
+MODEL_PRESEGMENTER = PRESEGMENT_VERSION
+MODE_NUMBERED = "numbered"
+MODE_HEADINGS = "numbered+headings"
 MODEL_SILVER_REFS = "silver-refs-v1"
 MAX_SILVER_REFS = 3
 REF_SEP = " | "
@@ -194,6 +197,9 @@ def build_task(
             "text": letter.text,
             "letter_id": letter.letter_id,
             "text_sha256": letter.text_sha256,
+            # The import rebuilds the origin baseline with exactly this mode and version.
+            "presegment_mode": MODE_HEADINGS if headings else MODE_NUMBERED,
+            "presegment_version": PRESEGMENT_VERSION,
         },
         "predictions": [pred] if pred else [],
     }

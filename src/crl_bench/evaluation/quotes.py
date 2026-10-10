@@ -37,8 +37,8 @@ FURNITURE_LINES = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
         r"Reference ID\s*:?\s*\d+.*",
-        r"(?:NDA|BLA|ANDA) \d+",
-        r"Page \d+(?: of \d+)?",
+        r"(?:NDA|BLA|ANDA) ?\d+",
+        r"Page ?\d+(?: of \d+)?",
         r"U\.S\. Food and Drug Administration",
         r"Silver Spring, MD 20993",
         r"www\.fda\.gov",

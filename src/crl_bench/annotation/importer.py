@@ -26,7 +26,10 @@ from crl_bench.annotation.presegment import furniture_spans
 from crl_bench.annotation.tasks import (
     ABSTAIN,
     DEFICIENCY_LABELS,
+    MODE_HEADINGS,
+    MODE_NUMBERED,
     NOTE,
+    PRESEGMENT_VERSION,
     PRIMARY,
     REFERENCES,
     REQUEST_LABELS,
@@ -217,10 +220,30 @@ def _baseline(
     Empty when the export shows no prediction was attached to the task. Fails loudly when it was
     but the rebuild finds none (the references manifest or the pre-segmenter changed)."""
     letter = canon.letter.letter_id
+    data = task["data"]
+    mode, version = data.get("presegment_mode"), data.get("presegment_version")
+    if mode not in (MODE_NUMBERED, MODE_HEADINGS) or version is None:
+        raise _fail(
+            letter,
+            "",
+            "origin baseline",
+            "task data lacks presegment_mode/presegment_version, so the suggestions the annotator "
+            "saw cannot be rebuilt; re-export the tasks with `annotate export-tasks`",
+        )
+    if version != PRESEGMENT_VERSION:
+        raise _fail(
+            letter,
+            "",
+            "origin baseline",
+            f"tasks were made with pre-segmenter {version}, this code is {PRESEGMENT_VERSION}; "
+            "check out the version that exported them",
+        )
     shown = bool(task.get("predictions")) or ann.get("parent_prediction") is not None
     if not shown:
         return []
-    pred = build_prediction(canon.letter.text, silver.get(letter, []), titles, headings=True)
+    pred = build_prediction(
+        canon.letter.text, silver.get(letter, []), titles, headings=mode == MODE_HEADINGS
+    )
     if pred is None:
         raise _fail(
             letter,

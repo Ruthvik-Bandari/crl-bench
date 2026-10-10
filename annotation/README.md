@@ -32,6 +32,7 @@ uv run crl-bench annotate export-tasks --letters crl-nda212479-20211222,crl-bla1
 # default output: annotation/tasks/tasks.json (git-ignored)
 ```
 
+Many letters get no suggestions; segment these by hand.
 Only numbered items are proposed by default; `--headings` also proposes unnumbered discipline
 sections (coarse, often several findings). Sections headed "additional comments" or "not
 approvability issues" are skipped (codebook E9). `--letters` takes ids (repeat the option or comma-separate). `--split <name>` becomes available

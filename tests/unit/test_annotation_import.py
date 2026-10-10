@@ -190,6 +190,35 @@ def test_no_predictions_shown_means_annotator_added(run: Run) -> None:
     assert gold.deficiencies[0].rejected_predictions == []
 
 
+@pytest.mark.parametrize("missing", ["presegment_mode", "presegment_version"])
+def test_missing_presegment_fields_fail_loudly(run: Run, missing: str) -> None:
+    t = task_a()
+    del t["data"][missing]
+    with pytest.raises(AnnotationImportError, match="presegment_mode/presegment_version"):
+        run(t)
+
+
+def test_baseline_is_rebuilt_with_the_exported_mode_and_version(run: Run) -> None:
+    t = task_a()
+    t["data"]["presegment_version"] = "presegmenter-v0"
+    with pytest.raises(AnnotationImportError, match="pre-segmenter presegmenter-v0"):
+        run(t)
+    t["data"]["presegment_version"] = "presegmenter-v1"
+    # Mode is honored: with headings the rebuild also holds the unnumbered sections.
+    from crl_bench.annotation.tasks import build_prediction
+
+    text = canonical()[A].letter.text
+    plain = build_prediction(text, silver()[A], {}, headings=False)
+    heads = build_prediction(text, silver()[A], {}, headings=True)
+    assert plain is not None
+    assert heads is not None
+    t["data"]["presegment_mode"] = "numbered+headings"
+    assert run(t) is not None
+    t["data"]["presegment_mode"] = "bogus"
+    with pytest.raises(AnnotationImportError, match="presegment_mode"):
+        run(t)
+
+
 def test_predictions_shown_but_not_rebuildable_fails_loudly() -> None:
     t = task_a()
     fx = canonical()

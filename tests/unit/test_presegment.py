@@ -1,6 +1,10 @@
 """The pre-segmenter proposes spans from numbered items and discipline headings (synthetic text)."""
 
+import json
 from itertools import pairwise
+from pathlib import Path
+
+import pytest
 
 from crl_bench.annotation.presegment import furniture_spans, presegment
 
@@ -120,3 +124,43 @@ def test_paren_and_close_paren_numbering_and_gaps() -> None:
 def test_never_crashes_on_odd_text() -> None:
     for t in ("", "\n\n", "1.", "1. ", "(b) (4)\n(b) (4)\n", "CLINICAL"):
         presegment(t)
+
+
+def test_heading_before_a_numbered_item_is_never_demoted() -> None:
+    # nda207987 shape: intro text, then the heading with no blank lines, then item 1.
+    t = (
+        "We describe our reasons for this action below.  \nCLINICAL \n"
+        "1.\t Because the effect is usually manifest rapidly, we feel confident.\n"
+        "2. A second finding about the trial.\n"
+    )
+    assert [s[:2] for s in spans(t)] == ["1.", "2."]
+    # nda201848 shape: mixed-case heading with a trailing space.
+    t = "reasons for this action below.\nClinical \n1. The NDA lacks data.\n2. More data.\n"
+    assert [s[:2] for s in spans(t)] == ["1.", "2."]
+    # bla761192 shape: discipline heading, then a title-case sub-heading, then the item.
+    t = (
+        "recommendations to address these issues.\nPRODUCT QUALITY\nBotanical Raw Material\n"
+        "1. Authentication is solely based on morphology.\n2. Another point.\n"
+    )
+    assert [s[:2] for s in spans(t)] == ["1.", "2."]
+
+
+def test_hyphenated_title_case_sub_headings_are_stops() -> None:
+    for head in ("In-House Reference Standards", "Post-Approval Stability Protocol"):
+        t = f"1. First item text.\n\n{head}\n\nbody\n2. Second item.\n"
+        assert spans(t)[0] == "1. First item text."
+
+
+def test_ocr_furniture_without_spaces_is_trimmed() -> None:
+    t = "1. Item text.\nNDA207987 \nPage3\n"
+    assert spans(t) == ["1. Item text."]
+
+
+def test_numbered_proposals_over_the_real_letters_do_not_regress() -> None:
+    path = Path(__file__).resolve().parents[2] / "data/interim/letters/2026-10-05/extracted.jsonl"
+    if not path.is_file():
+        pytest.skip("data/interim is not available")
+    total = 0
+    for line in path.read_text("utf-8").splitlines():
+        total += len(presegment(json.loads(line)["text"]))
+    assert total >= 1200  # 989 after the round-1 regression, 1292 before it

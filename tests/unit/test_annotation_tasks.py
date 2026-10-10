@@ -70,7 +70,12 @@ def test_task_data_and_prediction_shape() -> None:
         "text": TEXT,
         "letter_id": "crl-syn-20200101",
         "text_sha256": sha256_text(TEXT),
+        "presegment_mode": "numbered",
+        "presegment_version": "presegmenter-v1",
     }
+    assert build_task(letter(), [], {}, headings=True)["data"]["presegment_mode"] == (
+        "numbered+headings"
+    )
     assert "annotations" not in task  # code never writes an annotation
     (pred,) = task["predictions"]
     assert pred["model_version"] == MODEL_SILVER_REFS

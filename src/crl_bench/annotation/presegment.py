@@ -148,7 +148,7 @@ def _is_heading(body: str) -> str | None:
         len(body) <= 60
         and 1 <= len(words) <= 6
         and not body.endswith((".", ",", ";", "?"))
-        and all(w.isalpha() for w in words)
+        and all(w.replace("-", "").isalpha() for w in words)
         and all(w[0].isupper() or len(w) <= 3 for w in words)
         and words[0][0].isupper()
     ):
@@ -187,13 +187,19 @@ def _classify(text: str) -> list[_Line]:
 
 def _demote_embedded(lines: list[_Line]) -> list[_Line]:
     """A discipline or sub-heading must stand alone: a blank, furniture or heading line before
-    it, or a blank line after it. Otherwise it is a wrapped fragment of ordinary text."""
+    it, or a blank line after it. Otherwise it is a wrapped fragment of ordinary text. A heading
+    followed by a numbered item is never demoted, whatever precedes it."""
     out = list(lines)
     for i, ln in enumerate(lines):
         if ln.kind not in ("disc", "sub"):
             continue
         before = lines[i - 1].kind if i else "blank"
         after = lines[i + 1].kind if i + 1 < len(lines) else "blank"
+        nxt = next(
+            (x.kind for x in lines[i + 1 :] if x.kind not in ("blank", "disc", "sub")), "blank"
+        )
+        if nxt == "num":
+            continue
         if before not in ("blank", "furn", "head", "disc", "sub", "close") and after != "blank":
             out[i] = _Line(ln.start, ln.content_start, ln.content_end, ln.end, "text")
     return out

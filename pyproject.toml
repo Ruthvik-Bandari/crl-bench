@@ -11,10 +11,12 @@ authors = [
     { name = "Anish Indurthy" },
 ]
 dependencies = [
+    "openai>=3.28.0",
     "pillow>=12.3.0",
     "pydantic>=2.9,<3",
     "pypdfium2>=5.14.0",
     "pytesseract>=0.3.13",
+    "pyyaml>=6.0.3",
     "typer>=0.12",
 ]
 
@@ -30,6 +32,7 @@ dev = [
     "pytest-cov>=5.0",
     "reportlab>=5.0.1",
     "ruff>=0.6",
+    "types-pyyaml>=6.0.12.20260906",
 ]
 
 [build-system]
@@ -76,6 +79,7 @@ xfail_strict = true
 filterwarnings = ["error"]
 markers = [
     "network: test needs network access (never run in CI)",
+    "live: test calls a real local model; needs CRL_BENCH_LIVE=1 (never run in CI)",
     "ocr: test needs a Tesseract binary (skipped when absent)",
 ]
 

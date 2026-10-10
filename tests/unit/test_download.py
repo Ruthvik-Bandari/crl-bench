@@ -52,11 +52,19 @@ class _Boom(io.BytesIO):
         "https://ich.org/x.pdf",
         "http://www.fda.gov/files/x.json",
         "http://www.ecfr.gov/api/x",
+        "https://www.fda.gov@evil.com/x",
+        "https://www.fda.gov:443@evil.com/x",
+        "https://evil-www.fda.gov/x",
+        "https://fda.gov/x",
     ],
 )
 def test_rejects_non_fda_or_non_https(url: str) -> None:
     with pytest.raises(DownloadError, match="refusing"):
         check_url(url)
+
+
+def test_userinfo_does_not_change_the_real_host() -> None:
+    check_url("https://evil.com@www.fda.gov/x")  # the host is what follows the @
 
 
 @pytest.mark.parametrize(

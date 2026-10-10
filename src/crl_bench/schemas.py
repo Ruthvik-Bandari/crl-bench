@@ -193,6 +193,39 @@ class PdfSnapshotMeta(_Model):
     manifest_sha256: Sha256
 
 
+class GuidanceRecord(_Model):
+    """One current FDA guidance document from the official catalog (metadata only)."""
+
+    guidance_id: NonEmptyStr  # last path segment of the guidance page URL
+    title: NonEmptyStr
+    status: Literal["final", "draft"]
+    issue_date: date | None
+    docket: str | None
+    center: str | None
+    office: str | None
+    communication_type: str | None
+    page_url: NonEmptyStr
+    pdf_url: str | None
+
+
+class GuidanceCatalogMeta(_Model):
+    """One frozen download of the FDA guidance catalog. Committed next to its manifest."""
+
+    source: Literal["fda_guidance_catalog"]
+    url: NonEmptyStr
+    fetch_date: date
+    source_sha256: Sha256
+    source_bytes: int = Field(gt=0)
+    downloaded_at: datetime
+    record_count: int = Field(ge=0)
+    final_count: int = Field(ge=0)
+    draft_count: int = Field(ge=0)
+    records_without_link: int = Field(ge=0)
+    with_pdf_count: int = Field(ge=0)
+    without_issue_date_count: int = Field(ge=0)
+    manifest_sha256: Sha256
+
+
 class PageText(_Model):
     """Text of one PDF page and how it was obtained. One JSONL row per page, in page order.
 

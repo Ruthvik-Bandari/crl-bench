@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 
 from crl_bench import __version__
+from crl_bench.catalogs.fda_guidance import ingest_fda_guidance
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
     OcrUnavailableError,
@@ -28,6 +29,8 @@ app.add_typer(schemas_app, name="schemas")
 extract_app = typer.Typer(no_args_is_help=True, help="Extract text from stored sources.")
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(extract_app, name="extract")
+catalog_app = typer.Typer(no_args_is_help=True, help="Snapshot official regulatory catalogs.")
+app.add_typer(catalog_app, name="catalog")
 
 SchemaDir = Annotated[Path, typer.Option(help="Directory holding the committed schemas.")]
 RawDir = Annotated[Path, typer.Option(help="Where raw downloads go (never committed).")]
@@ -69,6 +72,21 @@ def ingest_pdfs_command(
         f"openFDA CRL PDFs for letters export {result.meta.letters_export_date}: "
         f"{result.meta.record_count} PDFs ({per_archive}); {multi} hold more than one letter, "
         f"{orphan} match no letter; {result.letters_without_pdf} letters have no PDF"
+    )
+
+
+@catalog_app.command("fda-guidance")
+def catalog_fda_guidance(
+    raw_dir: RawDir = Path("data/raw"), manifest_dir: ManifestDir = Path("data/manifests")
+) -> None:
+    """Snapshot FDA's official (current-only) guidance catalog."""
+    meta = ingest_fda_guidance(raw_dir, manifest_dir).meta
+    typer.echo(
+        f"FDA guidance catalog {meta.fetch_date}: {meta.record_count} records "
+        f"({meta.final_count} final, {meta.draft_count} draft), "
+        f"{meta.with_pdf_count} with a PDF, {meta.without_issue_date_count} without an issue date, "
+        f"{meta.records_without_link} records without a title link (excluded) "
+        f"(sha256 {meta.source_sha256[:12]})"
     )
 
 

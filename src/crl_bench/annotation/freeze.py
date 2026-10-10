@@ -228,8 +228,8 @@ def _check_adjudication(
     ``<letter>#dN``, field = codebook field name); every unmatched adjudicated deficiency (item_id
     = ``<letter>#A2:dN`` when it matches an A2 item, else ``<letter>#new<k>``) and every
     unmatched A1 one (A1's id) needs a row with field ``item``; every disagreement
-    ``compute_agreement`` finds needs a row; a row is accepted only if one of those requires it, its item exists, and its
-    ``final_label`` equals the adjudicated value.
+    ``compute_agreement`` finds needs a row; a row is accepted only if one of those requires
+    it, its item exists, and its ``final_label`` equals the adjudicated value.
     """
     for lid, g in adj.items():
         if lid not in double and not _same_labels(g, a1[lid]):

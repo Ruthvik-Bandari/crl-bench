@@ -36,7 +36,7 @@ ESCAPES = ("\\n", "\\t", "\\r")
 FURNITURE_LINES = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
-        r"Reference ID: \d+.*",
+        r"Reference ID\s*:?\s*\d+.*",
         r"(?:NDA|BLA|ANDA) \d+",
         r"Page \d+(?: of \d+)?",
         r"U\.S\. Food and Drug Administration",

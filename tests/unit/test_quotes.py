@@ -115,3 +115,10 @@ def test_no_match_reports_surface_flags() -> None:
     m = match_quote("Completely invented... deficiency text", TEXT)
     assert (m.tier, m.flags) == ("0", ("ellipsis",))
     assert match_quote("", TEXT).tier == "0"
+
+
+def test_reference_id_furniture_without_a_colon() -> None:
+    from crl_bench.evaluation.quotes import furniture_ranges
+
+    assert furniture_ranges("text\nReference ID 1234567\n") == [(5, 26)]
+    assert furniture_ranges("text\nReference ID: 1234567\n") == [(5, 27)]

@@ -21,17 +21,37 @@ def test_category_choices_equal_the_enum_in_order() -> None:
         assert [c.get("value") for c in choices(name).iter("Choice")] == expected
 
 
-def test_labels_are_deficiency_and_fda_request_only() -> None:
-    (labels,) = root.iter("Labels")
-    assert [lab.get("value") for lab in labels] == ["DEFICIENCY", "FDA_REQUEST"]
-    assert labels.get("name") == tasks.LABELS
+def test_two_label_controls_one_label_each() -> None:
+    labels = {el.get("name"): [lab.get("value") for lab in el] for el in root.iter("Labels")}
+    assert labels == {
+        tasks.DEFICIENCY_LABELS: ["DEFICIENCY"],
+        tasks.REQUEST_LABELS: ["FDA_REQUEST"],
+    }
+
+
+def test_text_stores_the_region_text() -> None:
+    (text,) = root.iter("Text")
+    assert text.get("saveTextResult") == "yes"
+
+
+def test_per_region_controls_show_only_for_deficiencies() -> None:
+    views = [v for v in root.iter("View") if v.get("whenTagName")]
+    assert [v.get("whenTagName") for v in views] == [tasks.DEFICIENCY_LABELS]
+    inside = {e.get("name") for v in views for e in v.iter() if e.get("perRegion")}
+    assert inside == {
+        tasks.PRIMARY,
+        tasks.SECONDARY,
+        tasks.UNREADABLE,
+        tasks.REFERENCES,
+        tasks.NOTE,
+    }
 
 
 def test_per_region_fields() -> None:
     prim, sec, unread = (choices(n) for n in (tasks.PRIMARY, tasks.SECONDARY, tasks.UNREADABLE))
     assert prim.get("perRegion") == "true"
     assert prim.get("choice") == "single"
-    assert prim.get("required") == "true"
+    assert prim.get("required") is None  # the import enforces it
     assert sec.get("required") is None
     assert sec.get("choice") == "single"
     assert sec.get("perRegion") == "true"

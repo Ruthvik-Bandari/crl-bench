@@ -1,19 +1,22 @@
 <View>
   <Header value="Letter $letter_id"/>
-  <Labels name="label" toName="text">
+  <Labels name="deficiency" toName="text">
     <Label value="DEFICIENCY" background="#2b6cb0"/>
+  </Labels>
+  <Labels name="fda_request" toName="text">
     <Label value="FDA_REQUEST" background="#c05621"/>
   </Labels>
-  <Text name="text" value="$text" granularity="symbol" savetextresult="no"/>
+  <!-- saveTextResult="yes": Label Studio stores value.text, which the import checks exactly. -->
+  <Text name="text" value="$text" granularity="symbol" saveTextResult="yes"/>
 
   <Relations>
     <Relation value="request_of"/>
   </Relations>
 
   <!-- Per-region fields: shown when a DEFICIENCY region is selected. -->
-  <View visibleWhen="region-selected" whenLabelValue="DEFICIENCY">
-    <Header value="Primary category (required)"/>
-    <Choices name="primary_category" toName="text" perRegion="true" choice="single" required="true">
+  <View visibleWhen="region-selected" whenTagName="deficiency">
+    <Header value="Primary category (required; always set, even if UNREADABLE)"/>
+    <Choices name="primary_category" toName="text" perRegion="true" choice="single">
       <Choice value="clinical_efficacy"/>
       <Choice value="clinical_safety"/>
       <Choice value="clinical_pharmacology_biopharmaceutics"/>
@@ -46,7 +49,7 @@
     <Header value="References, up to 3 lines: text | named_in_letter or annotator_chosen"/>
     <TextArea name="references" toName="text" perRegion="true" rows="3" maxSubmissions="3"
               editable="true" placeholder="21 CFR 211.68 | named_in_letter"/>
-    <Header value="Note (required for edge cases: start with the rule id, E1 to E8)"/>
+    <Header value="Note (required for edge cases: start with the rule id, E1 to E9)"/>
     <TextArea name="note" toName="text" perRegion="true" rows="2" editable="true"
               placeholder="E3: cross-ref to item 2; no topic in the item text."/>
   </View>

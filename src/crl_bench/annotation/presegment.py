@@ -71,15 +71,12 @@ BOILERPLATE_HEADINGS = frozenset(
     }
 )
 # Sections of standard language: items and paragraphs under them are not proposed.
-EXCLUDED_SECTIONS = frozenset(
-    {
-        "complete response",
-        "safety update",
-        "prescribing information",
-        "proprietary name",
-        "carton and container labeling",
-        "medication guide",
-    }
+EXCLUDED_SECTIONS = frozenset({"complete response", "safety update"})
+# E9: items FDA labels as comments or non-approvability issues are not deficiencies.
+_NON_DEFICIENCY_HEADING = re.compile(
+    r"additional comments?|not approvability|non-approvability|not deficienc|"
+    r"comments? \(not|for your information",
+    re.IGNORECASE,
 )
 _CLOSING = re.compile(
     r"(?:Within (?:one|1) year|You may (?:also )?request (?:an extension|a meeting)|"
@@ -89,7 +86,7 @@ _CLOSING = re.compile(
     re.IGNORECASE,
 )
 # An item that is only labeling-reservation boilerplate is not proposed.
-_RESERVATION = re.compile(r"(?:\d+[.)]\s*)?We reserve comment", re.IGNORECASE)
+_RESERVATION = re.compile(r"(?:\(?\d+[.)]\s*)?We reserve comment", re.IGNORECASE)
 _MIN_SECTION_CHARS = 40
 _FIRST_MAX = 3  # the first item of a letter (or of a restart) is numbered at most 3
 _MAX_GAP = 10  # items are missing when redaction or OCR loses a number; a bigger jump is no item
@@ -146,6 +143,16 @@ def _is_heading(body: str) -> str | None:
         and (len(letters) >= 6 or len(body.split()) >= 2)
     ):
         return "head:" + body
+    words = body.rstrip(":").split()
+    if (
+        len(body) <= 60
+        and 1 <= len(words) <= 6
+        and not body.endswith((".", ",", ";", "?"))
+        and all(w.isalpha() for w in words)
+        and all(w[0].isupper() or len(w) <= 3 for w in words)
+        and words[0][0].isupper()
+    ):
+        return "sub:" + body
     return None
 
 
@@ -170,11 +177,26 @@ def _classify(text: str) -> list[_Line]:
         elif _CLOSING.match(body):
             lines.append(_Line(pos, cs, ce, end, "close"))
         elif (h := _is_heading(body)) is not None:
-            lines.append(_Line(pos, cs, ce, end, h[:4], heading=h[5:]))
+            kind, _, title = h.partition(":")
+            lines.append(_Line(pos, cs, ce, end, kind, heading=title))
         else:
             lines.append(_Line(pos, cs, ce, end, "text"))
         pos = end
-    return lines
+    return _demote_embedded(lines)
+
+
+def _demote_embedded(lines: list[_Line]) -> list[_Line]:
+    """A discipline or sub-heading must stand alone: a blank, furniture or heading line before
+    it, or a blank line after it. Otherwise it is a wrapped fragment of ordinary text."""
+    out = list(lines)
+    for i, ln in enumerate(lines):
+        if ln.kind not in ("disc", "sub"):
+            continue
+        before = lines[i - 1].kind if i else "blank"
+        after = lines[i + 1].kind if i + 1 < len(lines) else "blank"
+        if before not in ("blank", "furn", "head", "disc", "sub", "close") and after != "blank":
+            out[i] = _Line(ln.start, ln.content_start, ln.content_end, ln.end, "text")
+    return out
 
 
 def _excluded_flags(lines: list[_Line]) -> list[bool]:
@@ -183,7 +205,8 @@ def _excluded_flags(lines: list[_Line]) -> list[bool]:
     inside = False
     for ln in lines:
         if ln.kind in ("head", "disc"):
-            inside = (ln.heading or "").lower() in EXCLUDED_SECTIONS
+            h = (ln.heading or "").lower()
+            inside = h in EXCLUDED_SECTIONS or bool(_NON_DEFICIENCY_HEADING.search(h))
         elif ln.kind == "close":
             inside = False
         flags.append(inside)
@@ -224,12 +247,16 @@ def _trim_end(lines: list[_Line], first: int, boundary: int) -> int:
     return lines[last].content_end
 
 
-def presegment(text: str) -> list[Proposal]:
-    """Candidate deficiency spans for ``text``, in letter order, never overlapping."""
+def presegment(text: str, *, headings: bool = False) -> list[Proposal]:
+    """Candidate deficiency spans for ``text``, in letter order, never overlapping.
+
+    Numbered items are always proposed. Unnumbered discipline sections are proposed only with
+    ``headings=True`` (they are coarse and often hold several findings).
+    """
     lines = _classify(text)
     skip = _excluded_flags(lines)
     items = _accepted_items(lines, skip)
-    stops = {i for i, ln in enumerate(lines) if ln.kind in ("head", "disc", "close")} | items
+    stops = {i for i, ln in enumerate(lines) if ln.kind in ("head", "disc", "sub", "close")} | items
     out: list[Proposal] = []
     heading: str | None = None
     for i, ln in enumerate(lines):
@@ -243,7 +270,12 @@ def presegment(text: str) -> list[Proposal]:
             if _RESERVATION.match(text[ln.content_start : ln.content_end]):
                 continue
             out.append(Proposal(ln.content_start, end, "numbered", ln.number, heading))
-        elif ln.kind == "disc" and not skip[i] and not any(i < j < boundary for j in items):
+        elif (
+            headings
+            and ln.kind == "disc"
+            and not skip[i]
+            and not any(i < j < boundary for j in items)
+        ):
             first = next(
                 (j for j in range(i + 1, boundary) if lines[j].kind == "text"),
                 None,

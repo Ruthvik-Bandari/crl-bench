@@ -14,13 +14,25 @@ from crl_bench.annotation.tasks import (
     TaskExportError,
     build_task,
     export_tasks,
+    load_canonical,
+    load_guidance_titles,
+    load_silver_refs,
+    silver_text,
 )
 from crl_bench.cli import app
 from crl_bench.hashing import sha256_text
-from crl_bench.schemas import CharSpan, ExtractedLetter, LetterReference, RawReference
+from crl_bench.references.resolve import Catalogs, resolve_text
+from crl_bench.schemas import (
+    CharSpan,
+    ExtractedLetter,
+    LetterRecord,
+    LetterReference,
+    RawReference,
+)
 
 runner = CliRunner()
 ROOT = Path(__file__).resolve().parents[2]
+MANIFESTS = ROOT / "data" / "manifests"
 TEXT = (
     "COMPLETE RESPONSE\n\nPRODUCT QUALITY\n\n"
     "1. Your process is not validated per 21 CFR 211.68 and ICH Q1A.\n"
@@ -53,7 +65,7 @@ def ref(raw: str, kind: str, targets: list[str], status: str = "resolved") -> Le
 
 
 def test_task_data_and_prediction_shape() -> None:
-    task = build_task(letter(), [ref("21 CFR 211.68", "cfr", ["21 CFR 211.68"])])
+    task = build_task(letter(), [ref("21 CFR 211.68", "cfr", ["21 CFR 211.68"])], {})
     assert task["data"] == {
         "text": TEXT,
         "letter_id": "crl-syn-20200101",
@@ -74,21 +86,64 @@ def test_task_data_and_prediction_shape() -> None:
 
 
 def test_no_silver_refs_means_presegmenter_version_and_unresolved_keep_raw_text() -> None:
-    assert build_task(letter(), [])["predictions"][0]["model_version"] == MODEL_PRESEGMENTER
+    assert build_task(letter(), [], {})["predictions"][0]["model_version"] == MODEL_PRESEGMENTER
     amb = ref("ICH Q1A", "ich", ["Q1A(R1)", "Q1A(R2)"], "ambiguous")
-    pred = build_task(letter(), [amb])["predictions"][0]
+    pred = build_task(letter(), [amb], {})["predictions"][0]
     assert next(r for r in pred["result"] if r["type"] == "textarea")["value"]["text"] == [
         "ICH Q1A | named_in_letter"
     ]
     ich = ref("ICH Q1A", "ich", ["Q1A(R2)"])
-    pred = build_task(letter(), [ich])["predictions"][0]
+    pred = build_task(letter(), [ich], {})["predictions"][0]
     assert next(r for r in pred["result"] if r["type"] == "textarea")["value"]["text"] == [
         "ICH Q1A(R2) | named_in_letter"
     ]
 
 
+def test_silver_text_statute_and_guidance_canonical_forms() -> None:
+    st = ref("21 CFR 211.68", "statute", ["PHS Act 351(a)"])
+    assert silver_text(st, {}) == "section 351(a) of the Public Health Service Act"
+    st = ref("21 CFR 211.68", "statute", ["FD&C Act 505(b)(2)"])
+    assert silver_text(st, {}) == "section 505(b)(2) of the Federal Food, Drug, and Cosmetic Act"
+    g = ref("21 CFR 211.68", "fda_guidance", ["g-1"])
+    assert silver_text(g, {"g-1": "Exact Catalog Title"}) == "Exact Catalog Title"
+    assert silver_text(g, {}) == "21 CFR 211.68"  # no title known: raw text
+
+
+def test_silver_text_round_trips_through_the_resolver_over_the_full_inventory(
+    real_catalogs: Catalogs,
+) -> None:
+    """For every resolved single-target reference in the committed inventory, the suggestion
+    parses back to the same target (so accepting it unedited is a faithful reference)."""
+    titles = load_guidance_titles(MANIFESTS)
+    dates = {}
+    for line in (MANIFESTS / "openfda-crl-2026-10-05.jsonl").read_text("utf-8").splitlines():
+        rec = LetterRecord.model_validate_json(line)
+        dates[rec.letter_id] = rec.letter_date
+    checked = 0
+    for lid, rows in load_silver_refs(MANIFESTS, "2026-10-05").items():
+        for r in rows:
+            if r.status.value != "resolved" or len(r.targets) != 1:
+                continue
+            res = resolve_text(silver_text(r, titles), dates[lid], real_catalogs)
+            assert (res.status.value, res.targets) == ("resolved", r.targets), (lid, r.ref.raw)
+            checked += 1
+    assert checked > 2000
+
+
+def test_load_canonical_recomputes_the_sha(tmp_path: Path) -> None:
+    man, interim = _repo(tmp_path)
+    ok = load_canonical(man, interim, "2026-10-05", {"crl-syn-20200101"})
+    assert "crl-syn-20200101" in ok
+    path = interim / "letters" / "2026-10-05" / "extracted.jsonl"
+    row = json.loads(path.read_text())
+    row["text"] = row["text"] + "tampered"  # sha fields now stale
+    path.write_text(json.dumps(row) + "\n")
+    with pytest.raises(TaskExportError, match="hashes to"):
+        load_canonical(man, interim, "2026-10-05", {"crl-syn-20200101"})
+
+
 def test_no_proposals_gives_no_prediction() -> None:
-    assert build_task(letter("Dear Sponsor:\n"), [])["predictions"] == []
+    assert build_task(letter("Dear Sponsor:\n"), [], {})["predictions"] == []
 
 
 def _repo(tmp_path: Path) -> tuple[Path, Path]:
@@ -114,6 +169,8 @@ def _repo(tmp_path: Path) -> tuple[Path, Path]:
     (man / "references-2026-10-05.jsonl").write_text(
         ref("21 CFR 211.68", "cfr", ["21 CFR 211.68"]).model_dump_json() + "\n"
     )
+    for f in MANIFESTS.glob("catalog-fda-guidance-*"):  # titles for the suggestions
+        (man / f.name).write_bytes(f.read_bytes())
     return man, interim
 
 

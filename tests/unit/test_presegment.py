@@ -58,11 +58,43 @@ def test_page_furniture_stays_in_the_middle_but_never_ends_a_span() -> None:
 
 
 def test_unnumbered_discipline_section_is_proposed_from_its_body() -> None:
-    ps = presegment(LETTER)
+    ps = presegment(LETTER, headings=True)
     head = [p for p in ps if p.kind == "heading"]
     assert len(head) == 1
     assert head[0].heading == "NONCLINICAL"
     assert LETTER[head[0].start : head[0].end].startswith("The nonclinical package")
+
+
+def test_heading_proposals_are_off_by_default() -> None:
+    assert not [p for p in presegment(LETTER) if p.kind == "heading"]
+
+
+def test_additional_comments_section_is_not_proposed_e9() -> None:
+    t = "PRODUCT QUALITY\n\n1. Real deficiency text here.\n\nADDITIONAL COMMENTS\n\n2. A comment.\n"
+    assert [s[:2] for s in spans(t)] == ["1."]
+
+
+def test_title_case_sub_heading_is_a_stop_and_wrapped_fragment_is_not() -> None:
+    t = "1. First item text.\n\nReference Standards\n\nbody\n2. Second item.\n"
+    assert spans(t)[0] == "1. First item text."
+    t = "1. The result of the Drug\nSubstance Study\nwas poor.\n2. Next.\n"
+    assert spans(t)[0].endswith("was poor.")
+
+
+def test_reservation_with_parenthesized_number_and_labeling_sections() -> None:
+    assert presegment("(1) We reserve comment on the proposed labeling.\n") == []
+    t = "PRESCRIBING INFORMATION\n\n1. Revise the highlights section as shown.\n"
+    assert len(presegment(t)) == 1
+
+
+def test_embedded_discipline_word_is_not_a_heading() -> None:
+    t = "1. The study of\nSafety\nwas not adequate.\n2. Next.\n"
+    assert spans(t)[0].endswith("was not adequate.")
+
+
+def test_reference_id_without_colon_is_furniture() -> None:
+    t = "1. Item text.\nReference ID 1234567\n"
+    assert spans(t) == ["1. Item text."]
 
 
 def test_boilerplate_sections_and_closing_are_not_proposed() -> None:

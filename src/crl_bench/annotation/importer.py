@@ -4,6 +4,10 @@ Everything here checks a human's annotations against the codebook (protocols/ann
 canonical letter text. Nothing is inferred or auto-filled: an annotation that breaks a rule is
 rejected with an error naming the letter, the region and the rule. Annotators are reduced to an
 alias (A1 or A2); Label Studio user ids, emails and timestamps are dropped.
+
+Reference ``origin`` is computed against a baseline rebuilt here from our own artifacts (the
+canonical text and the references manifest, via ``build_prediction``), never from the export's
+``predictions`` field.
 """
 
 from __future__ import annotations
@@ -21,12 +25,15 @@ from pydantic import ValidationError
 from crl_bench.annotation.presegment import furniture_spans
 from crl_bench.annotation.tasks import (
     ABSTAIN,
+    DEFICIENCY_LABELS,
     NOTE,
     PRIMARY,
     REFERENCES,
+    REQUEST_LABELS,
     SECONDARY,
     UNREADABLE,
     CanonicalLetter,
+    build_prediction,
 )
 from crl_bench.schemas import (
     AnnotatorAlias,
@@ -37,6 +44,7 @@ from crl_bench.schemas import (
     GoldFdaRequest,
     GoldLetter,
     GoldReference,
+    LetterReference,
     ReferenceOrigin,
     ReferenceSource,
     ResolvedReference,
@@ -44,8 +52,10 @@ from crl_bench.schemas import (
 
 Resolver = Callable[[str, date | None], ResolvedReference]
 
-EDIT_RATIO = 0.85  # a reference this similar to a prediction (not equal) is an edit of it
+EDIT_RATIO = 0.85  # an unresolved prediction this similar to a final reference was edited
 _REF_LINE = re.compile(r"^(?P<text>.*\S)\s*\|\s*(?P<source>named_in_letter|annotator_chosen)$")
+_PER_REGION = (PRIMARY, SECONDARY, UNREADABLE, REFERENCES, NOTE)
+_LABEL_OF = {DEFICIENCY_LABELS: "DEFICIENCY", REQUEST_LABELS: "FDA_REQUEST"}
 
 
 class AnnotationImportError(ValueError):
@@ -62,29 +72,60 @@ class _Region:
     fields: dict[str, dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class _Pred:
+    text: str
+    status: CitationStatus
+    targets: frozenset[str]
+
+
 def _fail(letter: str, region: str, rule: str, detail: str) -> AnnotationImportError:
     where = f"region {region}" if region else "letter"
     return AnnotationImportError(f"letter {letter}, {where}: codebook rule [{rule}]: {detail}")
 
 
 def _norm(s: str) -> str:
-    return " ".join(s.split()).casefold().strip(" .;,")
+    return " ".join(s.split()).casefold()
 
 
-def reference_origin(text: str, predicted: list[str]) -> ReferenceOrigin:
-    """Compare a final reference with the predictions shown for its region.
+def assign_origins(
+    finals: list[tuple[str, frozenset[str]]], preds: list[_Pred]
+) -> tuple[list[ReferenceOrigin], list[str]]:
+    """Origin of each final reference (text, resolved targets) against the shown predictions.
 
-    Exactly equal to one: ``prediction_accepted``. Equal after whitespace/case/punctuation
-    normalization, or at least ``EDIT_RATIO`` similar: ``prediction_edited``. Otherwise (or with
-    no prediction): ``annotator_added``.
+    accepted: equal to a prediction after whitespace and case normalization.
+    edited: the same non-empty target set as a prediction; or the prediction was ambiguous and the
+    final targets are a subset of its candidates; or the prediction was unresolved and the texts
+    are at least ``EDIT_RATIO`` similar.
+    added: anything else. Each prediction matches at most one final reference; predictions left
+    over are returned as rejected.
     """
-    if text in predicted:
-        return "prediction_accepted"
-    n = _norm(text)
-    for p in predicted:
-        if n == _norm(p) or SequenceMatcher(None, n, _norm(p)).ratio() >= EDIT_RATIO:
-            return "prediction_edited"
-    return "annotator_added"
+    used: set[int] = set()
+    origins: list[ReferenceOrigin | None] = [None] * len(finals)
+    for i, (text, _) in enumerate(finals):
+        for j, p in enumerate(preds):
+            if j not in used and _norm(text) == _norm(p.text):
+                used.add(j)
+                origins[i] = "prediction_accepted"
+                break
+    for i, (text, targets) in enumerate(finals):
+        if origins[i] is not None:
+            continue
+        for j, p in enumerate(preds):
+            if j in used:
+                continue
+            same = bool(targets) and targets == p.targets
+            inside = p.status is CitationStatus.AMBIGUOUS and bool(targets) and targets <= p.targets
+            close = (
+                p.status is CitationStatus.UNRESOLVED
+                and SequenceMatcher(None, _norm(text), _norm(p.text)).ratio() >= EDIT_RATIO
+            )
+            if same or inside or close:
+                used.add(j)
+                origins[i] = "prediction_edited"
+                break
+    done: list[ReferenceOrigin] = [o or "annotator_added" for o in origins]
+    return done, [p.text for j, p in enumerate(preds) if j not in used]
 
 
 def _lines(item: dict[str, Any] | None) -> list[str]:
@@ -95,36 +136,46 @@ def _lines(item: dict[str, Any] | None) -> list[str]:
     return [ln.strip() for p in parts for ln in str(p).splitlines() if ln.strip()]
 
 
-def _regions(results: list[dict[str, Any]], letter: str) -> tuple[dict[str, _Region], list[Any]]:
-    """Group per-region result items by region id; also return the relation items."""
+def _regions(
+    results: list[dict[str, Any]], letter: str
+) -> tuple[dict[str, _Region], list[dict[str, Any]], dict[str, Any] | None]:
+    """Group result items: spans by region id, per-region fields attached by id, relations,
+    and the letter-level ABSTAIN item."""
     regions: dict[str, _Region] = {}
-    relations = [r for r in results if r.get("type") == "relation"]
+    relations: list[dict[str, Any]] = []
+    abstain: dict[str, Any] | None = None
     for r in results:
-        if r.get("type") == "labels":
+        if r.get("type") == "relation":
+            relations.append(r)
+        elif r.get("from_name") == ABSTAIN:
+            abstain = r
+        elif r.get("type") == "labels":
+            rid, name = str(r["id"]), str(r.get("from_name"))
             v = r["value"]
-            labels = v.get("labels", [])
-            if len(labels) != 1 or labels[0] not in ("DEFICIENCY", "FDA_REQUEST"):
+            if name not in _LABEL_OF or v.get("labels") != [_LABEL_OF[name]]:
                 raise _fail(
                     letter,
-                    str(r.get("id")),
+                    rid,
                     "labels",
-                    f"span label must be one of DEFICIENCY, FDA_REQUEST, got {labels}",
+                    f"control {name!r} must label exactly {_LABEL_OF.get(name)!r}, "
+                    f"got {v.get('labels')}",
                 )
-            regions[str(r["id"])] = _Region(
-                str(r["id"]), labels[0], int(v["start"]), int(v["end"]), v.get("text", ""), {}
+            if rid in regions:
+                raise _fail(letter, rid, "labels", "region id appears twice")
+            regions[rid] = _Region(
+                rid, _LABEL_OF[name], int(v["start"]), int(v["end"]), v.get("text", ""), {}
             )
     for r in results:
-        if (
-            r.get("type") in ("labels", "relation")
-            or "id" not in r
-            or "start" not in r.get("value", {})
-        ):
+        if r.get("type") in ("labels", "relation") or r.get("from_name") == ABSTAIN:
             continue
-        rid = str(r["id"])
+        name = str(r.get("from_name"))
+        if name not in _PER_REGION:
+            raise _fail(letter, "", "controls", f"unknown control {name!r} in the export")
+        rid = str(r.get("id"))
         if rid not in regions:
-            raise _fail(letter, rid, "span", f"field {r.get('from_name')!r} has no labeled span")
-        regions[rid].fields[str(r.get("from_name"))] = r
-    return regions, relations
+            raise _fail(letter, rid, "span", f"field {name!r} refers to an unknown region id")
+        regions[rid].fields[name] = r
+    return regions, relations, abstain
 
 
 def _check_span(reg: _Region, text: str, letter: str, furniture: list[tuple[int, int]]) -> None:
@@ -137,7 +188,8 @@ def _check_span(reg: _Region, text: str, letter: str, furniture: list[tuple[int,
             name,
             "exact span",
             "text[start:end] != the labeled quote; offsets or letter text changed "
-            f"(letter has {text[reg.start : reg.end][:60]!r}, export has {reg.quote[:60]!r})",
+            f"(letter has {text[reg.start : reg.end][:60]!r}, export has {reg.quote[:60]!r}). "
+            'If the quote is empty, the Text tag lacks saveTextResult="yes"',
         )
     body = text[reg.start : reg.end]
     first = reg.start + (len(body) - len(body.lstrip()))
@@ -152,78 +204,90 @@ def _check_span(reg: _Region, text: str, letter: str, furniture: list[tuple[int,
             )
 
 
-def _predicted_refs(
-    task: dict[str, Any], ann: dict[str, Any]
-) -> dict[str, tuple[CharSpan, list[str]]]:
-    """Per prediction region id: its span and its reference texts (the part before ' | ')."""
-    preds = cast("list[dict[str, Any]]", task.get("predictions") or [])
-    parent = ann.get("parent_prediction")
-    chosen = [p for p in preds if p.get("id") == parent] if parent is not None else []
-    out: dict[str, tuple[CharSpan, list[str]]] = {}
-    for p in chosen or preds:
-        res = p.get("result", [])
-        for r in res:
-            if r.get("type") == "labels" and "DEFICIENCY" in r["value"].get("labels", []):
-                key = f"{p.get('id')}:{r['id']}"
-                out[key] = (CharSpan(start=r["value"]["start"], end=r["value"]["end"]), [])
-        for r in res:
-            key = f"{p.get('id')}:{r.get('id')}"
-            if r.get("type") == "textarea" and r.get("from_name") == REFERENCES and key in out:
-                for ln in _lines(r):
-                    m = _REF_LINE.match(ln)
-                    out[key][1].append(m["text"].strip() if m else ln)
+def _baseline(
+    task: dict[str, Any],
+    ann: dict[str, Any],
+    canon: CanonicalLetter,
+    silver: Mapping[str, list[LetterReference]],
+    titles: Mapping[str, str],
+    resolver: Resolver,
+) -> list[tuple[CharSpan, list[_Pred]]]:
+    """The predictions the annotator was shown, rebuilt from our artifacts.
+
+    Empty when the export shows no prediction was attached to the task. Fails loudly when it was
+    but the rebuild finds none (the references manifest or the pre-segmenter changed)."""
+    letter = canon.letter.letter_id
+    shown = bool(task.get("predictions")) or ann.get("parent_prediction") is not None
+    if not shown:
+        return []
+    pred = build_prediction(canon.letter.text, silver.get(letter, []), titles, headings=True)
+    if pred is None:
+        raise _fail(
+            letter,
+            "",
+            "origin baseline",
+            "the export carries predictions but none can be rebuilt from the canonical text and "
+            "the references manifest; the pre-segmenter or manifest changed since export",
+        )
+    out: list[tuple[CharSpan, list[_Pred]]] = []
+    result = pred["result"]
+    for r in result:
+        if r["type"] == "labels":
+            v = r["value"]
+            texts = next(
+                (_lines(t) for t in result if t["type"] == "textarea" and t["id"] == r["id"]),
+                [],
+            )
+            preds = []
+            for ln in texts:
+                m = _REF_LINE.match(ln)
+                text = m["text"].strip() if m else ln
+                res = resolver(text, canon.letter_date)
+                preds.append(_Pred(text, res.status, frozenset(res.targets)))
+            out.append((CharSpan(start=v["start"], end=v["end"]), preds))
     return out
 
 
-def _matching_prediction(
-    reg: _Region, predicted: dict[str, tuple[CharSpan, list[str]]]
-) -> list[str]:
-    best: tuple[float, list[str]] = (0.0, [])
-    for span, refs in predicted.values():
+def _matching(reg: _Region, baseline: list[tuple[CharSpan, list[_Pred]]]) -> list[_Pred]:
+    best: tuple[float, list[_Pred]] = (0.0, [])
+    for span, preds in baseline:
         inter = min(reg.end, span.end) - max(reg.start, span.start)
         union = max(reg.end, span.end) - min(reg.start, span.start)
         if inter > 0 and inter / union > best[0]:
-            best = (inter / union, refs)
+            best = (inter / union, preds)
     return best[1]
 
 
-def _resolve(text: str, on: date | None, resolver: Resolver) -> tuple[CitationStatus, list[str]]:
-    res = resolver(text, on)
-    return res.status, list(res.targets)
+def _category(reg: _Region, letter: str, name: str, field: str) -> Category | None:
+    choices = reg.fields.get(field, {}).get("value", {}).get("choices", [])
+    if not choices:
+        return None
+    if len(choices) != 1:
+        raise _fail(letter, name, f"{field} is single-choice", f"got {choices}")
+    try:
+        return Category(choices[0])
+    except ValueError as exc:
+        raise _fail(letter, name, field, f"{choices[0]!r} is not one of the 11 categories") from exc
 
 
 def _deficiency(
     reg: _Region,
     letter: str,
-    name: str,
-    predicted_refs: list[str],
+    asks: list[GoldFdaRequest],
+    baseline: list[_Pred],
     on: date | None,
     resolver: Resolver,
-) -> tuple[Category, Category | None, bool, list[GoldReference], str]:
-    def cat(field: str, required: bool) -> Category | None:
-        choices = reg.fields.get(field, {}).get("value", {}).get("choices", [])
-        if not choices:
-            if required:
-                raise _fail(
-                    letter,
-                    name,
-                    "primary_category is required",
-                    "primary_category is missing (required even if UNREADABLE: give a best guess)",
-                )
-            return None
-        if len(choices) != 1:
-            raise _fail(letter, name, f"{field} is single-choice", f"got {choices}")
-        try:
-            return Category(choices[0])
-        except ValueError as exc:
-            raise _fail(
-                letter, name, field, f"{choices[0]!r} is not one of the 11 categories"
-            ) from exc
-
-    primary = cat(PRIMARY, True)
-    secondary = cat(SECONDARY, False)
-    if primary is None:  # unreachable: cat() raises when a required field is missing
-        raise _fail(letter, name, "primary_category is required", "missing")
+) -> GoldDeficiency:
+    name = f"DEFICIENCY {reg.rid} [{reg.start}:{reg.end}]"
+    primary = _category(reg, letter, name, PRIMARY)
+    if primary is None:
+        raise _fail(
+            letter,
+            name,
+            "primary_category is required",
+            "primary_category is missing (required even if UNREADABLE: give a best guess)",
+        )
+    secondary = _category(reg, letter, name, SECONDARY)
     if secondary == primary:
         raise _fail(
             letter,
@@ -231,14 +295,13 @@ def _deficiency(
             "secondary_category differs from primary",
             f"both are {primary.value!r}; leave the secondary empty",
         )
-    unread_choices = reg.fields.get(UNREADABLE, {}).get("value", {}).get("choices", [])
-    unreadable = "UNREADABLE" in unread_choices
+    unreadable = "UNREADABLE" in reg.fields.get(UNREADABLE, {}).get("value", {}).get("choices", [])
     ref_lines = _lines(reg.fields.get(REFERENCES))
     if len(ref_lines) > 3:
         raise _fail(
             letter, name, "references: 0 to 3 entries", f"{len(ref_lines)} references given"
         )
-    refs: list[GoldReference] = []
+    parsed: list[tuple[str, str, ResolvedReference]] = []
     for ln in ref_lines:
         m = _REF_LINE.match(ln)
         if m is None:
@@ -249,18 +312,66 @@ def _deficiency(
                 f"line {ln!r} must be '<text> | named_in_letter' or '<text> | annotator_chosen'",
             )
         text = m["text"].strip()
-        status, targets = _resolve(text, on, resolver)
-        refs.append(
-            GoldReference(
-                text=text,
-                source=cast("ReferenceSource", m["source"]),
-                origin=reference_origin(text, predicted_refs),
-                status=status,
-                targets=targets,
-            )
+        parsed.append((text, m["source"], resolver(text, on)))
+    origins, rejected = assign_origins(
+        [(t, frozenset(res.targets)) for t, _, res in parsed], baseline
+    )
+    refs = [
+        GoldReference(
+            text=t,
+            source=cast("ReferenceSource", src),
+            origin=o,
+            status=res.status,
+            targets=list(res.targets),
         )
-    note = "\n".join(_lines(reg.fields.get(NOTE)))
-    return primary, secondary, unreadable, refs, note
+        for (t, src, res), o in zip(parsed, origins, strict=True)
+    ]
+    try:
+        return GoldDeficiency(
+            span=CharSpan(start=reg.start, end=reg.end),
+            quote=reg.quote,
+            primary_category=primary,
+            secondary_category=secondary,
+            unreadable=unreadable,
+            references=refs,
+            fda_requests=sorted(asks, key=lambda a: a.span.start),
+            note="\n".join(_lines(reg.fields.get(NOTE))),
+            rejected_predictions=rejected,
+        )
+    except ValidationError as exc:
+        raise _fail(letter, name, "codebook section 2", str(exc)) from exc
+
+
+def _links(
+    letter: str,
+    relations: list[dict[str, Any]],
+    deficiencies: dict[str, _Region],
+    requests: dict[str, _Region],
+) -> dict[str, str]:
+    """request id -> deficiency id. Either drawing direction is accepted when unambiguous."""
+    parent: dict[str, str] = {}
+    for rel in relations:
+        a, b = str(rel.get("from_id")), str(rel.get("to_id"))
+        if a in requests and b in deficiencies:
+            req, dfc = a, b
+        elif a in deficiencies and b in requests:
+            req, dfc = b, a
+        else:
+            raise _fail(
+                letter,
+                "",
+                "relation FDA_REQUEST -> DEFICIENCY",
+                f"relation {a} -> {b} does not join an FDA_REQUEST to a DEFICIENCY",
+            )
+        if parent.get(req, dfc) != dfc:
+            raise _fail(
+                letter,
+                f"FDA_REQUEST {req}",
+                "one ask, one deficiency",
+                "linked to more than one DEFICIENCY",
+            )
+        parent[req] = dfc
+    return parent
 
 
 def parse_task(
@@ -268,9 +379,11 @@ def parse_task(
     canonical: Mapping[str, CanonicalLetter],
     alias: AnnotatorAlias,
     resolver: Resolver,
+    silver: Mapping[str, list[LetterReference]],
+    titles: Mapping[str, str],
 ) -> GoldLetter | None:
     """One exported task to a ``GoldLetter``; None when the task has no submitted annotation."""
-    data = task.get("data", {})
+    data = task["data"]
     letter = str(data.get("letter_id", ""))
     if letter not in canonical:
         raise _fail(letter or "?", "", "letter id", "task letter_id is not a canonical letter")
@@ -295,8 +408,7 @@ def parse_task(
             f"{len(anns)} submitted annotations; export a single annotator's work",
         )
     ann = anns[0]
-    results = ann.get("result", [])
-    regions, relations = _regions(results, letter)
+    regions, relations, abstain_item = _regions(ann.get("result", []), letter)
     furniture = furniture_spans(text)
     deficiencies = {i: r for i, r in regions.items() if r.label == "DEFICIENCY"}
     requests = {i: r for i, r in regions.items() if r.label == "FDA_REQUEST"}
@@ -311,44 +423,15 @@ def parse_task(
                 "one item, one deficiency",
                 f"overlaps DEFICIENCY {a.rid} [{a.start}:{a.end}]; never merge or split items",
             )
-    # Links: FDA_REQUEST -> DEFICIENCY.
-    parent_of: dict[str, str] = {}
-    for rel in relations:
-        f, t = str(rel.get("from_id")), str(rel.get("to_id"))
-        if f in deficiencies and t in requests:
-            raise _fail(
-                letter,
-                f"DEFICIENCY {f}",
-                "relation FDA_REQUEST -> DEFICIENCY",
-                f"relation points from the DEFICIENCY to FDA_REQUEST {t}; reverse it",
-            )
-        if f in requests and t in deficiencies:
-            if f in parent_of:
-                raise _fail(
-                    letter,
-                    f"FDA_REQUEST {f}",
-                    "one ask, one deficiency",
-                    "linked to more than one DEFICIENCY",
-                )
-            parent_of[f] = t
-        else:
-            raise _fail(
-                letter,
-                "",
-                "relation FDA_REQUEST -> DEFICIENCY",
-                f"relation {f} -> {t} does not join an FDA_REQUEST to a DEFICIENCY",
-            )
+    parent = _links(letter, relations, deficiencies, requests)
     asks: dict[str, list[GoldFdaRequest]] = {i: [] for i in deficiencies}
     for rid, req in requests.items():
         name = f"FDA_REQUEST {rid} [{req.start}:{req.end}]"
-        if rid not in parent_of:
+        if rid not in parent:
             raise _fail(
-                letter,
-                name,
-                "FDA_REQUEST linked to its DEFICIENCY",
-                "no relation to a DEFICIENCY; link it",
+                letter, name, "FDA_REQUEST linked to its DEFICIENCY", "no relation; link it"
             )
-        d = deficiencies[parent_of[rid]]
+        d = deficiencies[parent[rid]]
         if req.start < d.start or req.end > d.end:
             raise _fail(
                 letter,
@@ -359,36 +442,25 @@ def parse_task(
         asks[d.rid].append(
             GoldFdaRequest(span=CharSpan(start=req.start, end=req.end), quote=req.quote)
         )
-    predicted = _predicted_refs(task, ann)
-    golds: list[GoldDeficiency] = []
-    for reg in ordered:
-        name = f"DEFICIENCY {reg.rid} [{reg.start}:{reg.end}]"
-        primary, secondary, unreadable, refs, note = _deficiency(
-            reg, letter, name, _matching_prediction(reg, predicted), canon.letter_date, resolver
+    baseline = _baseline(task, ann, canon, silver, titles, resolver)
+    golds = [
+        _deficiency(
+            reg, letter, asks[reg.rid], _matching(reg, baseline), canon.letter_date, resolver
         )
-        try:
-            golds.append(
-                GoldDeficiency(
-                    span=CharSpan(start=reg.start, end=reg.end),
-                    quote=reg.quote,
-                    primary_category=primary,
-                    secondary_category=secondary,
-                    unreadable=unreadable,
-                    references=refs,
-                    fda_requests=sorted(asks[reg.rid], key=lambda a: a.span.start),
-                    note=note,
-                )
+        for reg in ordered
+    ]
+    abstain = " ".join(" ".join(_lines(abstain_item)).split()) or None
+    if abstain is not None:
+        if not abstain.startswith("ABSTAIN:"):
+            raise _fail(letter, "", "abstain note", 'the note must start with "ABSTAIN:"')
+        if golds:
+            raise _fail(
+                letter,
+                "",
+                "abstain note",
+                f"letter has {len(golds)} deficiencies and an ABSTAIN note; an unreadable or "
+                "incomplete letter has no spans",
             )
-        except ValidationError as exc:
-            raise _fail(letter, name, "codebook section 2", str(exc)) from exc
-    abstain = (
-        " ".join(
-            " ".join(
-                _lines(next((r for r in results if r.get("from_name") == ABSTAIN), None))
-            ).split()
-        )
-        or None
-    )
     return GoldLetter(
         letter_id=letter,
         text_sha256=canon.letter.text_sha256,
@@ -398,18 +470,42 @@ def parse_task(
     )
 
 
+def _task_letter(task: Any) -> str:
+    data = task.get("data") if isinstance(task, dict) else None
+    return str(data.get("letter_id", "?")) if isinstance(data, dict) else "?"
+
+
+def letter_ids_in(export: object) -> set[str]:
+    """Letter ids of every task in an export; a clean error when the export is not a task list."""
+    if not isinstance(export, list) or not all(isinstance(t, dict) for t in export):
+        raise AnnotationImportError("malformed Label Studio export: expected a JSON list of tasks")
+    return {_task_letter(t) for t in export}
+
+
 def import_export(
-    export: list[dict[str, Any]],
+    export: object,
     canonical: Mapping[str, CanonicalLetter],
     alias: AnnotatorAlias,
     resolver: Resolver,
+    silver: Mapping[str, list[LetterReference]],
+    titles: Mapping[str, str],
 ) -> tuple[list[GoldLetter], int]:
     """All annotated tasks as gold letters, plus the number of tasks without an annotation."""
+    if not isinstance(export, list) or not all(isinstance(t, dict) for t in export):
+        raise AnnotationImportError("malformed Label Studio export: expected a JSON list of tasks")
     out: list[GoldLetter] = []
     skipped = 0
     seen: set[str] = set()
-    for task in export:
-        gold = parse_task(task, canonical, alias, resolver)
+    for n, task in enumerate(export):
+        try:
+            gold = parse_task(task, canonical, alias, resolver, silver, titles)
+        except AnnotationImportError:
+            raise
+        except (KeyError, TypeError, AttributeError, ValueError, IndexError) as exc:
+            raise AnnotationImportError(
+                f"malformed Label Studio export (task #{n}, letter {_task_letter(task)}): "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
         if gold is None:
             skipped += 1
             continue

@@ -11,12 +11,14 @@ from typing import Annotated, NoReturn
 import typer
 
 from crl_bench import __version__
-from crl_bench.annotation.importer import AnnotationImportError, import_export
+from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.tasks import (
     DEFAULT_OUT,
     TaskExportError,
     export_tasks,
     load_canonical,
+    load_guidance_titles,
+    load_silver_refs,
 )
 from crl_bench.catalogs.cfr import build_cfr_catalog
 from crl_bench.catalogs.citations import ich_codes_in, included_letters
@@ -457,6 +459,9 @@ def annotate_export_tasks(
     ] = None,
     split: Annotated[str | None, typer.Option(help="A split name (after `gold split`).")] = None,
     out: Annotated[Path, typer.Option(help="Tasks JSON (git-ignored by default).")] = DEFAULT_OUT,
+    headings: Annotated[
+        bool, typer.Option("--headings", help="Also propose unnumbered discipline sections.")
+    ] = False,
     manifest_dir: ManifestDir = Path("data/manifests"),
     interim_dir: Annotated[Path, typer.Option(help="Canonical letter text.")] = Path(
         "data/interim"
@@ -478,8 +483,9 @@ def annotate_export_tasks(
             manifest_dir=manifest_dir,
             interim_dir=interim_dir,
             export=export,
+            headings=headings,
         )
-    except (TaskExportError, FileNotFoundError) as exc:
+    except (TaskExportError, FileNotFoundError, SnapshotError) as exc:
         _fail(exc, "annotate export-tasks")
     typer.echo(f"wrote {n} tasks to {out}")
 
@@ -502,16 +508,25 @@ def annotate_import(
         raise typer.Exit(code=1)
     try:
         data = json.loads(export_json.read_text("utf-8"))
-        ids = {str(t.get("data", {}).get("letter_id")) for t in data}
-        canonical = load_canonical(manifest_dir, interim_dir, export, ids)
+        canonical = load_canonical(manifest_dir, interim_dir, export, letter_ids_in(data))
         catalogs = load_catalogs(manifest_dir, catalog_dir)
         gold, skipped = import_export(
             data,
             canonical,
             annotator_alias,  # type: ignore[arg-type]
             lambda text, on: resolve_text(text, on, catalogs),
+            load_silver_refs(manifest_dir, export),
+            load_guidance_titles(manifest_dir),
         )
-    except (AnnotationImportError, CatalogsMissingError, SnapshotError, FileNotFoundError) as exc:
+    except (
+        AnnotationImportError,
+        TaskExportError,
+        CatalogsMissingError,
+        SnapshotError,
+        FileNotFoundError,
+        ValueError,  # includes json.JSONDecodeError and pydantic ValidationError
+        UnicodeDecodeError,
+    ) as exc:
         _fail(exc, "annotate import")
     write_jsonl(out, gold)
     typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")

@@ -1,6 +1,6 @@
 # CRL-Bench annotation codebook
 
-Codebook v1.1.
+Codebook v1.2.
 
 <!-- Blocks between VERBATIM markers are hand-copied from <file>:<anchor>; to update, copy the
 source text, prefix each line with '> ', and run `pytest tests/unit/test_codebook.py`
@@ -24,7 +24,7 @@ its source. If a rule seems wrong, do not improvise: write a note, and see secti
 | primary_category | one of 11 values | The category addressed by the most FDA_REQUEST spans; no asks or a tie: the first stated. Required, even if UNREADABLE (best guess). |
 | secondary_category | one of 11, optional | Only if at least one ask or one full sentence belongs to another category. Differs from primary. |
 | references | 0 to 3 entries | Canonical text plus `source` = `named_in_letter` or `annotator_chosen`. |
-| note | free text | Required for edge-case and uncertain calls; start with the rule id (E1 to E8). |
+| note | free text | Required for edge-case and uncertain calls; start with the rule id (E1 to E9). |
 
 Do not annotate boilerplate or page headers and footers. Never edit or correct letter text,
 including OCR errors.
@@ -220,6 +220,13 @@ choose the most reasonable boundary and note `E7`.
 
 **E8. Redactions inside an item.** Keep "(b) (4)" in spans. If the readable text still shows
 the topic and the ask, do not mark UNREADABLE; if a redaction removes either one, mark it.
+
+**E9. Comments that are not deficiencies.** Under a heading or lead-in such as "Additional
+comments", "not approvability issues" or similar, FDA lists points that do not have to be resolved
+before approval. They are not deficiencies (D-015: a deficiency is a finding that must be resolved
+before approval): do not mark them, even when they are numbered. If an item is mixed, mark only
+what must be resolved. Add note `E9` on a borderline call. The rule-based suggestions skip sections
+with such headings, but they cannot see every lead-in, so check each proposal.
 
 ## 5. Agreement
 

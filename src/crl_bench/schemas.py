@@ -652,6 +652,8 @@ class GoldDeficiency(_Model):
     references: Annotated[list[GoldReference], Field(max_length=3)] = Field(default_factory=list)
     fda_requests: list[GoldFdaRequest] = Field(default_factory=list)
     note: str = ""
+    # Predicted references the annotator deleted or replaced (audit; computed by the import).
+    rejected_predictions: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self) -> Self:

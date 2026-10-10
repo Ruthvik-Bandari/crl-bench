@@ -37,3 +37,4 @@ indexes/
 # Label Studio task files (letter text plus rule-based predictions) and raw exports
 annotation/tasks/
 annotation/exports/
+annotation/gold/

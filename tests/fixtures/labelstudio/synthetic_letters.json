@@ -1,0 +1,51 @@
+{
+ "letter_date": "2020-03-04",
+ "letters": [
+  {
+   "letter_id": "crl-synthetic-a-20200304",
+   "text": "Dear Sponsor:\n\nWe have completed our review of your application and have determined that we cannot\napprove it in its present form.\n\nPRODUCT QUALITY\n\n1. The stability data do not support the proposed 24-month shelf life, as required by\n21 CFR 211.166 and ICH Q1A(R2). Submit 12-month stability data for three batches.\nReference ID: 1000001\nPage 2\nJustify the proposed acceptance criterion for impurity B.\n\n2. The sterility assurance data are inadequate (b) (4) (b) (4).\n\nFACILITY INSPECTIONS\n\n3. The inspection of your drug product site found cGMP violations. Resolve the Form 483\nobservations.\n\nWithin one year after the date of this letter, you are required to resubmit or withdraw the\napplication.\nSincerely,\n",
+   "text_sha256": "12601b71aca873ac47b5b2387fd908c832b387602f5bf3cb7b7f151ed59286a5"
+  },
+  {
+   "letter_id": "crl-synthetic-b-20200304",
+   "text": "Dear Sponsor:\n\nThis communication is a general correspondence and is not a complete response letter.\nReference ID: 1000002\n",
+   "text_sha256": "4d2e6bbf12b24c3375ab234a9c21c5d3b628d7e0bac3cc10d3524819911950ab"
+  }
+ ],
+ "silver_refs": [
+  {
+   "ref": {
+    "kind": "cfr",
+    "span": {
+     "start": 235,
+     "end": 249
+    },
+    "raw": "21 CFR 211.166",
+    "continuation": false
+   },
+   "status": "resolved",
+   "targets": [
+    "21 CFR 211.166"
+   ],
+   "reason": "section exists in eCFR as of the given date",
+   "letter_id": "crl-synthetic-a-20200304"
+  },
+  {
+   "ref": {
+    "kind": "ich",
+    "span": {
+     "start": 254,
+     "end": 265
+    },
+    "raw": "ICH Q1A(R2)",
+    "continuation": false
+   },
+   "status": "resolved",
+   "targets": [
+    "Q1A(R2)"
+   ],
+   "reason": "exact code in ICH catalog",
+   "letter_id": "crl-synthetic-a-20200304"
+  }
+ ]
+}

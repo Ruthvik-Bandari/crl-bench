@@ -11,18 +11,22 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from crl_bench.annotation.presegment import Proposal, presegment
+from crl_bench.catalogs.fda_guidance import load_guidance_records
+from crl_bench.hashing import sha256_text
 from crl_bench.io import atomic_write_text
 from crl_bench.schemas import ExtractedLetter, LetterRecord, LetterReference
 
 # Label Studio control names; must match annotation/labelstudio/config.xml (a test checks).
 TO_NAME = "text"
-LABELS = "label"
+DEFICIENCY_LABELS = "deficiency"
+REQUEST_LABELS = "fda_request"
 PRIMARY = "primary_category"
 SECONDARY = "secondary_category"
 UNREADABLE = "unreadable"
@@ -53,15 +57,25 @@ def load_canonical(
 ) -> dict[str, CanonicalLetter]:
     """Canonical extracted letters (with manifest dates), optionally only ``letter_ids``."""
     dates: dict[str, date | None] = {}
+    manifest_sha: dict[str, str | None] = {}
     manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
     for line in manifest.read_text("utf-8").splitlines():
         rec = LetterRecord.model_validate_json(line)
         dates[rec.letter_id] = rec.letter_date
+        manifest_sha[rec.letter_id] = rec.text_sha256
     out: dict[str, CanonicalLetter] = {}
     with (interim_dir / "letters" / export / "extracted.jsonl").open(encoding="utf-8") as fh:
         for line in fh:
             row = ExtractedLetter.model_validate_json(line)
             if letter_ids is None or row.letter_id in letter_ids:
+                actual = sha256_text(row.text)
+                expected = manifest_sha.get(row.letter_id)
+                if actual != row.text_sha256 or (expected is not None and actual != expected):
+                    raise TaskExportError(
+                        f"letter {row.letter_id}: canonical text hashes to {actual}, but the "
+                        f"extracted row says {row.text_sha256} and the letters manifest says "
+                        f"{expected}; re-run `crl-bench extract letters`"
+                    )
                 out[row.letter_id] = CanonicalLetter(row, dates.get(row.letter_id))
     return out
 
@@ -74,31 +88,65 @@ def load_silver_refs(manifest_dir: Path, export: str) -> dict[str, list[LetterRe
     return out
 
 
-def silver_text(ref: LetterReference) -> str:
-    """A suggested reference string. Single resolved targets become canonical text; the rest stay
-    as written (whitespace collapsed) for the annotator to edit into codebook form."""
+def load_guidance_titles(manifest_dir: Path) -> dict[str, str]:
+    """Guidance id -> exact catalog title (what a resolver-parseable suggestion must say)."""
+    return {r.guidance_id: r.title for r in load_guidance_records(manifest_dir)}
+
+
+_ACTS = {
+    "FD&C Act": "Federal Food, Drug, and Cosmetic Act",
+    "PHS Act": "Public Health Service Act",
+}
+
+
+def silver_text(ref: LetterReference, titles: Mapping[str, str]) -> str:
+    """A suggested reference string the resolver parses back to the same single target.
+
+    Single resolved targets are written in canonical form (CFR section, ``ICH <code>``, "section X
+    of the <Act>", exact catalog title). Anything else stays as written (whitespace collapsed)
+    for the annotator to edit into codebook form.
+    """
     if ref.status.value == "resolved" and len(ref.targets) == 1:
         target = ref.targets[0]
-        if ref.ref.kind == "ich":
+        kind = ref.ref.kind
+        if kind == "ich":
             return f"ICH {target}"
-        if ref.ref.kind in ("cfr", "statute"):
+        if kind == "cfr":
             return target
+        if kind == "statute":
+            for short, full in _ACTS.items():
+                if target.startswith(short + " "):
+                    return f"section {target[len(short) + 1 :]} of the {full}"
+        if kind == "fda_guidance" and target in titles:
+            return titles[target]
     return " ".join(ref.ref.raw.split())
 
 
-def _region_refs(proposal: Proposal, refs: list[LetterReference]) -> list[str]:
+def _region_refs(
+    proposal: Proposal, refs: list[LetterReference], titles: Mapping[str, str]
+) -> list[str]:
     seen: list[str] = []
     for r in sorted(refs, key=lambda r: r.ref.span.start):
         inside = proposal.start <= r.ref.span.start and r.ref.span.end <= proposal.end
-        text = silver_text(r)
+        text = silver_text(r, titles)
         if inside and text not in seen:
             seen.append(text)
     return [f"{t}{REF_SEP}named_in_letter" for t in seen[:MAX_SILVER_REFS]]
 
 
-def build_prediction(text: str, refs: list[LetterReference]) -> dict[str, Any] | None:
-    """One Label Studio prediction for a letter, or None when the pre-segmenter proposes nothing."""
-    proposals = presegment(text)
+def build_prediction(
+    text: str,
+    refs: list[LetterReference],
+    titles: Mapping[str, str],
+    *,
+    headings: bool = False,
+) -> dict[str, Any] | None:
+    """One Label Studio prediction for a letter, or None when the pre-segmenter proposes nothing.
+
+    The import rebuilds this exact prediction from the canonical text and the references manifest
+    to decide each reference's origin; it never trusts the export's ``predictions`` field.
+    """
+    proposals = presegment(text, headings=headings)
     if not proposals:
         return None
     result: list[dict[str, Any]] = []
@@ -109,13 +157,13 @@ def build_prediction(text: str, refs: list[LetterReference]) -> dict[str, Any] |
         result.append(
             {
                 "id": rid,
-                "from_name": LABELS,
+                "from_name": DEFICIENCY_LABELS,
                 "to_name": TO_NAME,
                 "type": "labels",
                 "value": {**value, "text": text[p.start : p.end], "labels": ["DEFICIENCY"]},
             }
         )
-        lines = _region_refs(p, refs)
+        lines = _region_refs(p, refs, titles)
         if lines:
             any_refs = True
             result.append(
@@ -133,8 +181,14 @@ def build_prediction(text: str, refs: list[LetterReference]) -> dict[str, Any] |
     }
 
 
-def build_task(letter: ExtractedLetter, refs: list[LetterReference]) -> dict[str, Any]:
-    pred = build_prediction(letter.text, refs)
+def build_task(
+    letter: ExtractedLetter,
+    refs: list[LetterReference],
+    titles: Mapping[str, str],
+    *,
+    headings: bool = False,
+) -> dict[str, Any]:
+    pred = build_prediction(letter.text, refs, titles, headings=headings)
     return {
         "data": {
             "text": letter.text,
@@ -152,6 +206,7 @@ def export_tasks(
     manifest_dir: Path,
     interim_dir: Path,
     export: str,
+    headings: bool = False,
 ) -> int:
     """Write Label Studio tasks for ``letter_ids`` (in the order given) to ``out``."""
     if not letter_ids:
@@ -161,6 +216,10 @@ def export_tasks(
     if missing:
         raise TaskExportError(f"no canonical text for letters {missing} in export {export}")
     silver = load_silver_refs(manifest_dir, export)
-    tasks = [build_task(letters[i].letter, silver.get(i, [])) for i in letter_ids]
+    titles = load_guidance_titles(manifest_dir)
+    tasks = [
+        build_task(letters[i].letter, silver.get(i, []), titles, headings=headings)
+        for i in letter_ids
+    ]
     atomic_write_text(out, json.dumps(tasks, ensure_ascii=False, indent=1) + "\n")
     return len(tasks)

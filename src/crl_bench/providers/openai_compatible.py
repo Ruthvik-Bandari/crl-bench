@@ -40,6 +40,10 @@ class OpenAICompatibleProvider:
     def __repr__(self) -> str:
         return f"OpenAICompatibleProvider(name={self._config.name!r})"
 
+    def close(self) -> None:
+        self._client.close()
+        self._http.close()
+
     def _scrub(self, text: str) -> str:
         return text.replace(self._key, "***") if self._key else text
 

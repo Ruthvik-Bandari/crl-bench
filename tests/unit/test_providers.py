@@ -398,16 +398,19 @@ def test_model_config_rejects_bad_provider() -> None:
 def test_live_ollama_json_schema() -> None:
     cfg = load_models(MODELS_YAML)["ollama-qwen2.5-14b"]
     provider = OpenAICompatibleProvider(cfg)
-    assert provider.resolve_model_version() == "qwen2.5:14b@sha256:7cdf5a0187d5"
-    resp = provider.complete(
-        ChatRequest(
-            system="Reply with JSON only.",
-            user='Return {"ok": true}.',
-            json_schema=SCHEMA,
-            params={"max_tokens": 64},
+    try:
+        assert provider.resolve_model_version() == "qwen2.5:14b@sha256:7cdf5a0187d5"
+        resp = provider.complete(
+            ChatRequest(
+                system="Reply with JSON only.",
+                user='Return {"ok": true}.',
+                json_schema=SCHEMA,
+                params={"max_tokens": 64},
+            )
         )
-    )
-    assert json.loads(resp.text) == {"ok": True}
-    assert resp.output_tokens > 0
-    assert resp.model_version == "qwen2.5:14b@sha256:7cdf5a0187d5"
-    print("live model_version:", resp.model_version)
+        assert json.loads(resp.text) == {"ok": True}
+        assert resp.output_tokens > 0
+        assert resp.model_version == "qwen2.5:14b@sha256:7cdf5a0187d5"
+        print("live model_version:", resp.model_version)
+    finally:
+        provider.close()

@@ -1,14 +1,25 @@
 """Task runner: one cached, validated, at-most-one-repair model call per (item, trial).
 
-Statuses: ``ok`` (valid, possibly after the repair), ``format_failure`` (invalid twice; scored
-wrong), ``error`` (provider failure, unpinnable model, or cache conflict). Only ``ok`` and
-``format_failure`` records are cached; an ``error`` is transient (or a bug) and is returned
-without being stored, so a resumed run retries it.
+Trials are independent: the effective seed is ``config seed + trial_id`` (part of the cache key,
+sent per request); ``run_batch`` refuses trials > 1 at temperature 0 or without a seed. A model
+version must be pinned (contain ``@``) before any call, and it is resolved before the cache
+lookup, so a resume with the server down yields errors rather than cache hits.
+
+Statuses:
+- ``ok``: valid output, possibly after the single repair.
+- ``format_failure``: invalid twice, or truncated (finish_reason=length, no repair).
+- ``refusal``: the model refused or the content filter fired (no repair).
+- ``error``: provider failure, unpinned model, or cache conflict.
+
+``ok``, ``format_failure`` and ``refusal`` records are cached. An ``error`` is transient (or a
+bug), is returned uncached, and is retried on resume. Every completed provider call is ledgered
+immediately with an ``attempt_id``, whatever the item's outcome.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -22,7 +33,7 @@ from crl_bench.prompts import PromptTemplate, render
 from crl_bench.providers.base import ChatRequest, ChatResponse, Provider, ProviderError
 from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import CacheError
-from crl_bench.runs.ledger import LedgerEntry, compute_cost, make_entry
+from crl_bench.runs.ledger import compute_cost, make_call_entry
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, RunKey, RunRecord, Task
 
@@ -33,6 +44,10 @@ REPAIR_INSTRUCTION: Final = "Return only corrected JSON matching the schema."
 _MAX_ERROR_CHARS = 2000
 
 CallKind = Literal["primary", "repair"]
+
+
+class TrialConfigError(ValueError):
+    """Multiple trials requested with a config that cannot make them independent."""
 
 
 @dataclass(frozen=True)
@@ -56,6 +71,7 @@ class BatchSummary:
     new: int = 0
     cached: int = 0
     provider_calls: int = 0
+    errors: list[tuple[str, int, str]] = field(default_factory=list)  # item, trial, reason
 
 
 def _system_for(cfg: ModelConfig, template: PromptTemplate, output_model: type[BaseModel]) -> str:
@@ -101,9 +117,12 @@ def build_key(
     fields: Mapping[str, str],
     model_version: str,
     trial_id: int,
+    seed: int | None,
 ) -> RunKey:
+    """``params`` = config params with the per-trial effective seed, plus ``trial_id``."""
     params: dict[str, float | int | str | bool | None] = {
         **cfg.params.model_dump(),
+        "seed": seed,
         "trial_id": trial_id,
     }
     return RunKey(
@@ -119,15 +138,22 @@ def build_key(
     )
 
 
-def _error_record(key: RunKey, started: datetime, raw: str | None = None) -> RunRecord:
+def _error_record(key: RunKey, started: datetime, reason: str, raw: str | None = None) -> RunRecord:
     return RunRecord(
         key=key,
         cache_key=cache_key(key),
         status="error",
         raw_response=raw,
+        error_reason=reason,
         started_at=started,
         finished_at=datetime.now(UTC),
     )
+
+
+def _version_problem(version: str) -> str | None:
+    if "@" not in version:
+        return f"model version {version!r} is not pinned (no @digest/revision/fingerprint)"
+    return None
 
 
 def execute_item(
@@ -142,97 +168,128 @@ def execute_item(
     trial_id: int,
     store: RunStore,
 ) -> ItemOutcome:
+    """Version resolution precedes the cache lookup (the key needs the pinned version), so a
+    resume while the server is down yields errors, not cache hits."""
     started = datetime.now(UTC)
+    attempt_id = uuid.uuid4().hex
+    tag = f"{model_cfg.name}/{item_id} trial {trial_id}"
+    seed = None if model_cfg.params.seed is None else model_cfg.params.seed + trial_id
     try:
         version = provider.resolve_model_version()
+        problem = _version_problem(version)
     except ProviderError as exc:
-        # No pinned version means no valid key and no call: the item is an error.
-        log.warning(
-            "%s/%s trial %d: cannot pin model version: %s", model_cfg.name, item_id, trial_id, exc
+        version, problem = "unpinned", f"cannot pin model version: {exc}"
+    if problem is not None:
+        log.warning("%s: %s", tag, problem)
+        key = build_key(
+            model_cfg, template, task, condition, item_id, fields, version, trial_id, seed
         )
-        key = build_key(model_cfg, template, task, condition, item_id, fields, "unpinned", trial_id)
-        return ItemOutcome(_error_record(key, started), cached=False, provider_calls=0)
-    key = build_key(model_cfg, template, task, condition, item_id, fields, version, trial_id)
+        return ItemOutcome(_error_record(key, started, problem), cached=False, provider_calls=0)
+    key = build_key(model_cfg, template, task, condition, item_id, fields, version, trial_id, seed)
     path = store.cache.path_for(key)
     try:
         hit = store.get(key)
     except CacheError as exc:
         log.warning("unreadable cache entry %s: %s", path, exc)
-        return ItemOutcome(_error_record(key, started), cached=False, provider_calls=0)
+        return ItemOutcome(
+            _error_record(key, started, f"unreadable cache entry: {exc}"),
+            cached=False,
+            provider_calls=0,
+        )
     if hit is not None:
         return ItemOutcome(hit, cached=True, provider_calls=0)
 
     system = _system_for(model_cfg, template, output_model)
     user = render(template, **fields)
     schema = output_model.model_json_schema()
-    calls: list[tuple[CallKind, ChatResponse]] = []
-    n_calls = 0
+    req_params = {} if seed is None else {"seed": seed}
+    calls: list[ChatResponse] = []
 
-    def call(kind: CallKind, user_msg: str) -> ChatResponse | None:
-        nonlocal n_calls
-        n_calls += 1
+    def call(kind: CallKind, user_msg: str) -> ChatResponse | str:
+        """Response, or the error text. Every completed call is ledgered at once."""
         try:
-            resp = provider.complete(ChatRequest(system=system, user=user_msg, json_schema=schema))
-        except ProviderError as exc:
-            log.warning(
-                "%s/%s trial %d: %s call failed: %s", model_cfg.name, item_id, trial_id, kind, exc
+            resp = provider.complete(
+                ChatRequest(system=system, user=user_msg, json_schema=schema, params=req_params)
             )
-            return None
-        calls.append((kind, resp))
+        except ProviderError as exc:
+            log.warning("%s: %s call failed: %s", tag, kind, exc)
+            return f"{kind} call failed: {exc}"
+        calls.append(resp)
+        store.ledger.append(
+            make_call_entry(
+                key,
+                model_cfg,
+                call_kind=kind,
+                attempt_id=attempt_id,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                latency_s=resp.latency_s,
+            )
+        )
         return resp
 
-    first = call("primary", user)
-    if first is None:
-        return ItemOutcome(_error_record(key, started), cached=False, provider_calls=n_calls)
-    raw = first.text
-    status: Literal["ok", "format_failure"] = "ok"
-    repaired = False
-    error = _validate(output_model, raw)
-    if error is not None:
-        second = call("repair", _repair_user(user, raw, error))
-        if second is None:
-            return ItemOutcome(
-                _error_record(key, started, raw), cached=False, provider_calls=n_calls
-            )
-        raw = second.text
-        if _validate(output_model, raw) is None:
-            repaired = True
-        else:
-            status = "format_failure"
+    def fail(reason: str, raw: str | None = None) -> ItemOutcome:
+        return ItemOutcome(
+            _error_record(key, started, reason, raw), cached=False, provider_calls=len(calls)
+        )
 
-    in_tok = sum(r.input_tokens for _, r in calls)
-    out_tok = sum(r.output_tokens for _, r in calls)
+    first = call("primary", user)
+    if isinstance(first, str):
+        return fail(first)
+    final = first
+    verdict = _judge(first, output_model)
+    if verdict.status == "format_failure" and not verdict.terminal:
+        second = call("repair", _repair_user(user, first.text, verdict.validation_error or ""))
+        if isinstance(second, str):
+            return fail(second, first.text)
+        final = second
+        verdict = _judge(second, output_model)
+        verdict = _Verdict(verdict.status, verdict.reason, True, verdict.validation_error)
+    status = verdict.status
+    repaired = status == "ok" and final is not first
+    in_tok = sum(r.input_tokens for r in calls)
+    out_tok = sum(r.output_tokens for r in calls)
     record = RunRecord(
         key=key,
         cache_key=cache_key(key),
         status=status,
-        raw_response=raw,
+        raw_response=final.text,
         repaired=repaired,
         input_tokens=in_tok,
         output_tokens=out_tok,
         cost_usd=compute_cost(model_cfg, in_tok, out_tok),
+        error_reason=verdict.reason,
         started_at=started,
         finished_at=datetime.now(UTC),
     )
-    entries: list[LedgerEntry] = [
-        make_entry(
-            record,
-            model_cfg,
-            call_kind=kind,
-            input_tokens=r.input_tokens,
-            output_tokens=r.output_tokens,
-            latency_s=r.latency_s,
-        )
-        for kind, r in calls
-    ]
     try:
-        store.record_new(record, model_cfg, entries)
+        store.cache.put(record)  # False: an identical record was stored concurrently
     except CacheError as exc:
         # A different record already exists for this key: nondeterminism or an upstream bug.
-        # Never overwrite; this item is an error, the batch carries on.
+        # Never overwrite; this item is an error, the batch carries on. Calls are ledgered.
         log.warning("cache conflict at %s (not overwritten): %s", path, exc)
-        return ItemOutcome(_error_record(key, started, raw), cached=False, provider_calls=n_calls)
-    return ItemOutcome(record, cached=False, provider_calls=n_calls)
+        return fail(f"cache conflict: a different record exists at {path}", final.text)
+    return ItemOutcome(record, cached=False, provider_calls=len(calls))
+
+
+@dataclass(frozen=True)
+class _Verdict:
+    status: Literal["ok", "format_failure", "refusal"]
+    reason: str | None = None
+    terminal: bool = False  # no repair should follow
+    validation_error: str | None = None
+
+
+def _judge(resp: ChatResponse, output_model: type[BaseModel]) -> _Verdict:
+    if resp.refusal is not None or resp.finish_reason == "content_filter":
+        return _Verdict("refusal", resp.refusal or "finish_reason=content_filter", True)
+    error = _validate(output_model, resp.text)
+    if error is None:
+        return _Verdict("ok")
+    if resp.finish_reason == "length":
+        log.warning("output truncated (finish_reason=length); not repairing")
+        return _Verdict("format_failure", "finish_reason=length: output truncated", True, error)
+    return _Verdict("format_failure", f"invalid output: {error}", False, error)
 
 
 def run_item(
@@ -275,6 +332,12 @@ def run_batch(
 ) -> BatchSummary:
     """Items x trials, sequentially. Resumable (cache hits cost no calls); an item's error never
     aborts the batch."""
+    if trials > 1 and (model_cfg.params.temperature == 0 or model_cfg.params.seed is None):
+        raise TrialConfigError(
+            f"{model_cfg.name}: {trials} trials need temperature > 0 and a seed; otherwise they "
+            f"are identical copies (temperature={model_cfg.params.temperature}, "
+            f"seed={model_cfg.params.seed})"
+        )
     summary = BatchSummary()
     total = len(items) * trials
     for item in items:
@@ -297,6 +360,8 @@ def run_batch(
             summary.cached += out.cached
             summary.new += not out.cached
             summary.provider_calls += out.provider_calls
+            if out.record.status == "error":
+                summary.errors.append((item.item_id, trial, out.record.error_reason or "unknown"))
             if progress is not None:
                 tag = "cached" if out.cached else "new"
                 progress(

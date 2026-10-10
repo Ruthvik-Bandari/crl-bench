@@ -11,7 +11,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
@@ -376,6 +376,12 @@ class ExtractionOutput(_Model):
         description="One sentence on why nothing could be extracted (unreadable or not a CRL).",
     )
 
+    @field_validator("abstain_reason", mode="before")
+    @classmethod
+    def _blank_abstain_is_none(cls, v: object) -> object:
+        """Local models emit "" for "no reason"; that means None."""
+        return None if isinstance(v, str) and not v.strip() else v
+
 
 class GuidanceReference(_Model):
     reference: NonEmptyStr = Field(
@@ -399,6 +405,12 @@ class ClassificationMappingOutput(_Model):
         description="One sentence on why not classifiable; needs confidence <= 0.2.",
     )
 
+    @field_validator("abstain_reason", mode="before")
+    @classmethod
+    def _blank_abstain_is_none(cls, v: object) -> object:
+        """Local models emit "" for "no reason"; that means None."""
+        return None if isinstance(v, str) and not v.strip() else v
+
     @model_validator(mode="after")
     def _distinct_categories(self) -> Self:
         if self.secondary_category == self.primary_category:
@@ -408,7 +420,7 @@ class ClassificationMappingOutput(_Model):
     @model_validator(mode="after")
     def _abstain_low_confidence(self) -> Self:
         if self.abstain_reason is not None and self.confidence > 0.2:
-            raise ValueError("confidence must be <= 0.2 when abstain_reason is set")
+            raise ValueError("abstain_reason is non-null, so confidence must be <= 0.2")
         return self
 
 
@@ -485,6 +497,7 @@ class RunRecord(_Model):
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
     cost_usd: float | None = Field(default=None, ge=0)
+    error_reason: str | None = None  # why status is error/refusal/format_failure, when known
     started_at: datetime
     finished_at: datetime
 

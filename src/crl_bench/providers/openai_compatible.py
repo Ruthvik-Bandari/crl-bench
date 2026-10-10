@@ -104,6 +104,7 @@ class OpenAICompatibleProvider:
             model_version=self._version_for(resp),
             latency_s=latency,
             finish_reason=choice.finish_reason,
+            refusal=getattr(choice.message, "refusal", None),
         )
 
     def _version_for(self, resp: Any) -> str:

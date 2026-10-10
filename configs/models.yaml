@@ -1,11 +1,13 @@
 # Model aliases. api_key_env is the NAME of an environment variable, never the key itself.
 # Local Ollama (dev + pilot, $0). Prices are omitted (None) for local models.
+# temperature 0.7 + seed (effective seed = seed + trial_id) makes repeated trials independent
+# yet reproducible. Run Ollama with OLLAMA_NUM_PARALLEL=1 so seeded sampling is deterministic.
 ollama-qwen2.5-14b:
   provider: openai_compatible
   base_url: http://localhost:11434/v1
   model: qwen2.5:14b
   api_key_env: null
-  params: {temperature: 0.0, max_tokens: 4096, seed: 0}
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
   timeout_s: 600
   max_retries: 2
   supports_json_schema: true
@@ -16,7 +18,7 @@ ollama-llama3.1-8b:
   base_url: http://localhost:11434/v1
   model: llama3.1:8b
   api_key_env: null
-  params: {temperature: 0.0, max_tokens: 4096, seed: 0}
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
   timeout_s: 600
   max_retries: 2
   supports_json_schema: true

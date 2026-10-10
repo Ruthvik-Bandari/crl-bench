@@ -15,8 +15,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from crl_bench.hashing import cache_key
 from crl_bench.providers.config import ModelConfig
-from crl_bench.schemas import RunRecord
+from crl_bench.schemas import RunKey, RunRecord
 
 DEFAULT_LEDGER_DIR = Path("runs/ledger")
 
@@ -32,6 +33,7 @@ class _Frozen(BaseModel):
 class LedgerEntry(_Frozen):
     cache_key: str
     call_kind: Literal["primary", "repair"] = "primary"
+    attempt_id: str = ""  # one execute_item invocation; separates retries of the same key
     model: str
     task: str
     input_tokens: int
@@ -63,34 +65,56 @@ def compute_cost(config: ModelConfig, input_tokens: int, output_tokens: int) -> 
     return input_tokens / 1e6 * price_in + output_tokens / 1e6 * price_out
 
 
+def make_call_entry(
+    key: RunKey,
+    config: ModelConfig,
+    *,
+    call_kind: Literal["primary", "repair"],
+    attempt_id: str,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    latency_s: float,
+) -> LedgerEntry:
+    in_tok = input_tokens or 0
+    out_tok = output_tokens or 0
+    return LedgerEntry(
+        cache_key=cache_key(key),
+        call_kind=call_kind,
+        attempt_id=attempt_id,
+        model=key.model,
+        task=key.task.value,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        tokens_missing=input_tokens is None or output_tokens is None,
+        latency_s=latency_s,
+        cost_usd=compute_cost(config, in_tok, out_tok),
+        recorded_at=datetime.now(UTC),
+    )
+
+
 def make_entry(
     record: RunRecord,
     config: ModelConfig,
     *,
     call_kind: Literal["primary", "repair"] = "primary",
+    attempt_id: str = "",
     input_tokens: int | None = None,
     output_tokens: int | None = None,
     latency_s: float | None = None,
 ) -> LedgerEntry:
-    """Entry for one call. Without overrides it describes the whole record (one primary call);
-    the runner passes the per-call figures to ledger a primary and a repair call separately."""
-    in_raw = record.input_tokens if input_tokens is None else input_tokens
-    out_raw = record.output_tokens if output_tokens is None else output_tokens
-    in_tok = in_raw or 0
-    out_tok = out_raw or 0
-    if latency_s is None:
-        latency_s = max((record.finished_at - record.started_at).total_seconds(), 0.0)
-    return LedgerEntry(
-        cache_key=record.cache_key,
+    """Entry describing a whole record (one primary call) unless per-call figures are given."""
+    return make_call_entry(
+        record.key,
+        config,
         call_kind=call_kind,
-        model=record.key.model,
-        task=record.key.task.value,
-        input_tokens=in_tok,
-        output_tokens=out_tok,
-        tokens_missing=in_raw is None or out_raw is None,
-        latency_s=latency_s,
-        cost_usd=compute_cost(config, in_tok, out_tok),
-        recorded_at=datetime.now(UTC),
+        attempt_id=attempt_id,
+        input_tokens=record.input_tokens if input_tokens is None else input_tokens,
+        output_tokens=record.output_tokens if output_tokens is None else output_tokens,
+        latency_s=(
+            max((record.finished_at - record.started_at).total_seconds(), 0.0)
+            if latency_s is None
+            else latency_s
+        ),
     )
 
 
@@ -118,9 +142,9 @@ class Ledger:
             os.close(fd)
 
     def entries(self) -> list[LedgerEntry]:
-        """All entries, deduped on (cache_key, call_kind): files sorted by name, then line
-        order. Duplicates must be identical except ``recorded_at``; otherwise ``LedgerError``."""
-        out: dict[tuple[str, str], LedgerEntry] = {}
+        """All entries, deduped on (cache_key, call_kind, attempt_id): files sorted by name, then
+        line order. Duplicates must be identical except ``recorded_at``, else ``LedgerError``."""
+        out: dict[tuple[str, str, str], LedgerEntry] = {}
         for path in sorted(self.directory.glob("ledger-*.jsonl")):
             with path.open(encoding="utf-8") as fh:
                 for n, line in enumerate(fh, 1):
@@ -130,12 +154,12 @@ class Ledger:
                         e = LedgerEntry.model_validate_json(line)
                     except ValidationError as exc:
                         raise LedgerError(f"{path}:{n}: invalid ledger line") from exc
-                    ident = (e.cache_key, e.call_kind)
+                    ident = (e.cache_key, e.call_kind, e.attempt_id)
                     first = out.setdefault(ident, e)
                     if first is not e and _essence(first) != _essence(e):
                         raise LedgerError(
                             f"{path}:{n}: conflicting duplicate ledger entry for "
-                            f"{e.cache_key} ({e.call_kind})"
+                            f"{e.cache_key} ({e.call_kind}, attempt {e.attempt_id!r})"
                         )
         return list(out.values())
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -16,11 +17,12 @@ from crl_bench.runs.runner import (
     REPAIR_INSTRUCTION,
     SCHEMA_HEADING,
     BatchItem,
+    TrialConfigError,
     run_batch,
     run_item,
 )
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import ClassificationMappingOutput, Condition, Task
+from crl_bench.schemas import ClassificationMappingOutput, Condition, ExtractionOutput, Task
 
 GOOD = json.dumps(
     {
@@ -39,7 +41,9 @@ VERSION = "fake:1b@sha256:abc123abc123"
 class FakeProvider:
     """Scripted provider: each reply is text or an exception to raise."""
 
-    def __init__(self, replies: list[str | Exception], *, version: str | Exception = VERSION):
+    def __init__(
+        self, replies: list[str | Exception | ChatResponse], *, version: str | Exception = VERSION
+    ):
         self.replies = list(replies)
         self.version = version
         self.requests: list[ChatRequest] = []
@@ -54,6 +58,8 @@ class FakeProvider:
         reply = self.replies.pop(0) if self.replies else GOOD
         if isinstance(reply, Exception):
             raise reply
+        if isinstance(reply, ChatResponse):
+            return reply
         return ChatResponse(
             text=reply,
             input_tokens=10,
@@ -70,6 +76,7 @@ def _cfg(**over: object) -> ModelConfig:
         "provider": "openai_compatible",
         "base_url": "http://x.invalid/v1",
         "model": "fake:1b",
+        "params": {"temperature": 0.7, "seed": 100},
     }
     return ModelConfig(**{**base, **over})  # type: ignore[arg-type]
 
@@ -101,7 +108,8 @@ def test_valid_first_answer_is_ok(tmp_path: Path) -> None:
     assert rec.key.prompt_sha256 == TEMPLATE.sha256
     assert rec.key.input_sha256 == sha256_text(canonical_json(FIELDS))
     assert rec.key.params["trial_id"] == 0
-    assert rec.key.params["temperature"] == 0.0
+    assert rec.key.params["temperature"] == 0.7
+    assert rec.key.params["seed"] == 100
     assert rec.input_tokens == 10
     assert store.get(rec.key) == rec
 
@@ -156,7 +164,7 @@ def test_provider_error_is_error_and_batch_continues(tmp_path: Path) -> None:
         progress=lines.append,
     )
     assert dict(s.by_status) == {"ok": 2, "error": 1}
-    assert (s.total, s.new, s.cached, s.provider_calls) == (3, 3, 0, 3)
+    assert (s.total, s.new, s.cached, s.provider_calls) == (3, 3, 0, 2)  # completed calls only
     assert len(lines) == 3
     assert "error" in lines[1]
     # the error was not cached, so a rerun retries only it
@@ -302,6 +310,159 @@ def test_cache_conflict_does_not_abort_batch(tmp_path: Path) -> None:
     assert dict(s.by_status) == {"error": 1, "ok": 1}
 
 
+def _resp(text: str = GOOD, **over: object) -> ChatResponse:
+    base: dict[str, object] = {
+        "text": text,
+        "input_tokens": 3,
+        "output_tokens": 4,
+        "model_version": VERSION,
+        "latency_s": 0.1,
+        "finish_reason": "stop",
+    }
+    return ChatResponse(**{**base, **over})  # type: ignore[arg-type]
+
+
+def _entries(root: Path):  # type: ignore[no-untyped-def]
+    return Ledger(root / "ledger").entries()
+
+
+def _batch(p: FakeProvider, store: RunStore, trials: int, cfg: ModelConfig | None = None):  # type: ignore[no-untyped-def]
+    return run_batch(
+        p,
+        cfg or _cfg(params={"temperature": 0.7, "seed": 100}),
+        TEMPLATE,
+        Task.T2_CLASSIFICATION,
+        Condition.CLOSED_BOOK,
+        [BatchItem("d1", FIELDS)],
+        ClassificationMappingOutput,
+        trials,
+        store,
+        progress=None,
+    )
+
+
+def test_trials_send_distinct_seeds_recorded_in_keys(tmp_path: Path) -> None:
+    store, p = RunStore(tmp_path), FakeProvider([])
+    _batch(p, store, 3)
+    assert [r.params["seed"] for r in p.requests] == [100, 101, 102]
+    recs = [json.loads(f.read_text()) for f in (tmp_path / "cache").glob("*/*.json")]
+    assert sorted(r["key"]["params"]["seed"] for r in recs) == [100, 101, 102]
+    assert sorted(r["key"]["trial_id"] for r in recs) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("params", [{"temperature": 0.0, "seed": 1}, {"temperature": 0.7}])
+def test_multi_trial_needs_temperature_and_seed(tmp_path: Path, params: dict[str, float]) -> None:
+    p = FakeProvider([])
+    with pytest.raises(TrialConfigError, match="trials"):
+        _batch(p, RunStore(tmp_path), 2, _cfg(params=params))
+    assert p.requests == []
+
+
+def test_single_trial_at_temperature_zero_is_allowed(tmp_path: Path) -> None:
+    s = _batch(FakeProvider([GOOD]), RunStore(tmp_path), 1, _cfg(params={"temperature": 0.0}))
+    assert s.by_status["ok"] == 1
+
+
+def test_no_seed_sends_no_seed_param(tmp_path: Path) -> None:
+    p = FakeProvider([GOOD])
+    _batch(p, RunStore(tmp_path), 1, _cfg(params={"temperature": 0.0}))
+    assert p.requests[0].params == {}
+
+
+def test_abstain_empty_string_payload_validates() -> None:
+    payload = json.dumps(
+        {
+            "primary_category": "product_quality",
+            "confidence": 1,
+            "references": [{"reference": "ICH Q1A(R2)"}, {"reference": "21 CFR 211.166"}],
+            "secondary_category": None,
+            "abstain_reason": "",
+        }
+    )
+    out = ClassificationMappingOutput.model_validate_json(payload)
+    assert out.abstain_reason is None
+    assert (
+        ExtractionOutput.model_validate({"deficiencies": [], "abstain_reason": "  "}).abstain_reason
+        is None
+    )
+    with pytest.raises(ValueError, match="abstain_reason is non-null, so confidence must be"):
+        ClassificationMappingOutput.model_validate_json(payload.replace('""', '"x"'))
+
+
+def test_repair_error_ledgers_the_primary(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    rec = _run(FakeProvider([BAD, ProviderError("boom")]), store)
+    assert rec.status == "error"
+    assert "repair call failed" in (rec.error_reason or "")
+    assert [e.call_kind for e in _entries(tmp_path)] == ["primary"]
+
+
+def test_primary_error_ledgers_nothing_then_resume_new_attempt(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    _run(FakeProvider([BAD, ProviderError("boom")]), store)
+    ok = _run(FakeProvider([BAD, GOOD]), store)  # resume: same key, new attempt
+    assert ok.status == "ok"
+    entries = _entries(tmp_path)
+    assert [e.call_kind for e in entries] == ["primary", "primary", "repair"]
+    assert len({e.attempt_id for e in entries}) == 2
+
+
+def test_cache_conflict_ledgers_its_calls(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    _run(FakeProvider([GOOD]), store)
+    real_get = store.cache.get
+    n = {"n": 0}
+
+    def once_missing(key):  # type: ignore[no-untyped-def]
+        n["n"] += 1
+        return None if n["n"] == 1 else real_get(key)
+
+    store.cache.get = once_missing  # type: ignore[method-assign]
+    rec = _run(FakeProvider([GOOD.replace("0.7", "0.6")]), store)
+    assert rec.status == "error"
+    assert "cache conflict" in (rec.error_reason or "")
+    assert len(_entries(tmp_path)) == 2
+
+
+def test_batch_summary_lists_error_reasons(tmp_path: Path) -> None:
+    s = _batch(FakeProvider([ProviderError("kaput")]), RunStore(tmp_path), 1)
+    assert s.errors == [("d1", 0, "primary call failed: kaput")]
+
+
+@pytest.mark.parametrize("version", ["Qwen/Qwen3-8B", "qwen2.5:14b"])
+def test_unqualified_version_is_error_and_no_call(tmp_path: Path, version: str) -> None:
+    p = FakeProvider([GOOD], version=version)
+    rec = _run(p, RunStore(tmp_path))
+    assert rec.status == "error"
+    assert "not pinned" in (rec.error_reason or "")
+    assert p.requests == []
+
+
+@pytest.mark.parametrize(
+    "resp", [_resp("I cannot help", refusal="policy"), _resp("", finish_reason="content_filter")]
+)
+def test_refusal_is_cached_without_repair(tmp_path: Path, resp: ChatResponse) -> None:
+    store, p = RunStore(tmp_path), FakeProvider([resp])
+    rec = _run(p, store)
+    assert rec.status == "refusal"
+    assert rec.error_reason
+    assert len(p.requests) == 1
+    assert store.get(rec.key) == rec
+
+
+def test_truncated_output_is_format_failure_without_repair(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store, p = RunStore(tmp_path), FakeProvider([_resp('{"primary_cat', finish_reason="length")])
+    with caplog.at_level(logging.WARNING):
+        rec = _run(p, store)
+    assert rec.status == "format_failure"
+    assert "finish_reason=length" in (rec.error_reason or "")
+    assert len(p.requests) == 1
+    assert "finish_reason=length" in caplog.text
+    assert store.get(rec.key) == rec
+
+
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("CRL_BENCH_LIVE") != "1", reason="set CRL_BENCH_LIVE=1")
 def test_live_ollama_t2t3_item(tmp_path: Path) -> None:
@@ -356,6 +517,39 @@ def test_live_ollama_t2t3_item(tmp_path: Path) -> None:
     print("raw_response:", rec.raw_response)
     print("rerun provider calls:", calls["n"], "same record:", again == rec)
     assert rec.status in {"ok", "format_failure"}
-    assert rec.key.model_version == "qwen2.5:14b@sha256:7cdf5a0187d5"
+    assert re.search(r"@sha256:[0-9a-f]{12}$", rec.key.model_version)
     assert calls["n"] == 0
     assert again == rec
+
+
+@pytest.mark.live
+@pytest.mark.skipif(os.environ.get("CRL_BENCH_LIVE") != "1", reason="set CRL_BENCH_LIVE=1")
+def test_live_ollama_three_trials(tmp_path: Path) -> None:
+    from crl_bench.providers.config import load_models
+    from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
+
+    cfg = load_models(Path(__file__).resolve().parents[2] / "configs" / "models.yaml")[
+        "ollama-qwen2.5-14b"
+    ]
+    store = RunStore(tmp_path)
+    item = BatchItem("live-3", {"deficiency_text": "SYNTHETIC: stability data are inadequate."})
+    with OpenAICompatibleProvider(cfg) as provider:
+        summary = run_batch(
+            provider,
+            cfg,
+            TEMPLATE,
+            Task.T2_CLASSIFICATION,
+            Condition.CLOSED_BOOK,
+            [item],
+            ClassificationMappingOutput,
+            3,
+            store,
+        )
+    recs = sorted(
+        (json.loads(f.read_text()) for f in (tmp_path / "cache").glob("*/*.json")),
+        key=lambda r: r["key"]["trial_id"],
+    )
+    for r in recs:
+        print("trial", r["key"]["trial_id"], "seed", r["key"]["params"]["seed"], r["status"])
+    print("summary:", dict(summary.by_status), "errors:", summary.errors)
+    assert [r["key"]["params"]["seed"] for r in recs] == [0, 1, 2]

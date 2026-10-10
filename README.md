@@ -55,6 +55,17 @@ check **by design**: the command stops before writing anything, and the fix is a
 re-freeze (delete the meta, rebuild, review the changed rows, record it in `protocols/decisions.md`),
 never an overwrite. A missing input prints one line naming the command that produces it.
 
+## Running models (trials, seeds, pinning)
+
+- Trials are independent samples: the effective seed is `params.seed + trial_id`, recorded in the
+  run key and sent with each request. Configs need `temperature > 0` and a seed for `trials > 1`
+  (`run_batch` refuses otherwise).
+- HPC / local Ollama: start the server with `OLLAMA_NUM_PARALLEL=1` so seeded sampling is
+  reproducible.
+- A model version must be pinned (`name@sha256:...`, a revision, or a fingerprint) before any
+  call. Version resolution happens before the cache lookup, so resuming with the server down
+  yields `error` records rather than cache hits; errors are not cached and are retried on resume.
+
 ## Layout
 ```
 src/crl_bench/   schemas (source of truth), hashing, CLI; pipeline stages land here

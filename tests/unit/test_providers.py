@@ -368,6 +368,17 @@ def test_none_content_becomes_empty_text() -> None:
     assert resp.finish_reason == "length"
 
 
+def test_refusal_is_captured() -> None:
+    choice = {
+        "index": 0,
+        "message": {"role": "assistant", "content": None, "refusal": "I can't help"},
+        "finish_reason": "stop",
+    }
+    resp = _provider(lambda _r: httpx2.Response(200, json=_ok(choices=[choice]))).complete(REQ)
+    assert resp.refusal == "I can't help"
+    assert _provider(lambda _r: httpx2.Response(200, json=_ok())).complete(REQ).refusal is None
+
+
 def test_shipped_models_yaml_loads() -> None:
     models = load_models(MODELS_YAML)
     assert set(models) == {"ollama-qwen2.5-14b", "ollama-llama3.1-8b"}

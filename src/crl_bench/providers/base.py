@@ -33,6 +33,7 @@ class ChatResponse(_Frozen):
     model_version: str
     latency_s: float
     finish_reason: str | None
+    refusal: str | None = None
 
 
 class Provider(Protocol):

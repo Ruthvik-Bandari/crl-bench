@@ -82,9 +82,9 @@ def web(calls: list[str] | None = None, approved: bytes = APPROVED_ZIP) -> Opene
     return fake_web({A_URL: approved, U_URL: UNAPPROVED_ZIP}, [] if calls is None else calls)
 
 
-def seed_letters(manifests: Path) -> None:
+def seed_letters(manifests: Path, letters: list[LetterRecord] = LETTERS) -> None:
     path = manifests / f"openfda-crl-{EXPORT}.jsonl"
-    write_jsonl(path, LETTERS)
+    write_jsonl(path, letters)
     meta = SnapshotMeta(
         source="openfda_crl",
         export_date=EXPORT,
@@ -92,8 +92,8 @@ def seed_letters(manifests: Path) -> None:
         archive_sha256="0" * 64,
         archive_bytes=1,
         downloaded_at=datetime(2026, 10, 7, tzinfo=UTC),
-        record_count=len(LETTERS),
-        included_count=len(LETTERS),
+        record_count=len(letters),
+        included_count=len(letters),
         manifest_sha256=sha256_bytes(path.read_bytes()),
     )
     (manifests / f"openfda-crl-{EXPORT}.meta.json").write_text(meta.model_dump_json())
@@ -202,3 +202,66 @@ def test_pdf_record_round_trips() -> None:
         letter_ids=[],
     )
     assert PdfRecord.model_validate_json(record.model_dump_json()) == record
+
+
+def test_forged_header_sizes_cannot_bypass_archive_cap(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw, manifests = dirs
+    real = pdfs._pdf_members
+    monkeypatch.setattr(pdfs, "MAX_ARCHIVE_BYTES", 10**9)  # header pre-check sees a small total
+    monkeypatch.setattr(pdfs, "_pdf_members", real)
+    monkeypatch.setattr(
+        pdfs,
+        "_pdf_members",
+        lambda zf: (real(zf), monkeypatch.setattr(pdfs, "MAX_ARCHIVE_BYTES", 20))[0],
+    )  # then the cap drops, as if headers had lied about sizes
+    with pytest.raises(SnapshotError, match="archive exceeds"):
+        ingest_pdfs(raw, manifests, EXPORT, opener=web())
+    assert not list(raw.rglob("*.pdf"))
+    assert not pdf_manifest_paths(manifests, EXPORT)[0].exists()
+
+
+def test_header_total_over_cap_is_refused_early(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw, manifests = dirs
+    monkeypatch.setattr(pdfs, "MAX_ARCHIVE_BYTES", 20)
+    with pytest.raises(SnapshotError, match="exceeds"):
+        ingest_pdfs(raw, manifests, EXPORT, opener=web())
+    assert not list(raw.rglob("*.pdf"))
+
+
+def test_changed_bytes_between_passes_are_refused(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw, manifests = dirs
+    real = pdfs._read_member
+    calls = {"n": 0}
+
+    def flaky(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+        calls["n"] += 1
+        data = real(zf, info)
+        return data if calls["n"] <= 4 else data + b"x"  # 4 PDFs in first pass
+
+    monkeypatch.setattr(pdfs, "_read_member", flaky)
+    with pytest.raises(SnapshotError, match="changed between read passes"):
+        ingest_pdfs(raw, manifests, EXPORT, opener=web())
+    assert not list(raw.rglob("*.pdf"))
+
+
+def test_corrupted_stored_pdf_is_rewritten(dirs: tuple[Path, Path]) -> None:
+    raw, manifests = dirs
+    ingest_pdfs(raw, manifests, EXPORT, opener=web())
+    stored = raw / "openfda-crl-pdfs" / "approved" / f"{sha256_bytes(b'%PDF multi')}.pdf"
+    stored.write_bytes(b"corrupt")
+    ingest_pdfs(raw, manifests, EXPORT, opener=web())
+    assert stored.read_bytes() == b"%PDF multi"
+
+
+def test_changed_letters_manifest_is_refused_for_frozen_snapshot(dirs: tuple[Path, Path]) -> None:
+    raw, manifests = dirs
+    ingest_pdfs(raw, manifests, EXPORT, opener=web())
+    seed_letters(manifests, [*LETTERS, letter("l-z", SourceArchive.APPROVED, "zzz.pdf")])
+    with pytest.raises(SnapshotError, match="letters manifest changed"):
+        ingest_pdfs(raw, manifests, EXPORT, opener=web())

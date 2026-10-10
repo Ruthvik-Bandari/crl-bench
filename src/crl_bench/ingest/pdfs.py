@@ -17,8 +17,8 @@ from urllib.parse import urlparse
 
 from crl_bench.hashing import sha256_bytes, sha256_file, sha256_text
 from crl_bench.ingest.download import Opener, download, https_open
-from crl_bench.ingest.openfda import _jsonl, manifest_paths
-from crl_bench.ingest.snapshot import SnapshotError, guard_frozen, write_snapshot
+from crl_bench.ingest.openfda import manifest_paths
+from crl_bench.ingest.snapshot import SnapshotError, guard_frozen, to_jsonl, write_snapshot
 from crl_bench.io import atomic_write_bytes
 from crl_bench.schemas import (
     LetterRecord,
@@ -134,6 +134,7 @@ def ingest_pdfs(
         got = download(url, zip_path, expected_sha256=expected, opener=opener)
         with zipfile.ZipFile(got.path) as zf:
             members, non_pdf = _pdf_members(zf)
+            total = 0
             for info in members:
                 name = PurePosixPath(info.filename).name
                 if not name:
@@ -142,6 +143,11 @@ def ingest_pdfs(
                     raise SnapshotError(f"duplicate PDF name {name!r} in {archive.value} archive")
                 seen.add((archive, name))
                 data = _read_member(zf, info)
+                total += len(data)
+                if total > MAX_ARCHIVE_BYTES:
+                    raise SnapshotError(
+                        f"{archive.value} archive exceeds {MAX_ARCHIVE_BYTES} bytes"
+                    )
                 sha = sha256_bytes(data)
                 records.append(
                     PdfRecord(
@@ -165,18 +171,26 @@ def ingest_pdfs(
         )
 
     records.sort(key=lambda r: (r.source_archive.value, r.file_name))
-    manifest_text = _jsonl(records)
+    manifest_text = to_jsonl(records)
     manifest_sha = sha256_text(manifest_text)
     if previous is not None and previous.letters_manifest_sha256 != letters_sha:
         raise SnapshotError("letters manifest changed since the PDF snapshot was frozen")
-    guard_frozen(previous.manifest_sha256 if previous else None, manifest_sha, meta_path)
+    guard_frozen(
+        previous.manifest_sha256 if previous else None,
+        manifest_sha,
+        meta_path,
+        f"PDF snapshot for letters export {letters_export}",
+    )
 
     for zip_path, items in pending.items():
         with zipfile.ZipFile(zip_path) as zf:
             for target, info in items:
                 if target.is_file() and sha256_file(target) == target.stem:
                     continue
-                atomic_write_bytes(target, _read_member(zf, info))
+                data = _read_member(zf, info)
+                if sha256_bytes(data) != target.stem:
+                    raise SnapshotError(f"{info.filename!r}: bytes changed between read passes")
+                atomic_write_bytes(target, data)
 
     meta = previous or PdfSnapshotMeta(
         source="openfda_crl_pdfs",

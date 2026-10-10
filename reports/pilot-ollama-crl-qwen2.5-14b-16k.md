@@ -30,18 +30,18 @@ none
 
 ## Letters
 
-| letter_id | archive | text_source | chars | pages | T1 status | deficiencies | verbatim (exact) | verbatim (whitespace-normalized) | max input tokens |
-|---|---|---|---|---|---|---|---|---|---|
-| crl-bla761148-20210803 | approved | pdf | 7471 | 6 | ok | 2 | 0 | 2 | 2127 |
-| crl-bla761308-20260709 | unapproved | pdf | 6524 | 5 | ok | 5 | 1 | 5 | 1939 |
-| crl-bla761427-20251212 | unapproved | pdf | 7926 | 5 | ok | 1 | 0 | 1 | 2439 |
-| crl-bla761451-20251010 | unapproved | pdf | 4185 | 4 | ok | 3 | 0 | 1 | 1414 |
-| crl-nda204311-20190806 | approved | openfda | 5831 | - | ok | 4 | 0 | 3 | 1903 |
-| crl-nda210605-20180517 | approved | openfda | 23027 | - | ok | 11 | 0 | 6 | 5818 |
-| crl-nda210875-20190129 | approved | pdf | 16224 | 8 | ok | 4 | 0 | 3 | 4186 |
-| crl-nda214581-20210212 | approved | pdf | 7143 | 6 | ok | 4 | 0 | 4 | 2112 |
-| crl-nda215029-20240711 | unapproved | pdf | 6358 | 6 | ok | 3 | 0 | 3 | 1900 |
-| crl-nda215291-20240117 | unapproved | pdf | 7869 | 5 | ok | 2 | 0 | 2 | 2190 |
+| letter_id | archive | text_source | chars | pages | T1 status | deficiencies | tier 1 exact | tier 2 whitespace | tier 3 fuzzy | no match | max input tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| crl-bla761148-20210803 | approved | pdf | 7471 | 6 | ok | 2 | 0 | 2 | 0 | 0 | 2127 |
+| crl-bla761308-20260709 | unapproved | pdf | 6524 | 5 | ok | 5 | 1 | 4 | 0 | 0 | 1939 |
+| crl-bla761427-20251212 | unapproved | pdf | 7926 | 5 | ok | 1 | 0 | 1 | 0 | 0 | 2439 |
+| crl-bla761451-20251010 | unapproved | pdf | 4185 | 4 | ok | 3 | 0 | 1 | 2 | 0 | 1414 |
+| crl-nda204311-20190806 | approved | openfda | 5831 | - | ok | 4 | 0 | 3 | 0 | 1 | 1903 |
+| crl-nda210605-20180517 | approved | openfda | 23027 | - | ok | 11 | 0 | 6 | 5 | 0 | 5818 |
+| crl-nda210875-20190129 | approved | pdf | 16224 | 8 | ok | 4 | 0 | 3 | 1 | 0 | 4186 |
+| crl-nda214581-20210212 | approved | pdf | 7143 | 6 | ok | 4 | 0 | 4 | 0 | 0 | 2112 |
+| crl-nda215029-20240711 | unapproved | pdf | 6358 | 6 | ok | 3 | 0 | 3 | 0 | 0 | 1900 |
+| crl-nda215291-20240117 | unapproved | pdf | 7869 | 5 | ok | 2 | 0 | 2 | 0 | 0 | 2190 |
 
 - deficiencies per letter (trial 0, letters with a valid T1): mean 3.90, median 3.50, min 1.00, max 11.00
 - letters with zero deficiencies: 0; with an abstain_reason: 0
@@ -49,8 +49,20 @@ none
 
 ## Extraction quality: verbatim quotes
 
-- exact substring of the letter text: 2.6% (1/39)
-- after whitespace normalization: 76.9% (30/39)
+Each quote is matched against the letter text in tiers: 1 exact substring; 2 equal after
+whitespace normalization (span mapped back to the original); 3 fuzzy, equal only after
+repairing a known artifact; no match. **Verbatim means tier 1 or 2** (one contiguous
+span of the letter, up to whitespace). Tier 3 flags: ellipsis (text skipped with an
+ellipsis),
+header_stitch (a page header or footer such as a Reference ID or page number),
+redaction_drop (a FOIA marker dropped), escape_artifact (a literal backslash-n).
+
+- quotes: 39
+- tier 1 exact: 2.6% (1/39)
+- tier 2 whitespace-normalized: 74.4% (29/39)
+- **verbatim (tiers 1-2): 76.9% (30/39)**
+- tier 3 fuzzy: 20.5% (8/39); no match: 2.6% (1/39)
+- flags (tier 3 and no match; a quote can carry several): ellipsis 3, header_stitch 2, redaction_drop 1, escape_artifact 2
 
 ## T2+T3 closed-book
 
@@ -74,28 +86,36 @@ none
 
 ## References (model-produced, resolved on each letter's date)
 
-- references emitted: 83; resolved citations: 83 (9 via `resolve_text`, because `resolve_all` found no citation in a bare title)
-- `resolved` counts exclude CFR "paragraph not checked", which is its own column (the section exists but the paragraph was not verified).
+- reference strings emitted: 83; citation rows: 83 (a string can give zero or several rows; these are row counts, not counts of references that resolved). 9 rows come from `resolve_text`, used when `resolve_all` finds no citation in a bare title.
+- CFR "paragraph not checked" (the section exists, its paragraph was not verified) is its own column, not part of `resolved`.
+- `unverifiable`: a closed-book FDA guidance title, or an ICH code, that is not in the catalog. The guidance catalog is current-only and the model is closed-book, so such a string may be invented, a paraphrase of a real title, generic, or real but withdrawn; only the human audit (`annotation/pilot-reference-audit.csv`) can tell. Automated `verified_invalid` covers only CFR sections and ICH codes beyond the family range.
 
-| kind | resolved | resolved, paragraph not checked (CFR) | ambiguous | unresolved | verified_invalid | total |
-|---|---|---|---|---|---|---|
-| cfr | 40 | 3 | 0 | 2 | 1 | 46 |
-| ich | 17 | 0 | 0 | 3 | 0 | 20 |
-| fda_guidance | 0 | 0 | 0 | 17 | 0 | 17 |
-| statute | 0 | 0 | 0 | 0 | 0 | 0 |
+| kind | resolved | resolved, paragraph not checked (CFR) | ambiguous | unresolved | unverifiable | verified_invalid | rows |
+|---|---|---|---|---|---|---|---|
+| cfr | 40 | 3 | 0 | 2 | 0 | 1 | 46 |
+| ich | 17 | 0 | 0 | 0 | 3 | 0 | 20 |
+| fda_guidance | 0 | 0 | 0 | 0 | 17 | 0 | 17 |
+| statute | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Automated flags (rows; a flag does not decide validity):
+
+- copied_from_input: 6 (the reference string occurs in the deficiency text given to the model)
+- code_title_mismatch: 3 (a "CODE: title" string whose title has difflib similarity < 0.5 to the catalog title)
+- post_dated: not checkable; the ICH catalog records no publication dates
 
 ## Cost, latency, tokens
 
 - ledgered calls for these runs: 49 (primary 49, repair 0)
+- percentiles use linear interpolation between order statistics
 - latency per call: p50 4.7s, p95 32.7s
   - T1: 10 calls, p50 25.5s, p95 97.5s
-  - T2: 39 calls, p50 4.1s, p95 6.1s
+  - T2+T3: 39 calls, p50 4.1s, p95 6.1s
 - total tokens: input 56076, output 9462
 - cost: $0.00
 - max input tokens, T1: 5818 against the limit 12288 (window 16384 - max_tokens 4096)
-- max input tokens, T2: 979 against the limit 15360 (window 16384 - max_tokens 1024)
+- max input tokens, T2+T3: 979 against the limit 15360 (window 16384 - max_tokens 1024)
 
 ## Verdict
 
-- T1 first-attempt schema pass: PASS
-- T2+T3 first-attempt schema pass: PASS
+- T1 first-attempt schema pass: PASS (0 errors excluded)
+- T2+T3 first-attempt schema pass: PASS (0 errors excluded)

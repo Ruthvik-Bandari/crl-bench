@@ -16,7 +16,8 @@ runs your command, and always stops the server (an `EXIT` trap).
 
 Also set `--time` and `--mem` in the header. Edit the `#SBATCH` lines directly (SLURM reads them
 before the shell runs, so they cannot use variables). The script refuses to start while a
-`<PLACEHOLDER>` is left in `SCRATCH` or `APPTAINER_IMAGE`.
+`<PLACEHOLDER>` is left in `SCRATCH` or `APPTAINER_IMAGE`. `tests/unit/test_sbatch.py` exercises
+the script with stub `apptainer` and `curl` programs.
 
 ## 2. Build or pull the vLLM image (once)
 
@@ -44,27 +45,44 @@ Copy the (git-ignored) letter text over from your laptop: `data/interim/letters/
 
 Uncomment and adjust the `vllm-*` example in `configs/models.yaml`:
 
-- `base_url: http://localhost:8000/v1` (the job serves on `$PORT`, default 8000)
-- `model` is the Hugging Face id passed to `vllm serve`
-- `revision`: pin the Hugging Face commit. A model version must be pinned (`model@revision`)
-  or the runner refuses to call it.
-- `context_window`: set it to vLLM's `--max-model-len` (pass it via `VLLM_ARGS`) so a prompt that
-  would be truncated is reported as an error instead.
+- `base_url: http://localhost:8000/v1`. The job serves on `$PORT` (default 8000) and **refuses to
+  start unless that port equals the port in the `base_url` of `MODEL_ALIAS`'s entry** (it parses
+  `configs/models.yaml` with Python and PyYAML; set `PYTHON` to an interpreter that has `yaml`,
+  for example the project's `.venv/bin/python`).
+- `model` is the Hugging Face id passed to `vllm serve`.
+- `revision`: the Hugging Face commit sha. **`REVISION` is required**: the job runs
+  `vllm serve "$MODEL" --revision "$REVISION"`, and the runner needs the same value in
+  `models.yaml` to build a pinned version (`model@revision`); an unpinned model is refused.
+- `context_window`: set it to vLLM's `--max-model-len` (pass `VLLM_ARGS='--max-model-len 16384'`)
+  so a prompt that would be truncated is reported as an error instead.
 - `supports_json_schema`: verify per server before enabling it.
 - Seeds: vLLM honours a per-request `seed`, and the runner sends `seed + trial_id` on every
   request, so multi-trial runs are independent and reproducible. Keep `temperature` at 0.7 for
   `trials > 1` (the runner refuses temperature 0 with several trials).
 
+Compute nodes often have no internet. Download the model once on a node that does (this fills
+`$HF_HOME`), then submit jobs with `HF_HUB_OFFLINE=1` in the environment so vLLM and the
+Hugging Face libraries never try the network:
+
+```bash
+HF_HOME=$SCRATCH/hf huggingface-cli download <HF_MODEL_ID> --revision <HF_COMMIT_SHA>
+```
+
 ## 5. Submit
 
 ```bash
-sbatch --export=ALL,MODEL=<HF_MODEL_ID>,CMD='uv run crl-bench pilot --model <ALIAS>' \
-  scripts/slurm/vllm_serve_and_run.sbatch
+sbatch --export=ALL,MODEL=<HF_MODEL_ID>,REVISION=<HF_COMMIT_SHA>,MODEL_ALIAS=<ALIAS>,HF_HUB_OFFLINE=1,\
+CMD='uv run crl-bench pilot --model <ALIAS>' scripts/slurm/vllm_serve_and_run.sbatch
 ```
 
-Variables: `MODEL` and `CMD` (required), `PORT` (8000), `APPTAINER_IMAGE`
-(`$SCRATCH/vllm-openai.sif`), `READY_TIMEOUT_S` (900), `VLLM_ARGS` (extra `vllm serve` flags,
-e.g. `--max-model-len 16384`), `HF_HOME` (`$SCRATCH/hf`).
+Required variables: `MODEL`, `REVISION`, `MODEL_ALIAS`, `CMD`. Optional: `PORT` (8000),
+`APPTAINER_IMAGE` (`$SCRATCH/vllm-openai.sif`), `READY_TIMEOUT_S` (900), `VLLM_ARGS` (extra
+`vllm serve` flags), `HF_HOME` (`$SCRATCH/hf`), `WORKDIR` (`$SCRATCH/work/<jobid>`), `PYTHON`.
+
+The job rsyncs the repository (without `.git`, `.venv` and `runs/`) into `WORKDIR` and runs `CMD`
+there, so the cache, ledger and reports land on scratch, not in your home directory. The server
+is stopped on every exit path: success, `CMD` failure (its exit status is the job's), readiness
+timeout, `scancel` and time limit (SIGTERM, exit 143).
 
 ## 6. Monitor
 
@@ -75,15 +93,17 @@ tail -f $SCRATCH/vllm-<JOBID>.log    # the vLLM server log
 scancel <JOBID>                      # the trap still stops the server
 ```
 
-Runs are resumable: the response cache is keyed by model, version, prompt hash, input and trial,
-so resubmitting the same `CMD` after a timeout only makes the missing calls.
+Runs are resumable: the response cache is keyed by model, version, prompt hash, input and trial.
+To resume, copy the earlier `runs/` into the new working copy (or set `WORKDIR` to the same
+directory) and resubmit the same `CMD`; only the missing calls are made.
 
-## 7. Copy `runs/` back
+## 7. Copy results back
 
-`runs/` (cache and ledger) is git-ignored. From your laptop:
+`runs/` (cache and ledger) is git-ignored. The job's results are in `$WORKDIR`; from your laptop:
 
 ```bash
-rsync -av <LOGIN_HOST>:crl-bench/runs/ runs/
+rsync -av <LOGIN_HOST>:<SCRATCH_PATH>/work/<JOBID>/runs/ runs/
+rsync -av <LOGIN_HOST>:<SCRATCH_PATH>/work/<JOBID>/reports/ reports/
 ```
 
 Records are content-addressed and never overwritten, and the ledger has one file per writer, so

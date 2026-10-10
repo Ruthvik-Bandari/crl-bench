@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import re
 from datetime import date
@@ -10,12 +11,15 @@ import pytest
 from crl_bench.pilot import (
     Candidate,
     SelectionError,
+    gold_letters,
     percentile,
+    reference_rows,
     render_report,
     run_pilot,
     select_letters,
     selection_payload,
 )
+from crl_bench.pilot_refs import AUDIT_COLUMNS, write_reference_audit
 from crl_bench.providers.base import ChatRequest, ChatResponse
 from crl_bench.providers.config import ModelConfig
 from crl_bench.references.resolve import Catalogs
@@ -75,7 +79,7 @@ def test_selection_varies_with_seed_and_fails_loudly() -> None:
 def test_selection_payload_has_no_text() -> None:
     chosen = select_letters(_cands(), 10, 7)
     payload = selection_payload(chosen, 10, 7, "2026-10-05")
-    assert set(payload) == {"export", "seed", "n", "criteria", "counts", "letter_ids"}
+    assert set(payload) == {"export", "seed", "n", "criteria", "counts", "letter_ids", "strata"}
     assert payload["letter_ids"] == [c.letter_id for c in chosen]
 
 
@@ -114,7 +118,8 @@ class FakePilotProvider:
                 "confidence": 0.6,
                 "references": [
                     {"reference": "21 CFR 211.68(a)", "citation_ids": []},
-                    {"reference": "21 CFR 999.1", "citation_ids": []},
+                    {"reference": "Guidance for Industry: Imaginary Widget Controls"},
+                    {"reference": "ICH Q1A(R2): Rocket Surgery Basics"},
                 ],
                 "abstain_reason": None,
             }
@@ -144,7 +149,8 @@ def _letters(n: int = 4) -> tuple[list[Candidate], dict[str, str]]:
     chosen = _cands()[:n]
     texts = {
         c.letter_id: (
-            f"{LETTER_MARKER}\nDeficiency one of {c.letter_id}\nDeficiency two of {c.letter_id}\n"
+            f"{LETTER_MARKER}\nDeficiency one of {c.letter_id} (see 21 CFR 211.68(a))\n"
+            f"Deficiency two of {c.letter_id}\n"
         )
         for c in chosen
     }
@@ -163,15 +169,26 @@ def test_pilot_report_is_text_free_deterministic_and_resumable(
     report = render_report(run, real_catalogs, "2026-10-05", 5)
     assert LETTER_MARKER not in report
     assert MODEL_MARKER not in report
-    assert "invented" not in report
+    assert "invented by the model" not in report
     assert "T1 extraction | 4 | 100.0% (4/4) | PASS" in report
     assert "deficiencies per letter (trial 0, letters with a valid T1): mean 3.00" in report
-    assert "exact substring of the letter text: 66.7% (8/12)" in report  # 1 of 3 invented
+    assert "verbatim (tiers 1-2): 66.7% (8/12)" in report  # 1 of 3 invented
     cfr_row = next(ln for ln in report.splitlines() if ln.startswith("| cfr |"))
     # 12 deficiencies: "211.68(a)" resolves with paragraph not checked, 999.1 is unresolved/invalid
     assert cfr_row.split("|")[3].strip() == "12"
+    ref_rows = {
+        ln.split("|")[1].strip(): [c.strip() for c in ln.split("|")[2:-1]]
+        for ln in report.splitlines()
+        if ln.startswith(("| cfr |", "| ich |", "| fda_guidance |"))
+    }
+    # columns: resolved, paragraph not checked, ambiguous, unresolved, unverifiable, invalid, rows
+    assert ref_rows["fda_guidance"][4] == "12"  # a closed-book title is unverifiable
+    assert ref_rows["fda_guidance"][3] == "0"
+    assert "copied_from_input: 4" in report  # the CFR cite appears in 4 of the 12 given texts
+    assert "code_title_mismatch: 12" in report
+    assert "post_dated: not checkable" in report
     assert "max input tokens, T1: 100 against the limit 12288" in report
-    assert "max input tokens, T2: 100 against the limit 15360" in report
+    assert "max input tokens, T2+T3: 100 against the limit 15360" in report
     assert VERSION in report
     assert not re.search(r"\d{4}-\d{2}-\d{2}T|\d{2}:\d{2}:\d{2}", report)  # no timestamps
 
@@ -194,3 +211,41 @@ def test_pilot_context_overflow_letter_is_excluded_and_reported(
     assert "context overflow" in report
     assert "excluded" in report
     assert SCHEMA_HEADING not in report
+
+
+def test_reference_audit_csv_is_blank_and_keeps_human_labels(
+    tmp_path: Path, real_catalogs: Catalogs
+) -> None:
+    chosen, texts = _letters(1)
+    run = run_pilot(FakePilotProvider(), _cfg(), chosen, texts, RunStore(tmp_path / "r"), 1, None)
+    rows, n = reference_rows(run, real_catalogs, {})
+    assert n == 9  # 3 deficiencies x 3 references
+    path = tmp_path / "audit.csv"
+    write_reference_audit(path, rows)
+    with path.open(newline="") as fh:
+        got = list(csv.DictReader(fh))
+    assert tuple(got[0]) == AUDIT_COLUMNS
+    assert all(r["audit_class"] == "" for r in got)
+    assert {r["kind"] for r in got} == {"cfr", "ich", "fda_guidance"}
+    got[0]["audit_class"] = "invented"
+    with path.open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=AUDIT_COLUMNS)
+        w.writeheader()
+        w.writerows(got)
+    write_reference_audit(path, rows)  # a re-run keeps the human's label
+    with path.open(newline="") as fh:
+        again = list(csv.DictReader(fh))
+    assert again[0]["audit_class"] == "invented"
+    assert sum(bool(r["audit_class"]) for r in again) == 1
+
+
+def test_gold_letters_are_stratified_and_seeded() -> None:
+    strata = {f"crl-a{i}": "approved/pdf" for i in range(6)}
+    strata |= {"crl-nda210605-20180517": "approved/openfda", "crl-nda1-1": "approved/openfda"}
+    strata |= {f"crl-u{i}": "unapproved/pdf" for i in range(5)}
+    got = gold_letters(strata, 5)
+    assert len(got) == 3
+    assert "crl-nda210605-20180517" in got
+    assert "crl-nda1-1" in got
+    assert sum(strata[i].startswith("unapproved") for i in got) == 1
+    assert gold_letters(strata, 5) == got

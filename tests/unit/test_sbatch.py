@@ -1,0 +1,147 @@
+"""The SLURM job script, driven with stub ``apptainer`` and ``curl`` programs on PATH."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "slurm" / "vllm_serve_and_run.sbatch"
+BASH = shutil.which("bash") or "bash"
+pytestmark = pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("rsync") is None, reason="needs bash and rsync"
+)
+
+APPTAINER_STUB = """#!/bin/bash
+echo "$@" > "$STUB_DIR/apptainer.args"
+echo $$ > "$STUB_DIR/server.pid"
+[ -n "${STUB_NEVER_READY:-}" ] || touch "$STUB_DIR/ready"
+exec sleep 300
+"""
+CURL_STUB = """#!/bin/bash
+echo "$@" >> "$STUB_DIR/curl.args"
+[ -f "$STUB_DIR/ready" ]
+"""
+
+
+class Env:
+    def __init__(self, tmp: Path, port: int = 8000) -> None:
+        self.stub = tmp / "stub"
+        (self.stub / "bin").mkdir(parents=True)
+        for name, body in (("apptainer", APPTAINER_STUB), ("curl", CURL_STUB)):
+            f = self.stub / "bin" / name
+            f.write_text(body)
+            f.chmod(0o755)
+        self.src = tmp / "src"
+        (self.src / "configs").mkdir(parents=True)
+        (self.src / "configs" / "models.yaml").write_text(
+            f"m1:\n  base_url: http://localhost:{port}/v1\n"
+        )
+        (self.src / "marker.txt").write_text("hello")
+        self.scratch = tmp / "scratch"
+        self.scratch.mkdir()
+        (self.scratch / "img.sif").write_text("")
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.stub / 'bin'}:{os.environ['PATH']}",
+            "STUB_DIR": str(self.stub),
+            "SCRATCH": str(self.scratch),
+            "APPTAINER_IMAGE": str(self.scratch / "img.sif"),
+            "SLURM_SUBMIT_DIR": str(self.src),
+            "MODEL": "org/model",
+            "REVISION": "abc123",
+            "MODEL_ALIAS": "m1",
+            "PYTHON": sys.executable,
+            "READY_TIMEOUT_S": "20",
+        }
+
+    def run(self, cmd: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        env = {**self.env, "CMD": cmd, **extra}
+        return subprocess.run(  # noqa: S603 - our own script and stubs
+            [BASH, str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
+
+    def server_alive(self) -> bool:
+        pid = int((self.stub / "server.pid").read_text())
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+
+def test_success_runs_cmd_in_scratch_copy_and_stops_server(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    r = e.run("cat marker.txt && pwd")
+    assert r.returncode == 0, r.stderr
+    assert "hello" in r.stdout
+    assert str(e.scratch / "work") in r.stdout  # ran in the scratch working copy
+    assert "OPENAI_BASE_URL" not in SCRIPT.read_text()
+    args = (e.stub / "apptainer.args").read_text()
+    assert "--revision abc123" in args
+    assert "vllm serve org/model" in args
+    assert "--max-time 5" in (e.stub / "curl.args").read_text()
+    assert "127.0.0.1:8000/v1/models" in (e.stub / "curl.args").read_text()
+    time.sleep(0.2)
+    assert not e.server_alive()
+
+
+def test_cmd_failure_propagates_exit_code_and_stops_server(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    r = e.run("exit 7")
+    assert r.returncode == 7
+    time.sleep(0.2)
+    assert not e.server_alive()
+
+
+def test_readiness_timeout_fails_and_stops_server(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    r = e.run("echo should-not-run", STUB_NEVER_READY="1", READY_TIMEOUT_S="3")
+    assert r.returncode == 1
+    assert "timed out" in r.stderr
+    assert "should-not-run" not in r.stdout
+    time.sleep(0.2)
+    assert not e.server_alive()
+
+
+def test_port_must_match_models_yaml(tmp_path: Path) -> None:
+    e = Env(tmp_path, port=9999)
+    r = e.run("echo no")
+    assert r.returncode == 2
+    assert "9999" in r.stderr
+    assert not (e.stub / "server.pid").exists()
+
+
+@pytest.mark.parametrize("missing", ["REVISION", "MODEL_ALIAS", "MODEL"])
+def test_required_variables(tmp_path: Path, missing: str) -> None:
+    e = Env(tmp_path)
+    del e.env[missing]
+    r = e.run("echo no")
+    assert r.returncode != 0
+    assert missing in r.stderr
+
+
+def test_sigterm_stops_server_and_exits_143(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    proc = subprocess.Popen(  # noqa: S603
+        [BASH, str(SCRIPT)],
+        env={**e.env, "CMD": "sleep 100"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.time() + 30
+    while not (e.stub / "ready").exists() and time.time() < deadline:
+        time.sleep(0.1)
+    time.sleep(2.5)  # let the script reach `wait` on CMD
+    proc.send_signal(signal.SIGTERM)
+    proc.communicate(timeout=30)
+    assert proc.returncode == 143
+    time.sleep(0.2)
+    assert not e.server_alive()

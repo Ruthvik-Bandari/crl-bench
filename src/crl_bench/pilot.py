@@ -20,12 +20,14 @@ from pathlib import Path
 from statistics import mean, median
 from typing import Final
 
+from crl_bench.evaluation.quotes import FLAGS, match_quote
 from crl_bench.hashing import cache_key
 from crl_bench.io import atomic_write_text
+from crl_bench.pilot_refs import RefInput, RefRow, analyze_references
 from crl_bench.prompts import PromptTemplate, load_prompt
 from crl_bench.providers.base import Provider
 from crl_bench.providers.config import ModelConfig
-from crl_bench.references.resolve import Catalogs, resolve_all, resolve_text
+from crl_bench.references.resolve import Catalogs
 from crl_bench.runs.ledger import Ledger, LedgerEntry
 from crl_bench.runs.runner import BatchItem, BatchSummary, build_key, run_batch
 from crl_bench.runs.store import RunStore
@@ -36,18 +38,18 @@ from crl_bench.schemas import (
     ExtractionOutput,
     ExtractionQuality,
     LetterRecord,
-    ResolvedReference,
     RunRecord,
     SourceArchive,
     Task,
 )
 
 DEFAULT_SEED: Final = 20261010
-T1_PROMPT: Final = "t1_extraction.v1"
+T1_PROMPT: Final = "t1_extraction.v2"
 T23_PROMPT: Final = "t2t3_classify_map_closed.v1"
 T1_MAX_TOKENS: Final = 4096
 T23_MAX_TOKENS: Final = 1024
 SCHEMA_PASS_TARGET: Final = 0.95
+TASK_LABEL: Final = {Task.T1_EXTRACTION: "T1", Task.T2_CLASSIFICATION: "T2+T3"}
 PARAGRAPH_NOT_CHECKED: Final = "paragraph not checked"
 MAX_REASON_CHARS: Final = 120
 
@@ -171,6 +173,7 @@ def selection_payload(
             },
         },
         "letter_ids": [c.letter_id for c in chosen],
+        "strata": {c.letter_id: f"{c.archive.value}/{c.text_source}" for c in chosen},
     }
 
 
@@ -178,9 +181,28 @@ def write_selection(path: Path, payload: dict[str, object]) -> None:
     atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
-def load_selection_ids(path: Path) -> list[str]:
-    ids = json.loads(path.read_text("utf-8"))["letter_ids"]
-    return [str(i) for i in ids]
+def load_selection(path: Path) -> dict[str, str]:
+    """letter_id -> "archive/text_source", in selection order."""
+    data = json.loads(path.read_text("utf-8"))
+    return {str(i): str(data["strata"][i]) for i in data["letter_ids"]}
+
+
+GOLD_ANCHOR_PREFIX: Final = "crl-nda210605"  # many deficiencies and a long openFDA-text letter
+
+
+def gold_letters(strata: dict[str, str], seed: int, n: int = 3) -> list[str]:
+    """Letters to hand-segment, stratified: the anchor letter, one other approved/openFDA-text
+    letter and one unapproved letter (seeded choices), not simply the first ids."""
+    rng = random.Random(seed)  # noqa: S311 - sampling, not security
+    ids = sorted(strata)
+    picked = [i for i in ids if i.startswith(GOLD_ANCHOR_PREFIX)][:1]
+    for want in ("approved/openfda", "unapproved/"):
+        pool = [i for i in ids if i not in picked and strata[i].startswith(want)]
+        if pool and len(picked) < n:
+            picked.append(rng.choice(pool))
+    rest = [i for i in ids if i not in picked]
+    rng.shuffle(rest)
+    return sorted(picked + rest[: max(0, n - len(picked))])[:n]
 
 
 def load_letter_texts(interim_dir: Path, export: str, letter_ids: Iterable[str]) -> dict[str, str]:
@@ -252,6 +274,7 @@ class PilotRun:
     t23_summary: BatchSummary
     ledger_entries: list[LedgerEntry]  # calls made for exactly these run keys
     deficiency_letters: dict[str, str]  # item_id -> letter_id
+    deficiency_texts: dict[str, str]  # item_id -> the quote the model was given
     excluded: dict[str, str]  # letter_id -> reason, no T1 result (e.g. context overflow)
 
 
@@ -280,10 +303,11 @@ def run_pilot(
     trials: int,
     progress: Callable[[str], None] | None = print,
     prompts_dir: Path | None = None,
+    t1_prompt: str = T1_PROMPT,
 ) -> PilotRun:
     """T1 on every letter, then closed-book T2+T3 on each deficiency of the first trial's T1."""
     version = provider.resolve_model_version()
-    t1_template = load_prompt(T1_PROMPT, prompts_dir)
+    t1_template = load_prompt(t1_prompt, prompts_dir)
     t23_template = load_prompt(T23_PROMPT, prompts_dir)
     cfg1 = _with_max_tokens(cfg, T1_MAX_TOKENS)
     cfg23 = _with_max_tokens(cfg, T23_MAX_TOKENS)
@@ -326,6 +350,7 @@ def run_pilot(
 
     t23_items: list[BatchItem] = []
     deficiency_letters: dict[str, str] = {}
+    deficiency_texts: dict[str, str] = {}
     for c in chosen:
         rec = t1_records.get((c.letter_id, 0))
         out = None if rec is None else _parse_t1(rec)
@@ -335,6 +360,7 @@ def run_pilot(
             item_id = f"{c.letter_id}#d{idx}"
             t23_items.append(BatchItem(item_id, {"deficiency_text": d.quote}))
             deficiency_letters[item_id] = c.letter_id
+            deficiency_texts[item_id] = d.quote
     t23_summary = run_batch(
         provider,
         cfg23,
@@ -396,6 +422,7 @@ def run_pilot(
         t23_summary=t23_summary,
         ledger_entries=entries,
         deficiency_letters=deficiency_letters,
+        deficiency_texts=deficiency_texts,
         excluded=excluded,
     )
 
@@ -422,42 +449,34 @@ def _task_schema_table(
     return [row], passed
 
 
-@dataclass(frozen=True)
-class _RefRow:
-    kind: str
-    status: str
-    reason: str
-    via_fallback: bool
-
-
-def _resolve_references(
-    run: PilotRun, catalogs: Catalogs, dates: dict[str, date]
-) -> tuple[list[_RefRow], int]:
-    """Resolve every model-produced reference on its letter's date (never ``on=None``).
-
-    ``resolve_all`` finds citations in free text; a bare guidance title contains none, so a
-    string it finds nothing in falls back to ``resolve_text`` (the entry point for model output).
-    """
-    rows: list[_RefRow] = []
-    total_refs = 0
+def reference_rows(
+    run: PilotRun, catalogs: Catalogs, headings: dict[str, str]
+) -> tuple[list[RefRow], int]:
+    """Resolve every model-produced reference on its letter's date (never ``on=None``)."""
+    dates = {c.letter_id: c.letter_date for c in run.candidates}
+    inputs: list[RefInput] = []
     for (item_id, _trial), rec in sorted(run.t23_records.items()):
         if rec.status != "ok" or rec.raw_response is None:
             continue
-        on = dates[run.deficiency_letters[item_id]]
+        letter_id = run.deficiency_letters[item_id]
         out = ClassificationMappingOutput.model_validate_json(rec.raw_response)
-        for ref in out.references:
-            total_refs += 1
-            found: list[ResolvedReference] = resolve_all(ref.reference, on, catalogs)
-            fallback = not found
-            if fallback:
-                found = [resolve_text(ref.reference, on, catalogs)]
-            rows.extend(_RefRow(r.ref.kind, r.status.value, r.reason, fallback) for r in found)
-    return rows, total_refs
+        inputs.extend(
+            RefInput(
+                letter_id, item_id, run.deficiency_texts[item_id], r.reference, dates[letter_id]
+            )
+            for r in out.references
+        )
+    return analyze_references(inputs, catalogs, headings), len(inputs)
 
 
-def render_report(run: PilotRun, catalogs: Catalogs, export: str, seed: int) -> str:
+def render_report(
+    run: PilotRun,
+    catalogs: Catalogs,
+    export: str,
+    seed: int,
+    cfr_headings: dict[str, str] | None = None,
+) -> str:
     cfg = run.cfg
-    dates = {c.letter_id: c.letter_date for c in run.candidates}
     t1_recs = [r for _, r in sorted(run.t1_records.items())]
     t23_recs = [r for _, r in sorted(run.t23_records.items())]
     versions = sorted({r.key.model_version for r in (*t1_recs, *t23_recs)} | {run.model_version})
@@ -532,11 +551,12 @@ def render_report(run: PilotRun, catalogs: Catalogs, export: str, seed: int) -> 
     w("")
     w(
         "| letter_id | archive | text_source | chars | pages | T1 status | deficiencies | "
-        "verbatim (exact) | verbatim (whitespace-normalized) | max input tokens |"
+        "tier 1 exact | tier 2 whitespace | tier 3 fuzzy | no match | max input tokens |"
     )
-    w("|---|---|---|---|---|---|---|---|---|---|")
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|")
     counts: list[int] = []
-    exact = norm = quotes = 0
+    tiers: Counter[int] = Counter()
+    flag_counts: Counter[str] = Counter()
     pages = [c.pages for c in run.candidates if c.pages is not None]
     tokens_by_letter: dict[str, int] = {}
     key_to_letter = {r.cache_key: lid for (lid, _t), r in run.t1_records.items()}
@@ -552,23 +572,20 @@ def render_report(run: PilotRun, catalogs: Catalogs, export: str, seed: int) -> 
         else:
             status = rec.status
         n_def = len(out.deficiencies) if out is not None else 0
-        v = vn = 0
+        per = Counter[int]()
         if out is not None:
             counts.append(n_def)
-            text, text_ws = run.texts[c.letter_id], _ws(run.texts[c.letter_id])
             for d in out.deficiencies:
-                quotes += 1
-                hit = d.quote in text
-                exact += hit
-                hit_ws = hit or _ws(d.quote) in text_ws
-                norm += hit_ws
-                v += hit
-                vn += hit_ws
+                m = match_quote(d.quote, run.texts[c.letter_id])
+                per[m.tier] += 1
+                tiers[m.tier] += 1
+                flag_counts.update(m.flags)
+        dash = out is None
         w(
             f"| {c.letter_id} | {c.archive.value} | {c.text_source} | {c.chars} | "
             f"{c.pages if c.pages is not None else '-'} | {status} | "
-            f"{n_def if out is not None else '-'} | {v if out is not None else '-'} | "
-            f"{vn if out is not None else '-'} | "
+            f"{'-' if dash else n_def} | {'-' if dash else per[1]} | {'-' if dash else per[2]} | "
+            f"{'-' if dash else per[3]} | {'-' if dash else per[0]} | "
             f"{tokens_by_letter.get(c.letter_id, '-')} |"
         )
     w("")
@@ -589,10 +606,26 @@ def render_report(run: PilotRun, catalogs: Catalogs, export: str, seed: int) -> 
     )
     w("")
 
+    total_q = sum(tiers.values())
     w("## Extraction quality: verbatim quotes")
     w("")
-    w(f"- exact substring of the letter text: {_pct(exact, quotes)}")
-    w(f"- after whitespace normalization: {_pct(norm, quotes)}")
+    w("Each quote is matched against the letter text in tiers: 1 exact substring; 2 equal after")
+    w("whitespace normalization (span mapped back to the original); 3 fuzzy, equal only after")
+    w("repairing a known artifact; no match. **Verbatim means tier 1 or 2** (one contiguous")
+    w("span of the letter, up to whitespace). Tier 3 flags: ellipsis (text skipped with an")
+    w("ellipsis),")
+    w("header_stitch (a page header or footer such as a Reference ID or page number),")
+    w("redaction_drop (a FOIA marker dropped), escape_artifact (a literal backslash-n).")
+    w("")
+    w(f"- quotes: {total_q}")
+    w(f"- tier 1 exact: {_pct(tiers[1], total_q)}")
+    w(f"- tier 2 whitespace-normalized: {_pct(tiers[2], total_q)}")
+    w(f"- **verbatim (tiers 1-2): {_pct(tiers[1] + tiers[2], total_q)}**")
+    w(f"- tier 3 fuzzy: {_pct(tiers[3], total_q)}; no match: {_pct(tiers[0], total_q)}")
+    w(
+        "- flags (tier 3 and no match; a quote can carry several): "
+        + ", ".join(f"{f} {flag_counts[f]}" for f in FLAGS)
+    )
     w("")
 
     # T2+T3
@@ -620,32 +653,56 @@ def render_report(run: PilotRun, catalogs: Catalogs, export: str, seed: int) -> 
     w("")
 
     # references
-    rows, total_refs = _resolve_references(run, catalogs, dates)
+    rows, total_refs = reference_rows(run, catalogs, cfr_headings or {})
     w("## References (model-produced, resolved on each letter's date)")
     w("")
     w(
-        f"- references emitted: {total_refs}; resolved citations: {len(rows)} "
-        f"({sum(r.via_fallback for r in rows)} via `resolve_text`, because `resolve_all` found no "
-        "citation in a bare title)"
+        f"- reference strings emitted: {total_refs}; citation rows: {len(rows)} (a string can give "
+        f"zero or several rows; these are row counts, not counts of references that resolved). "
+        f"{sum(r.via_fallback for r in rows)} rows come from `resolve_text`, used when "
+        "`resolve_all` finds no citation in a bare title."
     )
     w(
-        '- `resolved` counts exclude CFR "paragraph not checked", which is its own column (the '
-        "section exists but the paragraph was not verified)."
+        '- CFR "paragraph not checked" (the section exists, its paragraph was not verified) is '
+        "its own column, not part of `resolved`."
+    )
+    w(
+        "- `unverifiable`: a closed-book FDA guidance title, or an ICH code, that is not in the "
+        "catalog. The guidance catalog is current-only and the model is closed-book, so such a "
+        "string may be invented, a paraphrase of a real title, generic, or real but withdrawn; "
+        "only the human audit (`annotation/pilot-reference-audit.csv`) can tell. Automated "
+        "`verified_invalid` covers only CFR sections and ICH codes beyond the family range."
     )
     w("")
     w(
         "| kind | resolved | resolved, paragraph not checked (CFR) | ambiguous | unresolved | "
-        "verified_invalid | total |"
+        "unverifiable | verified_invalid | rows |"
     )
-    w("|---|---|---|---|---|---|---|")
+    w("|---|---|---|---|---|---|---|---|")
     for kind in ("cfr", "ich", "fda_guidance", "statute"):
         k = [r for r in rows if r.kind == kind]
         pnc = sum(r.status == "resolved" and r.reason == PARAGRAPH_NOT_CHECKED for r in k)
         res = sum(r.status == "resolved" for r in k) - pnc
-        amb = sum(r.status == "ambiguous" for r in k)
-        unr = sum(r.status == "unresolved" for r in k)
-        inv = sum(r.status == "verified_invalid" for r in k)
-        w(f"| {kind} | {res} | {pnc} | {amb} | {unr} | {inv} | {len(k)} |")
+        cells = [
+            sum(r.status == st for r in k)
+            for st in ("ambiguous", "unresolved", "unverifiable", "verified_invalid")
+        ]
+        w(f"| {kind} | {res} | {pnc} | " + " | ".join(map(str, cells)) + f" | {len(k)} |")
+    w("")
+    w("Automated flags (rows; a flag does not decide validity):")
+    w("")
+    for flag, note in (
+        (
+            "copied_from_input",
+            "the reference string occurs in the deficiency text given to the model",
+        ),
+        (
+            "code_title_mismatch",
+            'a "CODE: title" string whose title has difflib similarity < 0.5 to the catalog title',
+        ),
+    ):
+        w(f"- {flag}: {sum(flag in r.flags for r in rows)} ({note})")
+    w("- post_dated: not checkable; the ICH catalog records no publication dates")
     w("")
 
     # cost and latency
@@ -658,11 +715,12 @@ def render_report(run: PilotRun, catalogs: Catalogs, export: str, seed: int) -> 
         f"(primary {sum(e.call_kind == 'primary' for e in ents)}, "
         f"repair {sum(e.call_kind == 'repair' for e in ents)})"
     )
+    w("- percentiles use linear interpolation between order statistics")
     w(f"- latency per call: p50 {percentile(lat, 50):.1f}s, p95 {percentile(lat, 95):.1f}s")
     for task in (Task.T1_EXTRACTION, Task.T2_CLASSIFICATION):
         tl = [e.latency_s for e in ents if e.task == task.value]
         w(
-            f"  - {task.value}: {len(tl)} calls, p50 {percentile(tl, 50):.1f}s, "
+            f"  - {TASK_LABEL[task]}: {len(tl)} calls, p50 {percentile(tl, 50):.1f}s, "
             f"p95 {percentile(tl, 95):.1f}s"
         )
     w(
@@ -678,15 +736,25 @@ def render_report(run: PilotRun, catalogs: Catalogs, export: str, seed: int) -> 
         ):
             mx = max((e.input_tokens for e in ents if e.task == task.value), default=0)
             w(
-                f"- max input tokens, {task.value}: {mx} against the limit {window - mt} "
+                f"- max input tokens, {TASK_LABEL[task]}: {mx} against the limit {window - mt} "
                 f"(window {window} - max_tokens {mt})"
             )
     w("")
     w("## Verdict")
     w("")
-    w(f"- T1 first-attempt schema pass: {'PASS' if t1_pass else 'FAIL'}")
-    w(f"- T2+T3 first-attempt schema pass: {'PASS' if t23_pass else 'FAIL'}")
+    n_err1, n_err23 = len(run.t1_summary.errors), len(run.t23_summary.errors)
+    w(f"- T1 first-attempt schema pass: {'PASS' if t1_pass else 'FAIL'} ({n_err1} errors excluded)")
+    w(
+        f"- T2+T3 first-attempt schema pass: {'PASS' if t23_pass else 'FAIL'} "
+        f"({n_err23} errors excluded)"
+    )
     return "\n".join(lines) + "\n"
+
+
+def report_name(model: str, t1_prompt: str) -> str:
+    """The v1 report keeps its original name; a later T1 prompt adds a ``-t1vN`` suffix."""
+    version = t1_prompt.rsplit(".", 1)[-1]
+    return f"pilot-{model}.md" if version == "v1" else f"pilot-{model}-t1{version}.md"
 
 
 def write_report(path: Path, text: str) -> None:

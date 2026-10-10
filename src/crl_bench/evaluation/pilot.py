@@ -7,12 +7,14 @@ import io
 from collections.abc import Sequence
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import NamedTuple
 
 from crl_bench.io import atomic_write_text
 
 TEMPLATE_COLUMNS = ("letter_id", "deficiency_idx", "quote", "summary")
 TEMPLATE_ROWS_PER_LETTER = 10
 MATCH_THRESHOLD = 0.8
+MAX_LENGTH_RATIO = 3
 
 
 def _tokens(text: str) -> set[str]:
@@ -36,18 +38,43 @@ def token_set_ratio(a: str, b: str) -> float:
     return max(SequenceMatcher(None, x, y).ratio() for x, y in pairs if x or y)
 
 
-def t1_recall(gold_quotes: Sequence[str], predicted_quotes: Sequence[str]) -> float:
-    """Fraction of gold quotes matched by at least one predicted quote (token-set ratio >= 0.8).
+class T1Score(NamedTuple):
+    recall: float  # matched gold quotes / gold quotes
+    precision: float  # matched predicted quotes / predicted quotes (0.0 with no predictions)
 
-    A predicted quote may match several gold quotes (no one-to-one assignment), so a model that
-    merges items is not penalized here; judge splitting and merging separately.
+
+def _norm_len(text: str) -> int:
+    return len(" ".join(text.split()))
+
+
+def t1_recall(gold_quotes: Sequence[str], predicted_quotes: Sequence[str]) -> T1Score:
+    """Score predicted deficiency quotes against hand-segmented gold quotes.
+
+    A pair may match when its token-set ratio is >= 0.8 and the predicted quote is at most
+    ``MAX_LENGTH_RATIO`` times as long as the gold quote (so one whole-letter quote cannot cover
+    every gold item). Pairs are assigned one-to-one, greedily from the most similar, so a
+    prediction counts for at most one gold quote and merged or split items are penalized.
     """
     if not gold_quotes:
         raise ValueError("no gold quotes: recall is undefined")
-    hit = sum(
-        any(token_set_ratio(g, p) >= MATCH_THRESHOLD for p in predicted_quotes) for g in gold_quotes
+    pairs = sorted(
+        (
+            (-score, gi, pi)
+            for gi, g in enumerate(gold_quotes)
+            for pi, p in enumerate(predicted_quotes)
+            if _norm_len(p) <= MAX_LENGTH_RATIO * _norm_len(g)
+            and (score := token_set_ratio(g, p)) >= MATCH_THRESHOLD
+        )
     )
-    return hit / len(gold_quotes)
+    used_gold: set[int] = set()
+    used_pred: set[int] = set()
+    for _neg, gi, pi in pairs:
+        if gi not in used_gold and pi not in used_pred:
+            used_gold.add(gi)
+            used_pred.add(pi)
+    matched = len(used_gold)
+    precision = matched / len(predicted_quotes) if predicted_quotes else 0.0
+    return T1Score(matched / len(gold_quotes), precision)
 
 
 def write_gold_template(path: Path, letter_ids: Sequence[str]) -> None:

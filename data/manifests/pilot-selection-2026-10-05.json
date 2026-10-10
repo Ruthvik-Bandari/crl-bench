@@ -31,5 +31,17 @@
     "crl-nda215291-20240117"
   ],
   "n": 10,
-  "seed": 20261010
+  "seed": 20261010,
+  "strata": {
+    "crl-bla761148-20210803": "approved/pdf",
+    "crl-bla761308-20260709": "unapproved/pdf",
+    "crl-bla761427-20251212": "unapproved/pdf",
+    "crl-bla761451-20251010": "unapproved/pdf",
+    "crl-nda204311-20190806": "approved/openfda",
+    "crl-nda210605-20180517": "approved/openfda",
+    "crl-nda210875-20190129": "approved/pdf",
+    "crl-nda214581-20210212": "approved/pdf",
+    "crl-nda215029-20240711": "unapproved/pdf",
+    "crl-nda215291-20240117": "unapproved/pdf"
+  }
 }

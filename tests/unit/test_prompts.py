@@ -206,3 +206,12 @@ def test_t1_boilerplate_list() -> None:
 def test_angle_brackets_pass_through_render(text: str) -> None:
     assert text in render(load_prompt(T1), letter_text=text)
     assert text in render(load_prompt(T23), deficiency_text=text)
+
+
+def test_t1_v2_adds_the_review_rules_and_keeps_v1() -> None:
+    v1, v2 = load_prompt("t1_extraction.v1"), load_prompt("t1_extraction.v2")
+    assert v1.sha256 != v2.sha256
+    assert v2.user_template == v1.user_template
+    for phrase in ("Never use ellipses", "Reference ID", "lettered sub-items", '"(b) (4)"'):
+        assert phrase in v2.system
+        assert phrase not in v1.system or phrase == '"(b) (4)"'

@@ -439,7 +439,11 @@ def test_unqualified_version_is_error_and_no_call(tmp_path: Path, version: str) 
 
 
 @pytest.mark.parametrize(
-    "resp", [_resp("I cannot help", refusal="policy"), _resp("", finish_reason="content_filter")]
+    "resp",
+    [
+        _resp("I cannot help", refusal="policy", input_tokens=50),
+        _resp("", finish_reason="content_filter", input_tokens=50),
+    ],
 )
 def test_refusal_is_cached_without_repair(tmp_path: Path, resp: ChatResponse) -> None:
     store, p = RunStore(tmp_path), FakeProvider([resp])
@@ -453,7 +457,10 @@ def test_refusal_is_cached_without_repair(tmp_path: Path, resp: ChatResponse) ->
 def test_truncated_output_is_format_failure_without_repair(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    store, p = RunStore(tmp_path), FakeProvider([_resp('{"primary_cat', finish_reason="length")])
+    store, p = (
+        RunStore(tmp_path),
+        FakeProvider([_resp('{"primary_cat', finish_reason="length", input_tokens=50)]),
+    )
     with caplog.at_level(logging.WARNING):
         rec = _run(p, store)
     assert rec.status == "format_failure"
@@ -504,6 +511,23 @@ def test_ledger_oserror_is_item_error_and_batch_continues(
     assert s.by_status["error"] == 2
     assert all("ledger append failed" in why for _, _, why in s.errors)
     assert not list((tmp_path / "cache").glob("*/*.json"))
+
+
+def test_chars_per_token_sanity_flags_suspected_truncation(tmp_path: Path) -> None:
+    long_fields = {"deficiency_text": "x" * 700}
+    store = RunStore(tmp_path)
+    p = FakeProvider([_resp(input_tokens=100)])  # 7 chars per token
+    rec = run_item(
+        p, _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.CLOSED_BOOK, "d9",
+        long_fields, ClassificationMappingOutput, 0, store,
+    )  # fmt: skip
+    assert rec.status == "error"
+    assert "suspected truncation" in (rec.error_reason or "")
+    ok = run_item(
+        FakeProvider([_resp(input_tokens=200)]), _cfg(), TEMPLATE, Task.T2_CLASSIFICATION,
+        Condition.CLOSED_BOOK, "d9", long_fields, ClassificationMappingOutput, 0, store,
+    )  # fmt: skip
+    assert ok.status == "ok"
 
 
 @pytest.mark.live

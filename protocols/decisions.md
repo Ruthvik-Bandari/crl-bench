@@ -306,17 +306,43 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    vLLM served through SLURM (`scripts/slurm/vllm_serve_and_run.sbatch`, `docs/HPC.md`, Apptainer
    image, per-request seeds). Hosted models are chosen in Week 4, when their cost is known; nothing
    in the pipeline requires one (`price_in_per_mtok` / `price_out_per_mtok` are optional config).
-2. **Pilot result** (`reports/pilot-ollama-crl-qwen2.5-14b-16k.md`; 10 letters, seed 20261010, 5 per
-   archive, one per family; approved: 2 openFDA-text and 3 PDF-text letters, unapproved: 5 PDF;
-   trials=1 at temperature 0.7). 49 calls, 0 repairs, 0 format failures, 0 errors. First-attempt
-   schema pass: T1 10/10 and T2+T3 39/39, both PASS against the 95% target. Deficiencies per
-   letter: mean 3.9, min 1, max 11 (39 in all); PDF letters have 4 to 8 pages (mean 5.6). Quotes
-   are verbatim after whitespace normalization for 30 of 39 (76.9%), and byte-exact for 1 of 39
-   (the model re-flows line breaks), so quote matching downstream must normalize whitespace.
-   Latency p50 4.7 s and p95 32.7 s per call; 56,076 input and 9,462 output tokens; cost $0.00.
-   Model version `crl-qwen2.5-14b-16k:latest@sha256:dce32098f420`. Closed-book references: 83
-   emitted, of which no FDA guidance title resolved (17 unresolved), 3 CFR citations resolved
-   with "paragraph not checked", and 1 CFR citation `verified_invalid`.
+2. **Pilot result** (10 letters, seed 20261010, 5 per archive, one per family; approved: 2
+   openFDA-text and 3 PDF-text letters, unapproved: 5 PDF; trials=1 at temperature 0.7; model
+   `crl-qwen2.5-14b-16k:latest@sha256:dce32098f420`; $0). Reports:
+   `reports/pilot-ollama-crl-qwen2.5-14b-16k.md` (T1 prompt v1) and
+   `reports/pilot-ollama-crl-qwen2.5-14b-16k-t1v2.md` (T1 prompt v2: no ellipses, omit page
+   headers and footers, keep "(b) (4)", one numbered item with its lettered sub-items is one
+   deficiency). Both runs: 0 repairs, 0 format failures, 0 errors.
+
+   | | T1 prompt v1 | T1 prompt v2 |
+   |---|---|---|
+   | T1 first-attempt schema pass | 10/10 (PASS) | 10/10 (PASS) |
+   | T2+T3 first-attempt schema pass | 39/39 (PASS) | 49/49 (PASS) |
+   | deficiencies per letter (mean, min, max; total) | 3.9, 1, 11; 39 | 4.9, 1, 12; 49 |
+   | quotes tier 1 exact / tier 2 whitespace | 1 / 29 of 39 | 2 / 36 of 49 |
+   | verbatim (tiers 1-2) | 76.9% (30/39) | 77.6% (38/49) |
+   | tier 3 fuzzy / no match | 20.5% / 2.6% | 6.1% / 16.3% |
+   | flags: ellipsis / header_stitch / redaction_drop / escape_artifact | 3 / 2 / 1 / 2 | 1 / 0 / 1 / 2 |
+   | closed-book reference rows | 83 | 107 |
+   | reference flags: copied_from_input / code_title_mismatch | 6 / 3 | 9 / 8 |
+   | latency p50 / p95 per call (all) | 4.7 s / 32.7 s | 4.7 s / 49.6 s |
+   | max input tokens (T1) | 5,818 | 5,936 |
+
+   Reading: v2 removed the header stitches and most ellipses, but verbatim barely moved (77%):
+   the fuzzy tier shrank because those quotes now either match or fail outright (no match
+   2.6% to 16.3%). The T1 schema target holds on 10 letters only; 10 is too few to call a rate.
+   Deficiency counts depend on the unit rule (item 8): v2 gives more, finer items.
+   **Reference caveat.** Closed-book FDA guidance titles (v2: 16 rows, 15 not in the catalog;
+   v1: 17 of 17) and ICH codes absent from the catalog (v2: 9) are reported as `unverifiable`,
+   never as bad. The guidance catalog is current-only, so a title missing from it may be
+   invented, a paraphrase of a real title, generic, or real but withdrawn. Automated
+   `verified_invalid` covers only CFR sections (v2: 1 of 61 CFR rows) and ICH codes beyond the
+   family range, so H1 (hallucinated guidance) cannot be measured by the resolver for guidance;
+   it needs the human audit (`annotation/pilot-reference-audit.csv`, `audit_class` left blank
+   for the reviewer). Automated flags help the audit: `copied_from_input` (the string occurs in
+   the deficiency text) and `code_title_mismatch` (a "CODE: title" string whose title has
+   difflib similarity < 0.5 to the catalog title); `post_dated` is not checkable because the ICH
+   catalog has no dates. Scoring uses `resolve_all`, with `resolve_text` for bare titles.
 3. **RQ4 sampling rule.** Repeated trials are independent samples at temperature 0.7: the
    effective seed is `seed + trial_id`, recorded in the run key and sent with every request, so
    trials are reproducible yet distinct. The runner fails fast (`TrialConfigError`) when
@@ -342,22 +368,41 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    `crl-qwen2.5-14b-16k` (`configs/ollama/crl-qwen2.5-14b-16k.Modelfile`: `FROM qwen2.5:14b`,
    `PARAMETER num_ctx 16384`), and `models.yaml` records `context_window: 16384`. An item whose
    reported input tokens reach `context_window - max_tokens` is an `error` ("context overflow"),
-   never a truncated answer. `max_tokens` is 4096 for T1 and 1024 for T2+T3, giving input limits
-   of 12,288 and 15,360 tokens. Largest input seen in the pilot: 5,818 tokens (T1, a 23,027-char
-   letter). The longest usable letter in the corpus (42,462 chars) scales to about 11,000 tokens
-   at the pilot's ratio (about 4 characters per token plus 700 prompt tokens), so it fits with a
-   margin of roughly 1,000 tokens; if a letter does not fit it is excluded with a logged reason
-   in the report, not truncated.
-8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it).** A deficiency is one
-   item as FDA presents it, usually a numbered or headed item. One FDA item is never split into
-   several, and separate items are never merged; each distinct ask inside an item is a separate
-   `fda_requests` entry. An item that refers to another ("see Deficiency 2", an earlier letter)
-   is quoted as written, without copying the referenced text. Boilerplate (letterhead, addresses,
-   the opening "we have completed our review" paragraph, application identifiers, standard
-   safety-update, resubmission-timeline and labeling-reservation language, signature blocks) is
-   not a deficiency. Deficiencies are indexed in letter order, from 1: `<letter_id>#d<idx>`.
-   Hand-segmentation for the pilot (`annotation/pilot-gold-template.csv`) and `t1_recall` use this
-   rule; recall is token-set ratio >= 0.8 on whitespace-normalized text.
+   never a truncated answer; so is one with more than 6 input characters per reported input token
+   ("suspected truncation"). `max_tokens` is 4096 for T1 and 1024 for T2+T3, giving input limits
+   of 12,288 and 15,360 tokens. Largest input in the pilot: 5,936 tokens (T1, a 23,027-char
+   letter). Live check on the longest included letter
+   (crl-bla761082-20180510, 42,462 chars, v2 prompt): 10,400 input tokens (4.08 characters per
+   token), under the 12,288 limit, so the prompt fits with 1,888 tokens to spare and was not
+   truncated. The output, however, ran to the 4,096-token `max_tokens` cap (274 s), so the item is
+   a `format_failure` ("finish_reason=length: output truncated", not repaired). A letter that long
+   needs a larger T1 output budget (raise `max_tokens` with a larger window) or segmentation; it
+   was not in the 10-letter pilot, so the pilot numbers are unaffected. If a letter does not fit,
+   it is excluded with a logged reason in the report, not truncated.
+8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it; it restates the T1
+   prompt, so annotators and the model segment the same way).**
+   - A deficiency is one item as FDA presents it, usually a numbered or headed item. One numbered
+     FDA item, including all its lettered sub-items, is one deficiency: never split it into
+     several, never merge separate numbered items. Each distinct ask inside an item is a separate
+     `fda_requests` entry, in FDA's own words, stating only what FDA states (no inference or
+     advice); the list may be empty when FDA states a problem without an explicit ask.
+   - An item that refers to another ("see Deficiency 2", an earlier letter) is quoted as written,
+     without copying the referenced text. Deficiencies are listed in letter order and indexed from
+     1: `<letter_id>#d<idx>`.
+   - Not deficiencies (boilerplate): letterhead, addresses, the salutation, the opening "we have
+     completed our review" paragraph, application identifiers, standard safety-update,
+     resubmission-timeline and labeling-reservation language, and signature blocks.
+   - The quote is the item's verbatim text. Redaction markers such as "(b) (4)" are kept exactly
+     as written, character for character, and redacted content is never guessed or filled in.
+   - **Hand segmentation omits page headers** and footers ("Reference ID ...", "Page N"): they are
+     not part of any item.
+   - A letter with no deficiencies has an empty list; an unreadable letter or one that is not a
+     complete response letter has an empty list and a one-sentence `abstain_reason`.
+   Pilot scoring: `t1_recall` assigns predicted quotes to gold quotes one-to-one, greedily by
+   token-set ratio (>= 0.8 on whitespace-normalized text), a predicted quote more than 3 times
+   as long as its gold quote cannot match, and it returns recall and precision. Quote
+   verbatim-ness is judged in tiers (`crl_bench.evaluation.quotes`): verbatim means an exact or
+   whitespace-normalized contiguous span of the letter.
 9. **`live` marker.** Tests that call a real local model carry `@pytest.mark.live` and are
    skipped unless `CRL_BENCH_LIVE=1`; CI has no network, no Ollama and no GPU, and every network
    path is tested through an injected transport.

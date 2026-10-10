@@ -9,8 +9,9 @@ Statuses:
 - ``ok``: valid output, possibly after the single repair.
 - ``format_failure``: invalid twice, or truncated (finish_reason=length, no repair).
 - ``refusal``: the model refused or the content filter fired (no repair).
-- ``error``: provider failure, unpinned model, cache conflict, ledger write failure, or context
-  overflow (input tokens >= context_window - max_tokens: the server may have truncated the prompt).
+- ``error``: provider failure, unpinned model, cache conflict, ledger write failure, context
+  overflow (input tokens >= context_window - max_tokens), or suspected truncation (more than 6
+  input characters per reported input token): the server may have dropped part of the prompt.
 
 ``ok``, ``format_failure`` and ``refusal`` records are cached. An ``error`` is transient (or a
 bug), is returned uncached, and is retried on resume. Every completed provider call is ledgered
@@ -43,6 +44,8 @@ log = logging.getLogger(__name__)
 SCHEMA_HEADING: Final = "JSON schema the output must match (field names and types are exact):"
 REPAIR_INSTRUCTION: Final = "Return only corrected JSON matching the schema."
 _MAX_ERROR_CHARS = 2000
+# English text runs about 3 to 4.5 characters per token; far more means the server dropped input.
+MAX_CHARS_PER_TOKEN: Final = 6
 
 CallKind = Literal["primary", "repair"]
 
@@ -237,6 +240,12 @@ def execute_item(
                 f"context overflow: {resp.input_tokens} input tokens >= context window "
                 f"{window} - max_tokens {model_cfg.params.max_tokens}; the prompt may have "
                 "been truncated by the server"
+            )
+        chars = sum(len(v) for v in fields.values())
+        if resp.input_tokens > 0 and chars / resp.input_tokens > MAX_CHARS_PER_TOKEN:
+            return (
+                f"suspected truncation: {chars} input characters but only {resp.input_tokens} "
+                f"input tokens (> {MAX_CHARS_PER_TOKEN} characters per token)"
             )
         return resp
 

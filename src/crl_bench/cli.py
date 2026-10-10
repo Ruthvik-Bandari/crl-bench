@@ -29,17 +29,22 @@ from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.ingest.snapshot import SnapshotError
 from crl_bench.pilot import (
     DEFAULT_SEED,
+    T1_PROMPT,
     SelectionError,
+    gold_letters,
     load_candidates,
     load_letter_texts,
-    load_selection_ids,
+    load_selection,
+    reference_rows,
     render_report,
+    report_name,
     run_pilot,
     select_letters,
     selection_payload,
     write_report,
     write_selection,
 )
+from crl_bench.pilot_refs import load_cfr_headings, write_reference_audit
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
@@ -325,6 +330,7 @@ def pilot(
     model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")] = (
         "ollama-crl-qwen2.5-14b-16k"
     ),
+    t1_prompt: Annotated[str, typer.Option(help="T1 prompt (prompts/<name>.md).")] = T1_PROMPT,
     n: Annotated[int, typer.Option(help="Letters: n/2 per archive.")] = 10,
     seed: Annotated[int, typer.Option(help="Selection seed.")] = DEFAULT_SEED,
     trials: Annotated[int, typer.Option(help="Trials per item (pilot: 1).")] = 1,
@@ -339,6 +345,9 @@ def pilot(
         "runs"
     ),
     reports_dir: Annotated[Path, typer.Option(help="Committed reports.")] = Path("reports"),
+    annotation_dir: Annotated[Path, typer.Option(help="Committed audit sheets.")] = Path(
+        "annotation"
+    ),
 ) -> None:
     """Select letters, run the pilot against a model, and write the text-free report."""
     if ctx.invoked_subcommand is not None:
@@ -356,9 +365,18 @@ def pilot(
         texts = load_letter_texts(interim_dir, export, [c.letter_id for c in chosen])
         catalogs = load_catalogs(manifest_dir, catalog_dir)
         with OpenAICompatibleProvider(cfg) as provider:
-            result = run_pilot(provider, cfg, chosen, texts, RunStore(runs_dir), trials)
-        report = reports_dir / f"pilot-{model}.md"
-        write_report(report, render_report(result, catalogs, export, seed))
+            result = run_pilot(
+                provider, cfg, chosen, texts, RunStore(runs_dir), trials, t1_prompt=t1_prompt
+            )
+        report = reports_dir / report_name(model, t1_prompt)
+        headings = load_cfr_headings(manifest_dir)
+        write_report(report, render_report(result, catalogs, export, seed, headings))
+        audit = annotation_dir / (
+            "pilot-reference-audit.csv"
+            if t1_prompt == T1_PROMPT
+            else f"pilot-reference-audit-{t1_prompt.rsplit('.', 1)[-1]}.csv"
+        )
+        write_reference_audit(audit, reference_rows(result, catalogs, headings)[0])
     except (
         ProviderError,
         SelectionError,
@@ -370,7 +388,9 @@ def pilot(
         _fail(exc, "pilot")
     new = result.t1_summary.new + result.t23_summary.new
     calls = result.t1_summary.provider_calls + result.t23_summary.provider_calls
-    typer.echo(f"pilot {model}: {new} new items, {calls} provider calls; wrote {report}")
+    typer.echo(
+        f"pilot {model}: {new} new items, {calls} provider calls; wrote {report} and {audit}"
+    )
 
 
 @pilot_app.command("export-template")
@@ -380,15 +400,18 @@ def pilot_export_template(
     out: Annotated[Path, typer.Option(help="Committed gold template.")] = Path(
         "annotation/pilot-gold-template.csv"
     ),
-    letters: Annotated[int, typer.Option(help="How many of the first selected letters.")] = 3,
+    letters: Annotated[int, typer.Option(help="How many letters (stratified).")] = 3,
+    seed: Annotated[int, typer.Option(help="Seed for the stratified choice.")] = DEFAULT_SEED,
 ) -> None:
     """Write the hand-segmentation CSV (empty rows) for the first selected letters."""
     try:
-        ids = load_selection_ids(manifest_dir / f"pilot-selection-{export}.json")
+        ids = gold_letters(
+            load_selection(manifest_dir / f"pilot-selection-{export}.json"), seed, letters
+        )
     except FileNotFoundError as exc:
         _fail(exc, "pilot export-template")
-    write_gold_template(out, ids[:letters])
-    typer.echo(f"wrote {out} for {', '.join(ids[:letters])}")
+    write_gold_template(out, ids)
+    typer.echo(f"wrote {out} for {', '.join(ids)}")
 
 
 @app.command()

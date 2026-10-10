@@ -1,0 +1,183 @@
+"""Pilot reference analysis: resolve model-produced references and flag suspicious ones.
+
+The citation resolver was built for letters, where "unresolved" is not evidence of a problem. For
+a closed-book model it is different: a guidance title absent from the current-only catalog may
+be invented, paraphrased, generic, or real but withdrawn, and the resolver cannot tell which. The
+report therefore shows those as ``unverifiable`` and adds automated flags; only a human audit
+(``annotation/pilot-reference-audit.csv``) can classify them. Automated ``verified_invalid``
+covers only CFR sections and ICH codes beyond the catalog's family range.
+
+Flags:
+- ``copied_from_input``: the normalized reference string occurs in the deficiency text the model
+  was given (it may be echoing, not recalling).
+- ``code_title_mismatch``: a "CODE: title" string (ICH code or CFR section) whose title has
+  difflib similarity < 0.5 to the catalog title (ICH title, or the eCFR section heading when the
+  catalog has it).
+- ``post_dated``: not checkable; the ICH catalog records no publication dates.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from difflib import SequenceMatcher
+from pathlib import Path
+
+from crl_bench.catalogs.citations import normalize_ich_code
+from crl_bench.io import atomic_write_text
+from crl_bench.references.resolve import Catalogs, resolve_all, resolve_text
+from crl_bench.schemas import ResolvedReference
+
+TITLE_SIMILARITY_MIN = 0.5
+RAW_MAX = 120
+AUDIT_COLUMNS = ("letter_id", "item_id", "raw", "kind", "status", "flags", "audit_class")
+AUDIT_CLASSES = (
+    "invented",
+    "paraphrase_of_real",
+    "generic",
+    "non_guidance",
+    "code_title_mismatch",
+    "anachronistic",
+    "copied_from_input",
+    "correct",
+)
+_CODE_TITLE = re.compile(
+    r"^\s*(?P<code>(?:ICH\s+)?[EQSM]\d+[A-Za-z]?(?:\s*\(R\d+\))?"
+    r"|\d+\s*CFR\s*(?:§+\s*)?\d+(?:\.\d+[A-Za-z]?)?(?:\([A-Za-z0-9]+\))*)"
+    r"\s*[:\-\u2013\u2014]\s*(?P<title>.+?)\s*$"
+)
+
+
+@dataclass(frozen=True)
+class RefInput:
+    letter_id: str
+    item_id: str
+    deficiency_text: str
+    reference: str  # the model's reference string
+    on: date  # the letter date; resolution never runs with on=None
+
+
+@dataclass(frozen=True)
+class RefRow:
+    letter_id: str
+    item_id: str
+    raw: str
+    kind: str
+    status: str  # as the report shows it
+    reason: str
+    flags: tuple[str, ...]
+    via_fallback: bool
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.casefold().split()).strip(" .;,")
+
+
+def shown_status(kind: str, status: str, reason: str) -> str:
+    """Closed-book guidance titles and ICH codes absent from the catalog cannot be verified."""
+    if status == "unresolved":
+        if kind == "fda_guidance":
+            return "unverifiable"
+        if kind == "ich" and reason.endswith("catalog"):
+            return "unverifiable"
+    return status
+
+
+def _title_mismatch(reference: str, catalogs: Catalogs, headings: Mapping[str, str]) -> bool:
+    m = _CODE_TITLE.match(reference)
+    if m is None:
+        return False
+    code, title = m["code"], _norm(m["title"])
+    catalog_title: str | None = None
+    if "CFR" in code.upper():
+        section = re.search(r"\d+\.\d+", code)
+        catalog_title = headings.get(section.group(0)) if section else None
+    else:
+        try:
+            normal = normalize_ich_code(re.sub(r"^ICH\s+", "", code, flags=re.IGNORECASE))
+        except ValueError:
+            return False
+        rec = catalogs.ich_by_code.get(normal)
+        if rec is None:
+            base = normal.split("(")[0]
+            rec = next((r for r in catalogs.ich if r.code.split("(")[0] == base), None)
+        catalog_title = None if rec is None else rec.title
+    if catalog_title is None:
+        return False
+    return SequenceMatcher(None, title, _norm(catalog_title)).ratio() < TITLE_SIMILARITY_MIN
+
+
+def analyze_references(
+    inputs: Sequence[RefInput], catalogs: Catalogs, headings: Mapping[str, str]
+) -> list[RefRow]:
+    """One row per resolved citation. ``resolve_all`` finds citations in free text; a bare
+    guidance title holds none, so a string it finds nothing in falls back to ``resolve_text``."""
+    rows: list[RefRow] = []
+    for inp in inputs:
+        found: list[ResolvedReference] = resolve_all(inp.reference, inp.on, catalogs)
+        fallback = not found
+        if fallback:
+            found = [resolve_text(inp.reference, inp.on, catalogs)]
+        flags: list[str] = []
+        ref_norm = _norm(inp.reference)
+        if len(ref_norm) >= 4 and ref_norm in _norm(inp.deficiency_text):
+            flags.append("copied_from_input")
+        if _title_mismatch(inp.reference, catalogs, headings):
+            flags.append("code_title_mismatch")
+        for r in found:
+            rows.append(
+                RefRow(
+                    inp.letter_id,
+                    inp.item_id,
+                    inp.reference[:RAW_MAX],
+                    r.ref.kind,
+                    shown_status(r.ref.kind, r.status.value, r.reason),
+                    r.reason,
+                    tuple(flags),
+                    fallback,
+                )
+            )
+    return rows
+
+
+def load_cfr_headings(manifest_dir: Path) -> dict[str, str]:
+    """Section id -> heading from the frozen CFR catalog (cited sections only)."""
+    out: dict[str, str] = {}
+    for path in sorted(manifest_dir.glob("catalog-cfr-*.jsonl")):
+        for line in path.read_text("utf-8").splitlines():
+            row = json.loads(line)
+            if row.get("heading"):
+                out.setdefault(row["section_id"], row["heading"])
+    return out
+
+
+def write_reference_audit(path: Path, rows: Sequence[RefRow]) -> None:
+    """The human-audit sheet. ``audit_class`` stays blank (never pre-filled); a value already
+    typed into an existing file for the same (item_id, raw, kind) is kept."""
+    kept: dict[tuple[str, str, str], str] = {}
+    if path.exists():
+        with path.open(encoding="utf-8", newline="") as fh:
+            for prev in csv.DictReader(fh):
+                if prev.get("audit_class"):
+                    kept[(prev["item_id"], prev["raw"], prev["kind"])] = prev["audit_class"]
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(AUDIT_COLUMNS)
+    for r in sorted(rows, key=lambda r: (r.item_id, r.raw, r.kind)):
+        w.writerow(
+            [
+                r.letter_id,
+                r.item_id,
+                r.raw,
+                r.kind,
+                r.status,
+                ";".join(r.flags),
+                kept.get((r.item_id, r.raw, r.kind), ""),
+            ]
+        )
+    atomic_write_text(path, buf.getvalue())

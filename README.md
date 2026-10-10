@@ -83,6 +83,11 @@ uv run crl-bench pilot --model ollama-crl-qwen2.5-14b-16k   # resumes from runs/
 uv run crl-bench pilot export-template     # annotation/pilot-gold-template.csv for hand-segmentation
 ```
 
+Closed-book references are scored with `resolve_all` (with a `resolve_text` fallback for bare
+titles); guidance titles absent from the current-only catalog are reported as `unverifiable`, and
+`annotation/pilot-reference-audit.csv` is the sheet for classifying them by hand. The T1 prompt is
+selectable (`--t1-prompt t1_extraction.v1`; default v2); v1 and v2 reports sit side by side.
+
 Re-running with a warm cache makes no model calls and rewrites a byte-identical report. Score
 hand-segmented letters with `crl_bench.evaluation.pilot.t1_recall`. Tests that call a real
 model carry `@pytest.mark.live` and run only with `CRL_BENCH_LIVE=1`.

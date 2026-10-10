@@ -226,9 +226,7 @@ def _excluded_flags(lines: list[_Line], text: str) -> list[bool]:
             h = (ln.heading or "").lower()
             inside = h in EXCLUDED_SECTIONS or bool(_NON_DEFICIENCY_HEADING.search(h))
             letterhead = inside and h == "complete response" and not salutation_seen
-        elif ln.kind == "close":
-            inside = letterhead = False
-        elif ln.kind == "num" and letterhead:
+        elif ln.kind == "close" or (ln.kind == "num" and letterhead):
             inside = letterhead = False
         flags.append(inside)
     return flags

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from datetime import date
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -26,6 +27,15 @@ from crl_bench.catalogs.ecfr import EcfrClient, EcfrError
 from crl_bench.catalogs.fda_guidance import ingest_fda_guidance
 from crl_bench.catalogs.ich import SEED_PATH, IchCatalogError, build_ich_catalog
 from crl_bench.codebook import CodebookError, check_codebook
+from crl_bench.evaluation.agreement import (
+    M1_THRESHOLD,
+    M2_THRESHOLD,
+    AgreementError,
+    compute_agreement,
+    file_sha256,
+    milestone,
+    render_agreement_report,
+)
 from crl_bench.evaluation.pilot import write_gold_template
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
@@ -38,7 +48,7 @@ from crl_bench.ingest.download import DownloadError
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.ingest.snapshot import SnapshotError
-from crl_bench.io import write_jsonl
+from crl_bench.io import atomic_write_text, write_jsonl
 from crl_bench.pilot import (
     DEFAULT_SEED,
     T1_PROMPT,
@@ -65,6 +75,7 @@ from crl_bench.references.resolve import CatalogsMissingError, load_catalogs, re
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
+from crl_bench.schemas import GoldLetter, LetterRecord
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
@@ -530,6 +541,56 @@ def annotate_import(
         _fail(exc, "annotate import")
     write_jsonl(out, gold)
     typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")
+
+
+class AgreementRound(StrEnum):
+    PILOT = "pilot"
+    MAIN = "main"
+
+
+@annotate_app.command("agreement")
+def annotate_agreement(
+    a1: Annotated[Path, typer.Argument(help="A1's gold letters JSONL (pre-adjudication).")],
+    a2: Annotated[Path, typer.Argument(help="A2's gold letters JSONL (pre-adjudication).")],
+    out: Annotated[Path, typer.Option(help="Report, e.g. reports/agreement-pilot.md.")],
+    round_: Annotated[
+        AgreementRound,
+        typer.Option("--round", help="pilot: M1 (kappa >= 0.5) applies; main: M2 (>= 0.6)."),
+    ],
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Inter-annotator agreement report (aggregates and ids only; deterministic)."""
+    try:
+        gold1 = [GoldLetter.model_validate_json(x) for x in a1.read_text("utf-8").splitlines() if x]
+        gold2 = [GoldLetter.model_validate_json(x) for x in a2.read_text("utf-8").splitlines() if x]
+        manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
+        family_of = {
+            r.letter_id: r.family_id
+            for r in (
+                LetterRecord.model_validate_json(x)
+                for x in manifest.read_text("utf-8").splitlines()
+            )
+        }
+        result = compute_agreement(gold1, gold2, family_of)
+    except (AgreementError, FileNotFoundError, ValueError, UnicodeDecodeError) as exc:
+        _fail(exc, "annotate agreement")
+    report = render_agreement_report(
+        result,
+        round_name=round_.value,
+        sha_a1=file_sha256(a1),
+        sha_a2=file_sha256(a2),
+        tag=out.stem.removeprefix("agreement-"),
+    )
+    atomic_write_text(out, report)
+    k = result.classification.kappa.kappa
+    for name, bar in (("M1", M1_THRESHOLD), ("M2", M2_THRESHOLD)):
+        status = milestone(k, bar)
+        applies = (name == "M1") == (round_ is AgreementRound.PILOT)
+        typer.echo(
+            f"{name} (kappa >= {bar}): {status}" + (" [applies to this round]" if applies else "")
+        )
+    typer.echo(f"wrote {out}")
 
 
 @app.command()

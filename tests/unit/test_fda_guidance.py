@@ -64,8 +64,8 @@ def test_parse_fields() -> None:
     assert r.status == "final"
     assert r.issue_date == date(2001, 7, 1)
     assert r.docket == "FDA-2020-D-1954"
-    assert r.center == "Human Foods Program"
-    assert r.office == "Office of Nutrition"
+    assert r.center == ["Human Foods Program"]
+    assert r.office == ["Office of Nutrition"]
     assert r.communication_type == "Guidance"
     assert r.page_url == f"https://www.fda.gov{SLUG}alpha"
     assert r.pdf_url == "https://www.fda.gov/media/120958/download"
@@ -92,8 +92,8 @@ def test_empty_optional_fields_become_none() -> None:
             ]
         )
     )
-    assert (r.issue_date, r.pdf_url, r.docket, r.center, r.office) == (None,) * 5
-    assert r.communication_type is None
+    assert (r.issue_date, r.pdf_url, r.docket, r.communication_type) == (None,) * 4
+    assert (r.center, r.office) == ([], [])
 
 
 def test_draft_status_case_insensitive() -> None:
@@ -203,3 +203,55 @@ def test_cli_prints_counts_including_records_without_link(
     assert "1 with a PDF" in out.stdout
     assert "1 without an issue date" in out.stdout
     assert "1 records without a title link" in out.stdout
+
+
+def test_block_tags_separate_office_and_center_parts() -> None:
+    [r], _ = parse_catalog(
+        body(
+            [
+                row(
+                    field_issuing_office_taxonomy="a<br><br>b",
+                    field_center=" Center for Veterinary Medicine<br> <br>Human Foods Program<br>",
+                    title=f'<a href="{SLUG}x">x<br>y</a>',
+                    field_communication_type="p<p>q",
+                )
+            ]
+        )
+    )
+    assert r.office == ["a", "b"]
+    assert r.center == ["Center for Veterinary Medicine", "Human Foods Program"]
+    assert r.title == "x y"
+    assert r.communication_type == "p q"
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected"),
+    [
+        ("None found", None),
+        ("none FOUND", None),
+        ("<a href='x'>FDA-2020-D-0001.</a>", "FDA-2020-D-0001"),
+        ("FDA-2020-D-0001 and FDA-2020-D-0002", "FDA-2020-D-0001 and FDA-2020-D-0002"),
+        (".", None),
+    ],
+)
+def test_docket_normalisation(snippet: str, expected: str | None) -> None:
+    [r], _ = parse_catalog(body([row(field_docket_number=snippet)]))
+    assert r.docket == expected
+
+
+def test_load_rejects_tampered_manifest_and_row_count(tmp_path: Path) -> None:
+    man = tmp_path / "man"
+    ingest_fda_guidance(
+        tmp_path / "r", man, today=date(2026, 10, 10), opener=opener_for(body(ROWS))
+    )
+    manifest, meta_path = catalog_paths(man, date(2026, 10, 10))
+    good = manifest.read_text("utf-8")
+    manifest.write_text(good.replace("Alpha", "Beta"), "utf-8")
+    with pytest.raises(SnapshotError, match="sha256"):
+        load_guidance_records(man)
+    manifest.write_text(good, "utf-8")
+    meta = json.loads(meta_path.read_text("utf-8"))
+    meta["record_count"] = 5
+    meta_path.write_text(json.dumps(meta), "utf-8")
+    with pytest.raises(SnapshotError, match="rows"):
+        load_guidance_records(man)

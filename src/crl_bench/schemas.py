@@ -201,8 +201,8 @@ class GuidanceRecord(_Model):
     status: Literal["final", "draft"]
     issue_date: date | None
     docket: str | None
-    center: str | None
-    office: str | None
+    center: list[str]
+    office: list[str]
     communication_type: str | None
     page_url: NonEmptyStr
     pdf_url: str | None

@@ -27,6 +27,8 @@ CATALOG_URL = "https://www.fda.gov/files/api/datatables/static/search-for-guidan
 _BASE = "https://www.fda.gov"
 _PDF_PATH = re.compile(r"^/media/\d+/download$")
 _STEM = "catalog-fda-guidance"
+_SEP = "\x00"  # emitted for block-level tags so adjacent text nodes never fuse
+_BLOCK_TAGS = frozenset({"br", "p", "div", "li"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,11 +48,15 @@ class _Snippet(HTMLParser):
         self._anchor_text: list[list[str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _BLOCK_TAGS:
+            self.handle_data(_SEP)
         if tag == "a":
             self._open.append(dict(attrs).get("href") or "")
             self._anchor_text.append([])
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in _BLOCK_TAGS:
+            self.handle_data(_SEP)
         if tag == "a" and self._open:
             self.anchors.append(
                 (self._open.pop() or "", _collapse("".join(self._anchor_text.pop())))
@@ -63,7 +69,7 @@ class _Snippet(HTMLParser):
 
 
 def _collapse(text: str) -> str:
-    return " ".join(text.split())
+    return " ".join(text.replace(_SEP, " ").split())
 
 
 def _parse(snippet: str) -> _Snippet:
@@ -73,11 +79,25 @@ def _parse(snippet: str) -> _Snippet:
     return parser
 
 
-def _plain(value: object) -> str | None:
-    """Tag-stripped, unescaped, whitespace-collapsed text; ``None`` when empty."""
+def _parts(value: object) -> list[str]:
+    """Separator-split, unescaped, trimmed, non-empty parts of a snippet, in order."""
     if not isinstance(value, str):
+        return []
+    raw = "".join(_parse(value).text)
+    return [p for part in raw.split(_SEP) if (p := _collapse(html.unescape(part)))]
+
+
+def _plain(value: object) -> str | None:
+    """Parts joined by one space; ``None`` when empty."""
+    return " ".join(_parts(value)) or None
+
+
+def _docket(value: object) -> str | None:
+    text = _plain(value)
+    if text is not None:
+        text = text.removesuffix(".").rstrip()
+    if text is None or text.casefold() == "none found":
         return None
-    text = _collapse(html.unescape("".join(_parse(value).text)))
     return text or None
 
 
@@ -126,9 +146,9 @@ def parse_record(index: int, raw: dict[str, object]) -> GuidanceRecord | None:
         title=title,
         status="final" if status == "final" else "draft",
         issue_date=issue_date,
-        docket=_plain(raw.get("field_docket_number")),
-        center=_plain(raw.get("field_center")),
-        office=_plain(raw.get("field_issuing_office_taxonomy")),
+        docket=_docket(raw.get("field_docket_number")),
+        center=_parts(raw.get("field_center")),
+        office=_parts(raw.get("field_issuing_office_taxonomy")),
         communication_type=_plain(raw.get("field_communication_type")),
         page_url=urljoin(_BASE, href),
         pdf_url=pdf_url,
@@ -183,10 +203,15 @@ def load_guidance_records(manifest_dir: Path) -> list[GuidanceRecord]:
     manifest_bytes = manifest_path.read_bytes()
     if sha256_bytes(manifest_bytes) != meta.manifest_sha256:
         raise SnapshotError("guidance catalog manifest sha256 does not match its meta")
-    return [
+    records = [
         GuidanceRecord.model_validate_json(line)
         for line in manifest_bytes.decode("utf-8").splitlines()
     ]
+    if len(records) != meta.record_count:
+        raise SnapshotError(
+            f"guidance catalog has {len(records)} rows but its meta says {meta.record_count}"
+        )
+    return records
 
 
 def ingest_fda_guidance(

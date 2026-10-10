@@ -4,12 +4,12 @@
   "fetch_date": "2026-10-10",
   "source_sha256": "12c4ad0f8597b8bf5100c3bd8d5f8351cef50b2cc6857463e666bc6e3438753b",
   "source_bytes": 3671135,
-  "downloaded_at": "2026-10-10T06:16:02.085312Z",
+  "downloaded_at": "2026-10-10T06:18:19.759540Z",
   "record_count": 2792,
   "final_count": 2382,
   "draft_count": 410,
   "records_without_link": 0,
   "with_pdf_count": 2239,
   "without_issue_date_count": 17,
-  "manifest_sha256": "2e0f14e02abc3ae1a0900f38ca5d65344958eed019fb2c62895384a453a150e0"
+  "manifest_sha256": "bc6926ffcad755582164315f2d34d7b04712cb5031ac6612462b809095ef652f"
 }

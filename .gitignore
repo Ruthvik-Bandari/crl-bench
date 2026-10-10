@@ -16,6 +16,7 @@ htmlcov/
 # Data: raw documents, model outputs, and indexes never go in git (manifests do)
 data/*
 !data/manifests/
+!data/catalogs/
 runs/
 cache/
 indexes/

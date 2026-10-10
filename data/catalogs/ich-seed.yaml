@@ -1,0 +1,688 @@
+{
+ "entries": [
+  {
+   "code": "Q1A(R2)",
+   "title": "Stability Testing of New Drug Substances and Products",
+   "files": [
+    "Q1A%28R2%29%20Guideline.pdf"
+   ],
+   "word": "Stability"
+  },
+  {
+   "code": "Q1B",
+   "title": "Photostability Testing of New Drug Substances and Products",
+   "files": [
+    "Q1B%20Guideline.pdf"
+   ],
+   "word": "Photostability"
+  },
+  {
+   "code": "Q1C",
+   "title": "Stability Testing for New Dosage Forms",
+   "files": [
+    "Q1C%20Guideline.pdf"
+   ],
+   "word": "Stability"
+  },
+  {
+   "code": "Q1D",
+   "title": "Bracketing and Matrixing Designs for Stability Testing of New Drug Substances and Products",
+   "files": [
+    "Q1D%20Guideline.pdf"
+   ],
+   "word": "Bracketing"
+  },
+  {
+   "code": "Q1E",
+   "title": "Evaluation of Stability Data",
+   "files": [
+    "Q1E%20Guideline.pdf"
+   ],
+   "word": "Stability"
+  },
+  {
+   "code": "Q1(R2)",
+   "title": "Cited by letters; not an official ICH code",
+   "files": []
+  },
+  {
+   "code": "Q2(R1)",
+   "title": "Validation of Analytical Procedures: Text and Methodology",
+   "files": [
+    "Q2%28R1%29%20Guideline.pdf"
+   ],
+   "word": "Validation"
+  },
+  {
+   "code": "Q2(R2)",
+   "title": "Validation of Analytical Procedures",
+   "files": [
+    "ICH_Q2%28R2%29_Guideline_Step4_2023_1130.pdf",
+    "ICH_Q2%28R2%29_Guideline_2023_1130.pdf"
+   ],
+   "word": "Validation"
+  },
+  {
+   "code": "Q3A(R2)",
+   "title": "Impurities in New Drug Substances",
+   "files": [
+    "Q3A%28R2%29%20Guideline.pdf"
+   ],
+   "word": "Impurities"
+  },
+  {
+   "code": "Q3B(R1)",
+   "title": "Cited by letters; not an official ICH revision",
+   "files": []
+  },
+  {
+   "code": "Q3B(R2)",
+   "title": "Impurities in New Drug Products",
+   "files": [
+    "Q3B%28R2%29%20Guideline.pdf"
+   ],
+   "word": "Impurities"
+  },
+  {
+   "code": "Q3C(R5)",
+   "title": "Impurities: Guideline for Residual Solvents (R5)",
+   "files": [
+    "Q3C%28R5%29%20Step%204.pdf",
+    "Q3C_R5_Step4.pdf",
+    "Q3C%28R5%29_Guideline.pdf"
+   ],
+   "word": "Residual"
+  },
+  {
+   "code": "Q3C(R8)",
+   "title": "Impurities: Guideline for Residual Solvents",
+   "files": [
+    "Q3C-R8_Guideline_Step4_2021_0422.pdf",
+    "Q3C%28R8%29_Guideline.pdf"
+   ],
+   "word": "Residual"
+  },
+  {
+   "code": "Q3C(R9)",
+   "title": "Impurities: Guideline for Residual Solvents",
+   "files": [
+    "ICH_Q3C%28R9%29_Guideline_MinorRevision_2024_2024_Approved.pdf"
+   ],
+   "word": "Residual"
+  },
+  {
+   "code": "Q3D(R1)",
+   "title": "Guideline for Elemental Impurities",
+   "files": [
+    "Q3D-R1EWG_Document_Step4_Guideline_2019_0322.pdf"
+   ],
+   "word": "Elemental"
+  },
+  {
+   "code": "Q3D(R2)",
+   "title": "Guideline for Elemental Impurities",
+   "files": [
+    "Q3D-R2_Guideline_Step4_2022_0308.pdf"
+   ],
+   "word": "Elemental"
+  },
+  {
+   "code": "Q4B",
+   "title": "Evaluation and Recommendation of Pharmacopoeial Texts for Use in the ICH Regions",
+   "files": [
+    "Q4B%20Guideline.pdf"
+   ],
+   "word": "Pharmacopoeial"
+  },
+  {
+   "code": "Q5A(R1)",
+   "title": "Viral Safety Evaluation of Biotechnology Products Derived from Cell Lines of Human or Animal Origin",
+   "files": [
+    "Q5A_R1_Guideline.pdf",
+    "Q5A%28R1%29%20Guideline_0.pdf"
+   ],
+   "word": "Viral"
+  },
+  {
+   "code": "Q5A(R2)",
+   "title": "Viral Safety Evaluation of Biotechnology Products Derived from Cell Lines of Human or Animal Origin",
+   "files": [
+    "ICH_Q5A%28R2%29_Guideline_2023_1101.pdf"
+   ],
+   "word": "Viral"
+  },
+  {
+   "code": "Q5B",
+   "title": "Quality of Biotechnological Products: Analysis of the Expression Construct in Cells Used for Production of r-DNA Derived Protein Products",
+   "files": [
+    "Q5B%20Guideline.pdf"
+   ],
+   "word": "Expression"
+  },
+  {
+   "code": "Q5C",
+   "title": "Quality of Biotechnological Products: Stability Testing of Biotechnological/Biological Products",
+   "files": [
+    "Q5C%20Guideline.pdf"
+   ],
+   "word": "Stability"
+  },
+  {
+   "code": "Q5D",
+   "title": "Derivation and Characterisation of Cell Substrates Used for Production of Biotechnological/Biological Products",
+   "files": [
+    "Q5D%20Guideline.pdf"
+   ],
+   "word": "Cell"
+  },
+  {
+   "code": "Q5E",
+   "title": "Comparability of Biotechnological/Biological Products Subject to Changes in Their Manufacturing Process",
+   "files": [
+    "Q5E%20Guideline.pdf"
+   ],
+   "word": "Comparability"
+  },
+  {
+   "code": "Q6A",
+   "title": "Specifications: Test Procedures and Acceptance Criteria for New Drug Substances and New Drug Products: Chemical Substances",
+   "files": [
+    "Q6A%20Guideline.pdf"
+   ],
+   "word": "Specifications"
+  },
+  {
+   "code": "Q6B",
+   "title": "Specifications: Test Procedures and Acceptance Criteria for Biotechnological/Biological Products",
+   "files": [
+    "Q6B%20Guideline.pdf"
+   ],
+   "word": "Specifications"
+  },
+  {
+   "code": "Q7",
+   "title": "Good Manufacturing Practice Guide for Active Pharmaceutical Ingredients",
+   "files": [
+    "Q7%20Guideline.pdf"
+   ],
+   "word": "Manufacturing"
+  },
+  {
+   "code": "Q8(R2)",
+   "title": "Pharmaceutical Development",
+   "files": [
+    "Q8%28R2%29%20Guideline.pdf"
+   ],
+   "word": "Pharmaceutical"
+  },
+  {
+   "code": "Q9(R1)",
+   "title": "Quality Risk Management",
+   "files": [
+    "ICH_Q9%28R1%29_Guideline_Step4_2022_1219.pdf"
+   ],
+   "word": "Quality"
+  },
+  {
+   "code": "Q10",
+   "title": "Pharmaceutical Quality System",
+   "files": [
+    "Q10%20Guideline.pdf"
+   ],
+   "word": "Pharmaceutical"
+  },
+  {
+   "code": "Q11",
+   "title": "Development and Manufacture of Drug Substances",
+   "files": [
+    "Q11%20Guideline.pdf"
+   ],
+   "word": "Development"
+  },
+  {
+   "code": "Q12",
+   "title": "Technical and Regulatory Considerations for Pharmaceutical Product Lifecycle Management",
+   "files": [
+    "Q12_Guideline_Step4_2019_1119.pdf"
+   ],
+   "word": "Lifecycle"
+  },
+  {
+   "code": "Q13",
+   "title": "Continuous Manufacturing of Drug Substances and Drug Products",
+   "files": [
+    "ICH_Q13_Step4_Guideline_2022_0714.pdf",
+    "Q13_Guideline.pdf"
+   ],
+   "word": "Continuous"
+  },
+  {
+   "code": "Q14",
+   "title": "Analytical Procedure Development",
+   "files": [
+    "ICH_Q14_Guideline_2023_1116.pdf"
+   ],
+   "word": "Analytical"
+  },
+  {
+   "code": "E1",
+   "title": "The Extent of Population Exposure to Assess Clinical Safety for Drugs Intended for Long-Term Treatment of Non-Life-Threatening Conditions",
+   "files": [
+    "E1%20Guideline.pdf",
+    "E1_Guideline.pdf"
+   ],
+   "word": "Population"
+  },
+  {
+   "code": "E2A",
+   "title": "Clinical Safety Data Management: Definitions and Standards for Expedited Reporting",
+   "files": [
+    "E2A%20Guideline.pdf",
+    "E2A_Guideline.pdf"
+   ],
+   "word": "Expedited"
+  },
+  {
+   "code": "E2B(R3)",
+   "title": "Electronic Transmission of Individual Case Safety Reports",
+   "files": [
+    "E2B%28R3%29%20Step%204_Guideline_2013_0720.pdf",
+    "E2B%28R3%29_Guideline.pdf"
+   ],
+   "word": "Individual"
+  },
+  {
+   "code": "E2C(R2)",
+   "title": "Periodic Benefit-Risk Evaluation Report",
+   "files": [
+    "E2C%28R2%29%20Guideline_Step4_2012_1214.pdf",
+    "E2C%28R2%29_Guideline.pdf"
+   ],
+   "word": "Periodic"
+  },
+  {
+   "code": "E2D(R1)",
+   "title": "Post-Approval Safety Data: Definitions and Standards for Management and Reporting of Individual Case Safety Reports",
+   "files": [
+    "ICH_E2D%28R1%29_Step4_Guideline_2025_0915.pdf",
+    "E2D%28R1%29_Guideline.pdf"
+   ],
+   "word": "Post-Approval"
+  },
+  {
+   "code": "E2E",
+   "title": "Pharmacovigilance Planning",
+   "files": [
+    "E2E%20Guideline.pdf",
+    "E2E_Guideline.pdf"
+   ],
+   "word": "Pharmacovigilance"
+  },
+  {
+   "code": "E3",
+   "title": "Structure and Content of Clinical Study Reports",
+   "files": [
+    "E3%20Guideline.pdf",
+    "E3_Guideline.pdf"
+   ],
+   "word": "Structure"
+  },
+  {
+   "code": "E4",
+   "title": "Dose-Response Information to Support Drug Registration",
+   "files": [
+    "E4%20Guideline.pdf",
+    "E4_Guideline.pdf"
+   ],
+   "word": "Dose-Response"
+  },
+  {
+   "code": "E5(R1)",
+   "title": "Ethnic Factors in the Acceptability of Foreign Clinical Data",
+   "files": [
+    "E5%28R1%29%20Guideline.pdf",
+    "E5%28R1%29_Guideline.pdf"
+   ],
+   "word": "Ethnic"
+  },
+  {
+   "code": "E6(R2)",
+   "title": "Guideline for Good Clinical Practice",
+   "files": [
+    "E6_R2_Addendum.pdf",
+    "E6%28R2%29%20Guideline.pdf"
+   ],
+   "word": "Clinical"
+  },
+  {
+   "code": "E6(R3)",
+   "title": "Guideline for Good Clinical Practice",
+   "files": [
+    "ICH_E6%28R3%29_Step4_FinalGuideline_2025_0106.pdf"
+   ],
+   "word": "Clinical"
+  },
+  {
+   "code": "E7",
+   "title": "Studies in Support of Special Populations: Geriatrics",
+   "files": [
+    "E7%20Guideline.pdf",
+    "E7_Guideline.pdf"
+   ],
+   "word": "Geriatrics"
+  },
+  {
+   "code": "E8(R1)",
+   "title": "General Considerations for Clinical Studies",
+   "files": [
+    "ICH_E8-R1_Guideline_Step4_2021_1006.pdf"
+   ],
+   "word": "Considerations"
+  },
+  {
+   "code": "E9",
+   "title": "Statistical Principles for Clinical Trials",
+   "files": [
+    "E9_Guideline.pdf",
+    "E9%20Guideline.pdf"
+   ],
+   "word": "Statistical"
+  },
+  {
+   "code": "E9(R1)",
+   "title": "Addendum on Estimands and Sensitivity Analysis in Clinical Trials",
+   "files": [
+    "E9-R1_Step4_Guideline_2019_1203.pdf"
+   ],
+   "word": "Estimands"
+  },
+  {
+   "code": "E10",
+   "title": "Choice of Control Group and Related Issues in Clinical Trials",
+   "files": [
+    "E10_Guideline.pdf",
+    "E10%20Guideline.pdf"
+   ],
+   "word": "Control"
+  },
+  {
+   "code": "E11(R1)",
+   "title": "Clinical Investigation of Medicinal Products in the Pediatric Population",
+   "files": [
+    "E11%28R1%29%20Guideline_Step4_2017_1018.pdf",
+    "E11%28R1%29_Guideline.pdf"
+   ],
+   "word": "Pediatric"
+  },
+  {
+   "code": "E14",
+   "title": "The Clinical Evaluation of QT/QTc Interval Prolongation and Proarrhythmic Potential for Non-Antiarrhythmic Drugs",
+   "files": [
+    "E14%20Guideline.pdf",
+    "E14_Guideline.pdf"
+   ],
+   "word": "Prolongation"
+  },
+  {
+   "code": "E15",
+   "title": "Definitions for Genomic Biomarkers, Pharmacogenomics, Pharmacogenetics, Genomic Data and Sample Coding Categories",
+   "files": [
+    "E15_Guideline.pdf",
+    "E15%20Guideline.pdf"
+   ],
+   "word": "Genomic"
+  },
+  {
+   "code": "E16",
+   "title": "Biomarkers Related to Drug or Biotechnology Product Development",
+   "files": [
+    "E16_Guideline.pdf",
+    "E16%20Guideline.pdf"
+   ],
+   "word": "Biomarkers"
+  },
+  {
+   "code": "E17",
+   "title": "General Principles for Planning and Design of Multi-Regional Clinical Trials",
+   "files": [
+    "E17EWG_Step4_2017_1116.pdf"
+   ],
+   "word": "Multi-Regional"
+  },
+  {
+   "code": "E18",
+   "title": "Genomic Sampling and Management of Genomic Data",
+   "files": [
+    "E18_Guideline_Step4_2017_1103.pdf",
+    "E18_Guideline.pdf"
+   ],
+   "word": "Genomic"
+  },
+  {
+   "code": "E19",
+   "title": "Optimisation of Safety Data Collection",
+   "files": [
+    "E19_Step4_Guideline_2022_0916.pdf",
+    "E19_Guideline_Step4_2022_0916.pdf",
+    "E19_Guideline.pdf"
+   ],
+   "word": "Optimisation"
+  },
+  {
+   "code": "S1A",
+   "title": "Guideline on the Need for Carcinogenicity Studies of Pharmaceuticals",
+   "files": [
+    "S1A%20Guideline.pdf"
+   ],
+   "word": "Carcinogenicity"
+  },
+  {
+   "code": "S1B(R1)",
+   "title": "Testing for Carcinogenicity of Pharmaceuticals",
+   "files": [
+    "S1B-R1_Step4_Guideline_2022_0715.pdf",
+    "S1B%28R1%29_Guideline.pdf"
+   ],
+   "word": "Carcinogenicity"
+  },
+  {
+   "code": "S1C(R2)",
+   "title": "Dose Selection for Carcinogenicity Studies of Pharmaceuticals",
+   "files": [
+    "S1C%28R2%29%20Guideline.pdf"
+   ],
+   "word": "Carcinogenicity"
+  },
+  {
+   "code": "S2(R1)",
+   "title": "Guidance on Genotoxicity Testing and Data Interpretation for Pharmaceuticals Intended for Human Use",
+   "files": [
+    "S2%28R1%29%20Guideline.pdf"
+   ],
+   "word": "Genotoxicity"
+  },
+  {
+   "code": "S3A",
+   "title": "Note for Guidance on Toxicokinetics: The Assessment of Systemic Exposure in Toxicity Studies",
+   "files": [
+    "S3A%20Guideline.pdf",
+    "S3A_Guideline.pdf"
+   ],
+   "word": "Toxicokinetics"
+  },
+  {
+   "code": "S3B",
+   "title": "Pharmacokinetics: Guidance for Repeated Dose Tissue Distribution Studies",
+   "files": [
+    "S3B%20Guideline.pdf",
+    "S3B_Guideline.pdf"
+   ],
+   "word": "Pharmacokinetics"
+  },
+  {
+   "code": "S4",
+   "title": "Duration of Chronic Toxicity Testing in Animals (Rodent and Non Rodent Toxicity Testing)",
+   "files": [
+    "S4%20Guideline.pdf",
+    "S4_Guideline.pdf"
+   ],
+   "word": "Toxicity"
+  },
+  {
+   "code": "S5(R3)",
+   "title": "Detection of Reproductive and Developmental Toxicity for Human Pharmaceuticals",
+   "files": [
+    "S5-R3_Step4_Guideline_2020_0218.pdf"
+   ],
+   "word": "Reproductive"
+  },
+  {
+   "code": "S6(R1)",
+   "title": "Preclinical Safety Evaluation of Biotechnology-Derived Pharmaceuticals",
+   "files": [
+    "S6_R1_Guideline.pdf",
+    "S6%28R1%29%20Guideline.pdf",
+    "S6%28R1%29_Guideline.pdf"
+   ],
+   "word": "Biotechnology"
+  },
+  {
+   "code": "S7A",
+   "title": "Safety Pharmacology Studies for Human Pharmaceuticals",
+   "files": [
+    "S7A%20Guideline.pdf",
+    "S7A_Guideline.pdf"
+   ],
+   "word": "Pharmacology"
+  },
+  {
+   "code": "S7B",
+   "title": "The Non-Clinical Evaluation of the Potential for Delayed Ventricular Repolarization (QT Interval Prolongation) by Human Pharmaceuticals",
+   "files": [
+    "S7B_Guideline.pdf"
+   ],
+   "word": "Repolarization"
+  },
+  {
+   "code": "S8",
+   "title": "Immunotoxicity Studies for Human Pharmaceuticals",
+   "files": [
+    "S8%20Guideline.pdf",
+    "S8_Guideline.pdf"
+   ],
+   "word": "Immunotoxicity"
+  },
+  {
+   "code": "S9",
+   "title": "Nonclinical Evaluation for Anticancer Pharmaceuticals",
+   "files": [
+    "S9_Step4_Guideline_2009_1029.pdf",
+    "S9%20Guideline.pdf",
+    "S9_Guideline.pdf"
+   ],
+   "word": "Anticancer"
+  },
+  {
+   "code": "S10",
+   "title": "Photosafety Evaluation of Pharmaceuticals",
+   "files": [
+    "S10_Step4_Guideline_2013_1113.pdf",
+    "S10%20Guideline.pdf",
+    "S10_Guideline.pdf"
+   ],
+   "word": "Photosafety"
+  },
+  {
+   "code": "S11",
+   "title": "Nonclinical Safety Testing in Support of Development of Paediatric Pharmaceuticals",
+   "files": [
+    "S11_Step4_Guideline_2020_0310.pdf",
+    "S11_Guideline.pdf"
+   ],
+   "word": "Paediatric"
+  },
+  {
+   "code": "S12",
+   "title": "Nonclinical Biodistribution Considerations for Gene Therapy Products",
+   "files": [
+    "S12_Step4_Guideline_2023_0314.pdf",
+    "S12_Guideline.pdf"
+   ],
+   "word": "Biodistribution"
+  },
+  {
+   "code": "M3(R2)",
+   "title": "Nonclinical Safety Studies for the Conduct of Human Clinical Trials and Marketing Authorization for Pharmaceuticals",
+   "files": [
+    "M3_R2__Guideline.pdf",
+    "M3%28R2%29%20Guideline.pdf"
+   ],
+   "word": "Nonclinical"
+  },
+  {
+   "code": "M4(R4)",
+   "title": "Organisation of the Common Technical Document for the Registration of Pharmaceuticals for Human Use",
+   "files": [
+    "M4_R4__Granularity_Document.pdf",
+    "M4_R4_Guideline.pdf",
+    "M4%28R4%29_Guideline.pdf"
+   ],
+   "word": "Common"
+  },
+  {
+   "code": "M7(R1)",
+   "title": "Assessment and Control of DNA Reactive (Mutagenic) Impurities in Pharmaceuticals to Limit Potential Carcinogenic Risk",
+   "files": [
+    "M7_R1_Addendum_Step_4_31Mar2017.pdf",
+    "M7%28R1%29%20Guideline.pdf",
+    "M7%28R1%29_Guideline.pdf"
+   ],
+   "word": "Mutagenic"
+  },
+  {
+   "code": "M7(R2)",
+   "title": "Assessment and Control of DNA Reactive (Mutagenic) Impurities in Pharmaceuticals to Limit Potential Carcinogenic Risk",
+   "files": [
+    "ICH_M7%28R2%29_Guideline_Step4_2023_0216.pdf",
+    "M7%28R2%29_Guideline_Step4_2023_0216.pdf"
+   ],
+   "word": "Mutagenic"
+  },
+  {
+   "code": "M9",
+   "title": "Biopharmaceutics Classification System-Based Biowaivers",
+   "files": [
+    "M9_Guideline_Step4_2019_1116.pdf"
+   ],
+   "word": "Biopharmaceutics"
+  },
+  {
+   "code": "M10",
+   "title": "Bioanalytical Method Validation and Study Sample Analysis",
+   "files": [
+    "M10_Step4_Guideline_2022_0524.pdf",
+    "M10_Guideline.pdf"
+   ],
+   "word": "Bioanalytical"
+  },
+  {
+   "code": "M12",
+   "title": "Drug Interaction Studies",
+   "files": [
+    "ICH_M12_Step4_Guideline_2024_0521.pdf",
+    "M12_Step4_Guideline_2024_0521.pdf"
+   ],
+   "word": "Interaction"
+  },
+  {
+   "code": "M13A",
+   "title": "Bioequivalence for Immediate-Release Solid Oral Dosage Forms",
+   "files": [
+    "ICH_M13A_Step4_Guideline_2024_0723.pdf",
+    "M13A_Step4_Guideline_2024_0723.pdf",
+    "M13A_Guideline.pdf"
+   ],
+   "word": "Bioequivalence"
+  }
+ ]
+}

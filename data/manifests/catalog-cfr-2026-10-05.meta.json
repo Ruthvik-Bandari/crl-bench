@@ -1,0 +1,39 @@
+{
+  "source": "ecfr_versioner",
+  "letters_export_date": "2026-10-05",
+  "fetch_date": "2026-10-10",
+  "parts": [
+    201,
+    208,
+    210,
+    211,
+    312,
+    314,
+    320,
+    600,
+    601,
+    610
+  ],
+  "earliest_history": "2016-11-29",
+  "versions_sha256": {
+    "201": "a7937c07151a33b1e8a05047d328b821ea34c7d603d961c0d2f2f06fed5d9d3d",
+    "208": "54a6c3b5585064d417f08292c98a79d0d60c14378c35b6915781f25a0183fc55",
+    "210": "15bfeb3b818eea047283f816703984ca50f8dde17ecc28eb1db2c32a65729a4c",
+    "211": "f1736e629284efaa924f8e5818825b63ac2c251d91ccc10f988d5a87af6e1833",
+    "312": "52b32ff5a2fd36b713a0f07c6a5888ccfdaef63af686deda94ff6cf4fb510b12",
+    "314": "cac3031a9ecea9c671b9b3ff1fa0a52fba16724291b95e57d559bf88bde3db7c",
+    "320": "a33f70e9160e3ba2a180f9970a63d5c786cba7a88a8f4907d9d36d7c8fef705e",
+    "600": "f033f0590536a9f0faf3a7877a1bfd4f056a8c7db0e24bc3e7c05869bb3eb405",
+    "601": "6e2c9acb683b31e65ffc3fa1a1455831929eac0f7ca51b8c9019e0e7bad96f8e",
+    "610": "96f41c5d29e2a7618548d3362be05e2ba03bf509680476b5d493a53cf421801a"
+  },
+  "sections_cited": 53,
+  "sections_needed": 44,
+  "record_count": 1309,
+  "exists_count": 1309,
+  "absent_count": 0,
+  "unknown_count": 0,
+  "clamped_count": 207,
+  "texts_fetched": 47,
+  "manifest_sha256": "e14b5c1d49e3c4656fd47609f33b5e0c0a1257e77a362fb814ee48105b2dc394"
+}

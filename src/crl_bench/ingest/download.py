@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from http.client import HTTPMessage
@@ -65,9 +65,11 @@ class CheckedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def https_open(url: str) -> AbstractContextManager[IO[bytes]]:
+def https_open(
+    url: str, headers: Mapping[str, str] | None = None
+) -> AbstractContextManager[IO[bytes]]:
     check_url(url)
-    headers = {"User-Agent": f"crl-bench/{__version__}"}
+    headers = {**(headers or {}), "User-Agent": f"crl-bench/{__version__}"}
     request = urllib.request.Request(url, headers=headers)  # noqa: S310 (scheme checked above)
     director = urllib.request.build_opener(CheckedRedirectHandler)
     response = director.open(request, timeout=_TIMEOUT_S)  # ``Any`` in typeshed

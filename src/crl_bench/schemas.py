@@ -473,3 +473,61 @@ class RunRecord(_Model):
     cost_usd: float | None = Field(default=None, ge=0)
     started_at: datetime
     finished_at: datetime
+
+
+class CfrCatalogRow(_Model):
+    """Whether a CFR section exists as of a letter date. One row per (section_id, as_of)."""
+
+    section_id: NonEmptyStr  # e.g. "314.110" (title 21)
+    as_of: date  # the date asked about (a letter date), not the eCFR version date
+    clamped: bool  # as_of precedes the earliest available eCFR history
+    exists: bool | None  # None: clamped and absent from the earliest history (unknown)
+    heading: str | None  # section heading when the text was fetched
+    xml_sha256: Sha256 | None  # sha256 of the section XML; None when the text was not fetched
+
+
+class CfrCatalogMeta(_Model):
+    """One frozen eCFR existence catalog. Committed next to its manifest."""
+
+    source: Literal["ecfr_versioner"]
+    letters_export_date: date
+    fetch_date: date
+    parts: list[int]  # the parts the store covers; a section in any other part is never invalid
+    earliest_history: date
+    versions_sha256: dict[str, Sha256]  # part -> sha256 of the versions response
+    sections_cited: int = Field(ge=0)  # distinct sections cited by the letters, any part
+    sections_needed: int = Field(ge=0)  # distinct cited sections lying in ``parts``
+    record_count: int = Field(ge=0)
+    exists_count: int = Field(ge=0)
+    absent_count: int = Field(ge=0)
+    unknown_count: int = Field(ge=0)
+    clamped_count: int = Field(ge=0)
+    texts_fetched: int = Field(ge=0)  # distinct (section, version date) texts fetched
+    manifest_sha256: Sha256
+
+
+class IchRecord(_Model):
+    """One ICH guideline; ``verified`` means its PDF passed the live check."""
+
+    code: NonEmptyStr  # normalised, e.g. "Q1A(R2)"
+    family: Literal["Q", "E", "S", "M"]
+    title: NonEmptyStr
+    version: str | None  # revision token such as "R2"; None when the code has no revision
+    pdf_url: str | None  # the URL that passed verification; None when none did
+    pdf_sha256: Sha256 | None
+    verified: bool
+
+
+class IchCatalogMeta(_Model):
+    """One frozen ICH catalog. Committed next to its manifest."""
+
+    source: Literal["ich_seed"]
+    discovery: NonEmptyStr  # how the list was obtained, and why the admin API was not used
+    seed_sha256: Sha256
+    fetch_date: date
+    letters_export_date: date
+    cited_codes: list[NonEmptyStr]  # normalised codes cited by the letters, as written
+    record_count: int = Field(ge=0)
+    verified_count: int = Field(ge=0)
+    unverified: dict[str, str]  # code -> why verification failed
+    manifest_sha256: Sha256

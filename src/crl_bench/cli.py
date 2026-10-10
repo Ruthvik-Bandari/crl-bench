@@ -10,7 +10,11 @@ from typing import Annotated
 import typer
 
 from crl_bench import __version__
+from crl_bench.catalogs.cfr import build_cfr_catalog
+from crl_bench.catalogs.citations import ich_codes_in, included_letters
+from crl_bench.catalogs.ecfr import EcfrClient, EcfrError
 from crl_bench.catalogs.fda_guidance import ingest_fda_guidance
+from crl_bench.catalogs.ich import SEED_PATH, IchCatalogError, build_ich_catalog
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
     OcrUnavailableError,
@@ -18,8 +22,10 @@ from crl_bench.extract.pages import (
     TesseractEngine,
     extract_all,
 )
+from crl_bench.ingest.download import DownloadError
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
+from crl_bench.ingest.snapshot import SnapshotError
 from crl_bench.schema_export import stale_schemas, write_schemas
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -88,6 +94,71 @@ def catalog_fda_guidance(
         f"{meta.records_without_link} records without a title link (excluded) "
         f"(sha256 {meta.source_sha256[:12]})"
     )
+
+
+@catalog_app.command("cfr")
+def catalog_cfr(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text (never committed).")] = (
+        Path("data/interim")
+    ),
+    letters_export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = (
+        "2026-10-05"
+    ),
+) -> None:
+    """Snapshot, as of each letter date, whether the CFR sections the letters cite exist."""
+    try:
+        res = build_cfr_catalog(
+            raw_dir, manifest_dir, interim_dir, letters_export, EcfrClient(raw_dir)
+        )
+    except (EcfrError, SnapshotError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    m = res.meta
+    typer.echo(
+        f"eCFR catalog for letters export {m.letters_export_date}: {len(m.parts)} parts, "
+        f"earliest history {m.earliest_history}; {m.sections_cited} sections cited, "
+        f"{m.sections_needed} in covered parts; {m.record_count} (section, date) rows: "
+        f"{m.exists_count} exist, {m.absent_count} absent, {m.unknown_count} unknown, "
+        f"{m.clamped_count} clamped; {m.texts_fetched} section texts"
+    )
+    for a in res.absent:
+        typer.echo(f"absent: {a.letter_id} {a.section} as of {a.letter_date}")
+
+
+@catalog_app.command("ich")
+def catalog_ich(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text (never committed).")] = (
+        Path("data/interim")
+    ),
+    seed: Annotated[Path, typer.Option(help="Committed ICH seed list.")] = SEED_PATH,
+    letters_export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = (
+        "2026-10-05"
+    ),
+) -> None:
+    """Build the verified ICH guideline catalog; it must cover every code the letters cite."""
+    cited = {
+        code
+        for letter in included_letters(manifest_dir, interim_dir, letters_export)
+        for code in ich_codes_in(letter.text)
+    }
+    try:
+        meta, _ = build_ich_catalog(
+            raw_dir, manifest_dir, seed, cited, date.fromisoformat(letters_export)
+        )
+    except (IchCatalogError, SnapshotError, DownloadError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"ICH catalog {meta.fetch_date}: {meta.record_count} codes, "
+        f"{meta.verified_count} verified, "
+        f"{len(meta.unverified)} unverified; {len(meta.cited_codes)} codes cited by the letters"
+    )
+    for code, why in meta.unverified.items():
+        typer.echo(f"unverified: {code}: {why}")
 
 
 @extract_app.command("pages")

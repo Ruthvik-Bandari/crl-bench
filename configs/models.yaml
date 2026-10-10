@@ -24,6 +24,23 @@ ollama-llama3.1-8b:
   supports_json_schema: true
   version_probe: ollama_digest
 
+# Pilot model: qwen2.5:14b with a 16k context, derived locally so long letters (up to ~11k tokens)
+# are never silently truncated by Ollama's default num_ctx. Create it once with
+#   ollama create crl-qwen2.5-14b-16k -f configs/ollama/crl-qwen2.5-14b-16k.Modelfile
+# context_window must equal the Modelfile's num_ctx; the runner errors an item whose input tokens
+# reach context_window - max_tokens.
+ollama-crl-qwen2.5-14b-16k:
+  provider: openai_compatible
+  base_url: http://localhost:11434/v1
+  model: crl-qwen2.5-14b-16k:latest  # Ollama lists locally created models with :latest
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  version_probe: ollama_digest
+  context_window: 16384
+
 # vLLM on the university SLURM cluster (full open-weight runs); uncomment and adjust.
 # vllm-qwen3-8b:
 #   provider: openai_compatible

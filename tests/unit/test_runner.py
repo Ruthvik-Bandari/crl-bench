@@ -463,6 +463,49 @@ def test_truncated_output_is_format_failure_without_repair(
     assert store.get(rec.key) == rec
 
 
+def test_context_overflow_is_uncached_error_and_ledgered(tmp_path: Path) -> None:
+    cfg = _cfg(params={"temperature": 0.7, "seed": 1, "max_tokens": 1000}, context_window=5000)
+    store = RunStore(tmp_path)
+    p = FakeProvider([_resp(input_tokens=4000)])  # 4000 >= 5000 - 1000
+    rec = _run(p, store, cfg=cfg)
+    assert rec.status == "error"
+    assert "context overflow" in (rec.error_reason or "")
+    assert not list((tmp_path / "cache").glob("*/*.json"))
+    assert len(_entries(tmp_path)) == 1  # the call happened, so it is ledgered
+    ok = _run(FakeProvider([_resp(input_tokens=3999)]), store, cfg=cfg)
+    assert ok.status == "ok"
+    unchecked = _run(FakeProvider([_resp(input_tokens=10**6)]), RunStore(tmp_path / "u"))
+    assert unchecked.status == "ok"  # no context_window configured: not checked
+
+
+def test_ledger_oserror_is_item_error_and_batch_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = RunStore(tmp_path)
+
+    def boom(entry: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store.ledger, "append", boom)
+    items = [BatchItem("d1", FIELDS), BatchItem("d2", {"deficiency_text": "other"})]
+    s = run_batch(
+        FakeProvider([GOOD, GOOD]),
+        _cfg(),
+        TEMPLATE,
+        Task.T2_CLASSIFICATION,
+        Condition.CLOSED_BOOK,
+        items,
+        ClassificationMappingOutput,
+        1,
+        store,
+        progress=None,
+    )
+    assert s.total == 2
+    assert s.by_status["error"] == 2
+    assert all("ledger append failed" in why for _, _, why in s.errors)
+    assert not list((tmp_path / "cache").glob("*/*.json"))
+
+
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("CRL_BENCH_LIVE") != "1", reason="set CRL_BENCH_LIVE=1")
 def test_live_ollama_t2t3_item(tmp_path: Path) -> None:

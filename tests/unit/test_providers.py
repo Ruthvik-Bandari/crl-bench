@@ -381,7 +381,13 @@ def test_refusal_is_captured() -> None:
 
 def test_shipped_models_yaml_loads() -> None:
     models = load_models(MODELS_YAML)
-    assert set(models) == {"ollama-qwen2.5-14b", "ollama-llama3.1-8b"}
+    assert set(models) == {
+        "ollama-qwen2.5-14b",
+        "ollama-llama3.1-8b",
+        "ollama-crl-qwen2.5-14b-16k",
+    }
+    pilot = models["ollama-crl-qwen2.5-14b-16k"]
+    assert (pilot.context_window, pilot.params.temperature, pilot.params.seed) == (16384, 0.7, 0)
     for cfg in models.values():
         assert cfg.base_url == "http://localhost:11434/v1"
         assert cfg.api_key_env is None

@@ -297,3 +297,67 @@ sections), which seeds the retrieval corpus in the next PR.
   the review had estimated 6 and 3): bare M7 gained M7(R1) in 5 rows and bare Q3C gained Q3C(R8) in
   4 rows. The 2 unresolved-to-resolved ICH rows are M7(R1) and S1B(R1). The ICH catalog code does
   not count its fetch attempts; the Task 0 run used about 23 live fetches (not recorded in the meta).
+
+### D-015 · 2026-10-10 · adopted: Model layer, local open-weight dev and pilot, run semantics
+Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's review.
+
+1. **Models.** Development and the Week-1 pilot use local open-weight models through Ollama
+   (OpenAI-compatible endpoint; $0; no API keys anywhere in the repo). Full open-weight runs use
+   vLLM served through SLURM (`scripts/slurm/vllm_serve_and_run.sbatch`, `docs/HPC.md`, Apptainer
+   image, per-request seeds). Hosted models are chosen in Week 4, when their cost is known; nothing
+   in the pipeline requires one (`price_in_per_mtok` / `price_out_per_mtok` are optional config).
+2. **Pilot result** (`reports/pilot-ollama-crl-qwen2.5-14b-16k.md`; 10 letters, seed 20261010, 5 per
+   archive, one per family; approved: 2 openFDA-text and 3 PDF-text letters, unapproved: 5 PDF;
+   trials=1 at temperature 0.7). 49 calls, 0 repairs, 0 format failures, 0 errors. First-attempt
+   schema pass: T1 10/10 and T2+T3 39/39, both PASS against the 95% target. Deficiencies per
+   letter: mean 3.9, min 1, max 11 (39 in all); PDF letters have 4 to 8 pages (mean 5.6). Quotes
+   are verbatim after whitespace normalization for 30 of 39 (76.9%), and byte-exact for 1 of 39
+   (the model re-flows line breaks), so quote matching downstream must normalize whitespace.
+   Latency p50 4.7 s and p95 32.7 s per call; 56,076 input and 9,462 output tokens; cost $0.00.
+   Model version `crl-qwen2.5-14b-16k:latest@sha256:dce32098f420`. Closed-book references: 83
+   emitted, of which no FDA guidance title resolved (17 unresolved), 3 CFR citations resolved
+   with "paragraph not checked", and 1 CFR citation `verified_invalid`.
+3. **RQ4 sampling rule.** Repeated trials are independent samples at temperature 0.7: the
+   effective seed is `seed + trial_id`, recorded in the run key and sent with every request, so
+   trials are reproducible yet distinct. The runner fails fast (`TrialConfigError`) when
+   `trials > 1` and temperature is 0 (or no seed is set), because those trials would be identical
+   copies. Single-trial runs at temperature 0 remain allowed. The PI may revisit this rule.
+4. **Repair policy.** Output is validated with the Pydantic models in `schemas.py`. An invalid
+   output gets exactly one repair call (the original prompt, the invalid output and the validation
+   error). A second failure is `format_failure` and counts as wrong in scoring. A truncated output
+   (`finish_reason=length`) and a refusal are not repaired. `repaired` is recorded.
+5. **Cache and ledger semantics.** The cache key covers the task, condition, item, model, pinned
+   model version, prompt sha256, input sha256, params (including the effective seed) and trial. A
+   record is never overwritten. `ok`, `format_failure` and `refusal` records are cached; an
+   `error` (provider failure, cache conflict, ledger write failure, context overflow) is returned
+   uncached and retried on resume. The ledger (`runs/ledger/`, one file per writer) gets a line for
+   every completed provider call, primary or repair, written immediately and carrying an
+   `attempt_id`. A ledger write failure (`OSError`) makes that item an `error`; the batch
+   continues. `runs/` is git-ignored; only text-free reports are committed.
+6. **Strict version pinning.** A model version must contain `@` (an Ollama digest, a vLLM
+   revision or a server fingerprint) before any call, and it is resolved before the cache lookup.
+   With the server down a resume yields errors, not cache hits.
+7. **Context-window rule.** Ollama's OpenAI-compatible endpoint uses the model's default
+   `num_ctx` and silently truncates longer prompts. The pilot therefore runs a derived model,
+   `crl-qwen2.5-14b-16k` (`configs/ollama/crl-qwen2.5-14b-16k.Modelfile`: `FROM qwen2.5:14b`,
+   `PARAMETER num_ctx 16384`), and `models.yaml` records `context_window: 16384`. An item whose
+   reported input tokens reach `context_window - max_tokens` is an `error` ("context overflow"),
+   never a truncated answer. `max_tokens` is 4096 for T1 and 1024 for T2+T3, giving input limits
+   of 12,288 and 15,360 tokens. Largest input seen in the pilot: 5,818 tokens (T1, a 23,027-char
+   letter). The longest usable letter in the corpus (42,462 chars) scales to about 11,000 tokens
+   at the pilot's ratio (about 4 characters per token plus 700 prompt tokens), so it fits with a
+   margin of roughly 1,000 tokens; if a letter does not fit it is excluded with a logged reason
+   in the report, not truncated.
+8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it).** A deficiency is one
+   item as FDA presents it, usually a numbered or headed item. One FDA item is never split into
+   several, and separate items are never merged; each distinct ask inside an item is a separate
+   `fda_requests` entry. An item that refers to another ("see Deficiency 2", an earlier letter)
+   is quoted as written, without copying the referenced text. Boilerplate (letterhead, addresses,
+   the opening "we have completed our review" paragraph, application identifiers, standard
+   safety-update, resubmission-timeline and labeling-reservation language, signature blocks) is
+   not a deficiency. Deficiencies are indexed in letter order, from 1: `<letter_id>#d<idx>`.
+   Hand-segmentation for the pilot (`annotation/pilot-gold-template.csv`) and `t1_recall` use this
+   rule; recall is token-set ratio >= 0.8 on whitespace-normalized text.
+9. **`live` marker.** Tests that call a real local model carry `@pytest.mark.live` and are
+   skipped unless `CRL_BENCH_LIVE=1`; CI has no network, no Ollama and no GPU, and every network
+   path is tested through an injected transport.

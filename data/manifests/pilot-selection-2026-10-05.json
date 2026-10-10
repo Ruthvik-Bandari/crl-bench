@@ -1,0 +1,35 @@
+{
+  "counts": {
+    "by_archive": {
+      "approved": 5,
+      "unapproved": 5
+    },
+    "by_archive_and_text_source": {
+      "approved/openfda": 2,
+      "approved/pdf": 3,
+      "unapproved/pdf": 5
+    }
+  },
+  "criteria": {
+    "approved_min_per_text_source": 2,
+    "max_per_family": 1,
+    "per_archive": 5,
+    "pool": "included, usable (extraction quality manifest) letters with a letter date",
+    "rng": "random.Random(seed) over the pool sorted by letter_id, archives in the order approved, unapproved"
+  },
+  "export": "2026-10-05",
+  "letter_ids": [
+    "crl-bla761148-20210803",
+    "crl-bla761308-20260709",
+    "crl-bla761427-20251212",
+    "crl-bla761451-20251010",
+    "crl-nda204311-20190806",
+    "crl-nda210605-20180517",
+    "crl-nda210875-20190129",
+    "crl-nda214581-20210212",
+    "crl-nda215029-20240711",
+    "crl-nda215291-20240117"
+  ],
+  "n": 10,
+  "seed": 20261010
+}

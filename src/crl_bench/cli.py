@@ -15,6 +15,7 @@ from crl_bench.catalogs.citations import ich_codes_in, included_letters
 from crl_bench.catalogs.ecfr import EcfrClient, EcfrError
 from crl_bench.catalogs.fda_guidance import ingest_fda_guidance
 from crl_bench.catalogs.ich import SEED_PATH, IchCatalogError, build_ich_catalog
+from crl_bench.evaluation.pilot import write_gold_template
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
     OcrUnavailableError,
@@ -26,8 +27,26 @@ from crl_bench.ingest.download import DownloadError
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.ingest.snapshot import SnapshotError
+from crl_bench.pilot import (
+    DEFAULT_SEED,
+    SelectionError,
+    load_candidates,
+    load_letter_texts,
+    load_selection_ids,
+    render_report,
+    run_pilot,
+    select_letters,
+    selection_payload,
+    write_report,
+    write_selection,
+)
+from crl_bench.providers.base import ProviderError
+from crl_bench.providers.config import load_models
+from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
-from crl_bench.references.resolve import CatalogsMissingError
+from crl_bench.references.resolve import CatalogsMissingError, load_catalogs
+from crl_bench.runs.runner import TrialConfigError
+from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -41,6 +60,13 @@ catalog_app = typer.Typer(no_args_is_help=True, help="Snapshot official regulato
 app.add_typer(catalog_app, name="catalog")
 references_app = typer.Typer(no_args_is_help=True, help="Find and resolve citations in letters.")
 app.add_typer(references_app, name="references")
+
+pilot_app = typer.Typer(
+    invoke_without_command=True,
+    help="Week-1 pilot: T1 + closed-book T2+T3 on 10 letters. `pilot export-template` writes "
+    "the hand-segmentation CSV.",
+)
+app.add_typer(pilot_app, name="pilot")
 
 SchemaDir = Annotated[Path, typer.Option(help="Directory holding the committed schemas.")]
 RawDir = Annotated[Path, typer.Option(help="Where raw downloads go (never committed).")]
@@ -56,6 +82,7 @@ _PRODUCERS = (  # path fragment -> the command that produces that input
     ("openfda-crl-pdfs", "`crl-bench ingest pdfs`"),
     ("openfda-crl-", "`crl-bench ingest openfda`"),
     ("extraction-", "`crl-bench extract letters`"),
+    ("pilot-selection-", "`crl-bench pilot`"),
     ("catalog-fda-guidance", "`crl-bench catalog fda-guidance`"),
     ("catalog-ich", "`crl-bench catalog ich`"),
     ("catalog-cfr", "`crl-bench catalog cfr`"),
@@ -290,6 +317,78 @@ def extract_letters_command(
         f"{len(res.results)} included letters, {usable} usable; "
         f"M0 {'PASS' if res.m0_pass else 'FAIL'}; wrote {res.manifest_path} and {res.report_path}"
     )
+
+
+@pilot_app.callback()
+def pilot(
+    ctx: typer.Context,
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")] = (
+        "ollama-crl-qwen2.5-14b-16k"
+    ),
+    n: Annotated[int, typer.Option(help="Letters: n/2 per archive.")] = 10,
+    seed: Annotated[int, typer.Option(help="Selection seed.")] = DEFAULT_SEED,
+    trials: Annotated[int, typer.Option(help="Trials per item (pilot: 1).")] = 1,
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+    models_path: Annotated[Path, typer.Option(help="Model aliases.")] = Path("configs/models.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text (never committed).")] = (
+        Path("data/interim")
+    ),
+    catalog_dir: CatalogDir = Path("data/catalogs"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    reports_dir: Annotated[Path, typer.Option(help="Committed reports.")] = Path("reports"),
+) -> None:
+    """Select letters, run the pilot against a model, and write the text-free report."""
+    if ctx.invoked_subcommand is not None:
+        return
+    try:
+        models = load_models(models_path)
+        if model not in models:
+            raise ProviderError(f"unknown model {model!r}; have {sorted(models)}")
+        cfg = models[model]
+        chosen = select_letters(load_candidates(manifest_dir, export), n, seed)
+        write_selection(
+            manifest_dir / f"pilot-selection-{export}.json",
+            selection_payload(chosen, n, seed, export),
+        )
+        texts = load_letter_texts(interim_dir, export, [c.letter_id for c in chosen])
+        catalogs = load_catalogs(manifest_dir, catalog_dir)
+        with OpenAICompatibleProvider(cfg) as provider:
+            result = run_pilot(provider, cfg, chosen, texts, RunStore(runs_dir), trials)
+        report = reports_dir / f"pilot-{model}.md"
+        write_report(report, render_report(result, catalogs, export, seed))
+    except (
+        ProviderError,
+        SelectionError,
+        TrialConfigError,
+        CatalogsMissingError,
+        SnapshotError,
+        FileNotFoundError,
+    ) as exc:
+        _fail(exc, "pilot")
+    new = result.t1_summary.new + result.t23_summary.new
+    calls = result.t1_summary.provider_calls + result.t23_summary.provider_calls
+    typer.echo(f"pilot {model}: {new} new items, {calls} provider calls; wrote {report}")
+
+
+@pilot_app.command("export-template")
+def pilot_export_template(
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    out: Annotated[Path, typer.Option(help="Committed gold template.")] = Path(
+        "annotation/pilot-gold-template.csv"
+    ),
+    letters: Annotated[int, typer.Option(help="How many of the first selected letters.")] = 3,
+) -> None:
+    """Write the hand-segmentation CSV (empty rows) for the first selected letters."""
+    try:
+        ids = load_selection_ids(manifest_dir / f"pilot-selection-{export}.json")
+    except FileNotFoundError as exc:
+        _fail(exc, "pilot export-template")
+    write_gold_template(out, ids[:letters])
+    typer.echo(f"wrote {out} for {', '.join(ids[:letters])}")
 
 
 @app.command()

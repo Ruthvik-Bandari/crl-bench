@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from crl_bench.hashing import cache_key
 from crl_bench.providers.config import ModelConfig
-from crl_bench.schemas import RunKey, RunRecord
+from crl_bench.schemas import RunKey
 
 DEFAULT_LEDGER_DIR = Path("runs/ledger")
 
@@ -89,32 +89,6 @@ def make_call_entry(
         latency_s=latency_s,
         cost_usd=compute_cost(config, in_tok, out_tok),
         recorded_at=datetime.now(UTC),
-    )
-
-
-def make_entry(
-    record: RunRecord,
-    config: ModelConfig,
-    *,
-    call_kind: Literal["primary", "repair"] = "primary",
-    attempt_id: str = "",
-    input_tokens: int | None = None,
-    output_tokens: int | None = None,
-    latency_s: float | None = None,
-) -> LedgerEntry:
-    """Entry describing a whole record (one primary call) unless per-call figures are given."""
-    return make_call_entry(
-        record.key,
-        config,
-        call_kind=call_kind,
-        attempt_id=attempt_id,
-        input_tokens=record.input_tokens if input_tokens is None else input_tokens,
-        output_tokens=record.output_tokens if output_tokens is None else output_tokens,
-        latency_s=(
-            max((record.finished_at - record.started_at).total_seconds(), 0.0)
-            if latency_s is None
-            else latency_s
-        ),
     )
 
 

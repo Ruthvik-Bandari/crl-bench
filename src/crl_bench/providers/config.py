@@ -39,6 +39,8 @@ class ModelConfig(BaseModel):
     version_probe: Literal["ollama_digest"] | None = None
     # Explicit revision (e.g. a HF commit on vLLM); used when there is no probe.
     revision: str | None = None
+    # Server-side context window in tokens (e.g. the Ollama num_ctx); None means unchecked.
+    context_window: int | None = Field(default=None, gt=0)
     # USD per million tokens; None means a local model, costing 0.0.
     price_in_per_mtok: float | None = Field(default=None, ge=0)
     price_out_per_mtok: float | None = Field(default=None, ge=0)

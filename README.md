@@ -30,6 +30,7 @@ uv run crl-bench catalog fda-guidance  # freeze FDA's current-only guidance cata
 uv run crl-bench catalog cfr           # eCFR point-in-time existence of the cited CFR sections
 uv run crl-bench catalog ich           # verified ICH guideline catalog (metadata and hashes only)
 uv run crl-bench references letters    # resolve every citation in every letter; write the inventory and report
+uv run crl-bench pilot --model ollama-crl-qwen2.5-14b-16k   # Week-1 pilot (needs Ollama; see below)
 ```
 
 ## Reproducibility
@@ -65,6 +66,29 @@ never an overwrite. A missing input prints one line naming the command that prod
 - A model version must be pinned (`name@sha256:...`, a revision, or a fingerprint) before any
   call. Version resolution happens before the cache lookup, so resuming with the server down
   yields `error` records rather than cache hits; errors are not cached and are retried on resume.
+
+## Pilot (local model, $0)
+
+The Week-1 pilot runs T1 on 10 letters (5 per archive, seed 20261010) and closed-book T2+T3 on
+every extracted deficiency, then writes a text-free report (`reports/pilot-<model>.md`) and the
+selection (`data/manifests/pilot-selection-<export>.json`).
+
+```bash
+ollama pull qwen2.5:14b
+# Ollama's OpenAI endpoint silently truncates prompts to the model's default num_ctx, so run
+# the pilot on a derived 16k-context model (the Modelfile is committed):
+ollama create crl-qwen2.5-14b-16k -f configs/ollama/crl-qwen2.5-14b-16k.Modelfile
+OLLAMA_NUM_PARALLEL=1 ollama serve        # one request at a time keeps seeded sampling reproducible
+uv run crl-bench pilot --model ollama-crl-qwen2.5-14b-16k   # resumes from runs/ if interrupted
+uv run crl-bench pilot export-template     # annotation/pilot-gold-template.csv for hand-segmentation
+```
+
+Re-running with a warm cache makes no model calls and rewrites a byte-identical report. Score
+hand-segmented letters with `crl_bench.evaluation.pilot.t1_recall`. Tests that call a real
+model carry `@pytest.mark.live` and run only with `CRL_BENCH_LIVE=1`.
+
+Full open-weight runs on the university cluster use vLLM through SLURM:
+[`docs/HPC.md`](docs/HPC.md) and `scripts/slurm/vllm_serve_and_run.sbatch`.
 
 ## Layout
 ```

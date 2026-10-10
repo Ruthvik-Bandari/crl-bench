@@ -6,17 +6,45 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
 from crl_bench.hashing import cache_key
 from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import CacheError, ResponseCache, sweep_stale_tmp
-from crl_bench.runs.ledger import Ledger, LedgerError, compute_cost, make_entry, summarize_ledger
+from crl_bench.runs.ledger import (
+    Ledger,
+    LedgerEntry,
+    LedgerError,
+    compute_cost,
+    make_call_entry,
+    summarize_ledger,
+)
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, RunKey, RunRecord, Task
 
 T0 = datetime(2026, 10, 10, 12, 0, tzinfo=UTC)
+
+
+def make_entry(
+    rec: RunRecord,
+    cfg: ModelConfig,
+    *,
+    call_kind: Literal["primary", "repair"] = "primary",
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+) -> LedgerEntry:
+    """Ledger entry describing a whole record (test helper over ``make_call_entry``)."""
+    return make_call_entry(
+        rec.key,
+        cfg,
+        call_kind=call_kind,
+        attempt_id="",
+        input_tokens=rec.input_tokens if input_tokens is None else input_tokens,
+        output_tokens=rec.output_tokens if output_tokens is None else output_tokens,
+        latency_s=(rec.finished_at - rec.started_at).total_seconds(),
+    )
 
 
 def _key(trial: int = 0, *, model: str = "m1", task: Task = Task.T1_EXTRACTION) -> RunKey:
@@ -156,22 +184,6 @@ def test_make_entry_tokens_missing() -> None:
     assert "raw_response" not in ok.model_dump()
 
 
-def test_ledger_appends_only_new_calls(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    cfg = _cfg(price_in_per_mtok=1.0, price_out_per_mtok=2.0)
-    rec = _rec()
-    assert store.get(rec.key) is None
-    assert store.record_new(rec, cfg) is True
-    assert store.record_new(rec, cfg) is False  # identical: nothing new
-    assert store.get(rec.key) == rec  # a cache hit appends nothing
-    lines = _ledger_lines(tmp_path / "ledger")
-    assert len(lines) == 1
-    assert json.loads(lines[0])["cache_key"] == rec.cache_key
-    with pytest.raises(CacheError):
-        store.record_new(_rec(raw_response="other"), cfg)
-    assert len(_ledger_lines(tmp_path / "ledger")) == 1
-
-
 def test_ledger_append_is_o_append_single_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,9 +210,9 @@ def test_summarize_totals(tmp_path: Path) -> None:
     store = RunStore(tmp_path)
     paid = _cfg(name="big", price_in_per_mtok=1000.0, price_out_per_mtok=2000.0)
     local = _cfg()
-    store.record_new(_rec(_key(0, model="big")), paid)
-    store.record_new(_rec(_key(1, model="big")), paid)
-    store.record_new(_rec(_key(0, model="m1", task=Task.T2_CLASSIFICATION)), local)
+    store.ledger.append(make_entry(_rec(_key(0, model="big")), paid))
+    store.ledger.append(make_entry(_rec(_key(1, model="big")), paid))
+    store.ledger.append(make_entry(_rec(_key(0, model="m1", task=Task.T2_CLASSIFICATION)), local))
     s = summarize_ledger(tmp_path / "ledger")
     assert s.by_model["big"].calls == 2
     assert s.by_model["big"].cost_usd == pytest.approx(2 * (1.0 + 1.0))

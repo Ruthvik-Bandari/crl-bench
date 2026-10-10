@@ -9,7 +9,8 @@ Statuses:
 - ``ok``: valid output, possibly after the single repair.
 - ``format_failure``: invalid twice, or truncated (finish_reason=length, no repair).
 - ``refusal``: the model refused or the content filter fired (no repair).
-- ``error``: provider failure, unpinned model, or cache conflict.
+- ``error``: provider failure, unpinned model, cache conflict, ledger write failure, or context
+  overflow (input tokens >= context_window - max_tokens: the server may have truncated the prompt).
 
 ``ok``, ``format_failure`` and ``refusal`` records are cached. An ``error`` is transient (or a
 bug), is returned uncached, and is retried on resume. Every completed provider call is ledgered
@@ -215,17 +216,28 @@ def execute_item(
             log.warning("%s: %s call failed: %s", tag, kind, exc)
             return f"{kind} call failed: {exc}"
         calls.append(resp)
-        store.ledger.append(
-            make_call_entry(
-                key,
-                model_cfg,
-                call_kind=kind,
-                attempt_id=attempt_id,
-                input_tokens=resp.input_tokens,
-                output_tokens=resp.output_tokens,
-                latency_s=resp.latency_s,
+        try:
+            store.ledger.append(
+                make_call_entry(
+                    key,
+                    model_cfg,
+                    call_kind=kind,
+                    attempt_id=attempt_id,
+                    input_tokens=resp.input_tokens,
+                    output_tokens=resp.output_tokens,
+                    latency_s=resp.latency_s,
+                )
             )
-        )
+        except OSError as exc:
+            log.warning("%s: ledger append failed: %s", tag, exc)
+            return f"ledger append failed: {exc}"
+        window = model_cfg.context_window
+        if window is not None and resp.input_tokens >= window - model_cfg.params.max_tokens:
+            return (
+                f"context overflow: {resp.input_tokens} input tokens >= context window "
+                f"{window} - max_tokens {model_cfg.params.max_tokens}; the prompt may have "
+                "been truncated by the server"
+            )
         return resp
 
     def fail(reason: str, raw: str | None = None) -> ItemOutcome:

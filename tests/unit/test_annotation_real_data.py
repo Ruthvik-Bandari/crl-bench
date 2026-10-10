@@ -40,7 +40,12 @@ def _pick() -> list[str]:
     for row in rows:
         a = archive[row.letter_id]
         for key in wanted:
-            if key not in picked and presegment(row.text) and a == key[0] and key[1] in (None, row.text_source):
+            if (
+                key not in picked
+                and presegment(row.text)
+                and a == key[0]
+                and key[1] in (None, row.text_source)
+            ):
                 picked[key] = row.letter_id
     assert len(picked) == 3
     return [picked[k] for k in wanted]

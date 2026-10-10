@@ -17,6 +17,10 @@ htmlcov/
 data/*
 !data/manifests/
 !data/catalogs/
+# Gold is committed only at the freeze (force-added); see data/gold/README.md
+!data/gold/
+data/gold/*
+!data/gold/README.md
 /runs/
 cache/
 indexes/

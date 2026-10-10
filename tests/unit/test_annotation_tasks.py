@@ -200,7 +200,7 @@ def test_export_tasks_writes_json(tmp_path: Path) -> None:
         export_tasks(["nope"], out, manifest_dir=man, interim_dir=interim, export="2026-10-05")
 
 
-def test_cli_letters_and_split_stub(tmp_path: Path) -> None:
+def test_cli_letters_and_missing_split_manifest(tmp_path: Path) -> None:
     man, interim = _repo(tmp_path)
     out = tmp_path / "o.json"
     args = ["--manifest-dir", str(man), "--interim-dir", str(interim), "--out", str(out)]
@@ -209,7 +209,7 @@ def test_cli_letters_and_split_stub(tmp_path: Path) -> None:
     assert out.is_file()
     res = runner.invoke(app, ["annotate", "export-tasks", "--split", "dev", *args])
     assert res.exit_code == 1
-    assert "available after `gold split`" in res.output
+    assert "run `crl-bench gold split` first" in res.output
 
 
 def test_default_output_is_git_ignored() -> None:

@@ -191,6 +191,8 @@ def _resolve_ich(ref: RawReference, text: str, cat: Catalogs) -> ResolvedReferen
         if r.family == family and (n := re.match(r"[EQSM](\d+)", r.code))
     ]
     if numbers and number > max(numbers) + ICH_GAP:
+        if not re.search(r"ICH", text, re.I):  # a list continuation ("ICH M7, M50")
+            return _result(ref, CitationStatus.UNRESOLVED, [], "continuation code not in catalog")
         return _result(
             ref,
             CitationStatus.VERIFIED_INVALID,
@@ -250,7 +252,7 @@ def _same_discriminators(query: str, candidate: str) -> bool:
 _STOPWORDS = frozenset(["the", "a", "an", "of", "for", "and", "or", "in", "on", "to", "with", "by"])
 
 
-def _only_stopwords_differ(query: str, candidate: str, *, clipped: bool) -> bool:
+def _only_stopwords_differ(query: str, candidate: str) -> bool:
     """Same words, give or take articles/prepositions.
 
     Similarity >= 0.92 alone cannot separate siblings that differ by one word ("Abbreviated" vs
@@ -258,14 +260,20 @@ def _only_stopwords_differ(query: str, candidate: str, *, clipped: bool) -> bool
     leaves the title unresolved, which is never harmful.
     """
     a, b = query.split(), candidate.split()
-    if clipped:  # the cap may have cut the last word in half
-        a, b = a[:-1], b[:-1]
     diff = (Counter(a) - Counter(b)) + (Counter(b) - Counter(a))
     return all(w in _STOPWORDS for w in diff)
 
 
 def _resolve_guidance(
-    ref: RawReference, text: str, on: date | None, cat: Catalogs, *, clipped: bool
+    ref: RawReference, text: str, on: date | None, cat: Catalogs
+) -> ResolvedReference:
+    # A "(YYYY)" in the title is part of it ("... Juice HACCP Regulation (2003)"): the year is a
+    # discriminator, so dropping it to find a match would resolve to the undated sibling.
+    return _match_guidance(ref, text, on, cat)
+
+
+def _match_guidance(
+    ref: RawReference, text: str, on: date | None, cat: Catalogs
 ) -> ResolvedReference:
     q = normalize_title(text)
     if len(q) < 8:
@@ -275,8 +283,6 @@ def _resolve_guidance(
     cands: list[tuple[float, str, GuidanceRecord]] = []
     for rec in cat.guidance:
         t = normalize_title(rec.title)
-        if clipped:  # extraction capped raw: compare against the same-length title prefix
-            t = t[: len(q)]
         matcher.set_seq1(t)
         # Cheap upper bounds first; ratio() itself is the only authoritative score.
         if matcher.real_quick_ratio() < GUIDANCE_THRESHOLD:
@@ -284,14 +290,11 @@ def _resolve_guidance(
         if matcher.quick_ratio() < GUIDANCE_THRESHOLD:
             continue
         score = matcher.ratio()
-        if score >= GUIDANCE_THRESHOLD and _only_stopwords_differ(q, t, clipped=clipped):
+        if score >= GUIDANCE_THRESHOLD and _only_stopwords_differ(q, t):
             cands.append((score, normalize_title(rec.title), rec))
     if not cands:
         return _result(ref, CitationStatus.UNRESOLVED, [], "no catalog title similar enough")
-    cut = len(text) if clipped else None
-    survivors = [
-        c for c in cands if _same_discriminators(text, c[2].title[:cut] if cut else c[2].title)
-    ]
+    survivors = [c for c in cands if _same_discriminators(text, c[2].title)]
     if not survivors:
         return _result(
             ref, CitationStatus.UNRESOLVED, [], "similar titles differ in a distinguishing word"
@@ -336,42 +339,47 @@ def _resolve_statute(ref: RawReference, text: str) -> ResolvedReference:
     return _result(ref, CitationStatus.RESOLVED, [target], "statute table match")
 
 
-def _dispatch(
-    ref: RawReference, text: str, on: date | None, cat: Catalogs, *, clipped: bool
-) -> ResolvedReference:
+def resolve(ref: RawReference, letter_date: date | None, catalogs: Catalogs) -> ResolvedReference:
+    """Pure: no I/O. Matches on the full citation (``match_text``), never the 120-char copy."""
+    text = ref.match_text or ref.raw
+    if ref.kind == "fda_guidance" and ref.match_text is None and len(ref.raw) >= _MAX_RAW:
+        # e.g. a reference reloaded from JSONL: the storage copy may be a clipped title.
+        return _result(
+            ref, CitationStatus.UNRESOLVED, [], "title may be clipped; full text unavailable"
+        )
     if ref.kind == "cfr":
-        return _resolve_cfr(ref, text, on, cat)
+        return _resolve_cfr(ref, text, letter_date, catalogs)
     if ref.kind == "ich":
-        return _resolve_ich(ref, text, cat)
+        return _resolve_ich(ref, text, catalogs)
     if ref.kind == "fda_guidance":
-        return _resolve_guidance(ref, text, on, cat, clipped=clipped)
+        return _resolve_guidance(ref, text, letter_date, catalogs)
     return _resolve_statute(ref, text)
 
 
-def resolve(ref: RawReference, letter_date: date | None, catalogs: Catalogs) -> ResolvedReference:
-    """Pure: no I/O. A ``raw`` of 120 characters was clipped by extraction (guidance only)."""
-    return _dispatch(ref, ref.raw, letter_date, catalogs, clipped=len(ref.raw) >= _MAX_RAW)
-
-
-_CFR_HINT = re.compile(
-    r"C\.?\s*F\.?\s*R|§|^\s*(?:parts?\s+)?\d{1,4}(?:\.\d+)?[A-Za-z]?\s*(?:\(|$)", re.I
-)
-_STATUTE_HINT = re.compile(
-    r"\b(?:FD&C|FDCA|PHS)\s+Act\b|Cosmetic\s+Act|Public\s+Health\s+Service", re.I
-)
+_CFR_MARK = re.compile(r"C\.?\s*F\.?\s*R|§", re.I)
+_STATUTE_MARK = re.compile(r"(?:\bsections?\b|\bAct\b)", re.I)
+_ICH_MARK = re.compile(r"\bICH\b", re.I)
 
 
 def classify(raw: str) -> str:
-    """Kind of a free-standing citation string: cfr, ich, statute, else fda_guidance."""
-    if _CFR_HINT.search(raw):
+    """Kind of a free-standing citation string. Needs an explicit marker, else a guidance title.
+
+    CFR / C.F.R. / § means cfr; "ICH" (and a parsable code) means ich; "section"/"Act" with a
+    three-digit section number means statute. Bare "314.999", "E99" or "S 30" are guidance
+    strings, so they can never come out verified_invalid.
+    """
+    if _CFR_MARK.search(raw):
         return "cfr"
-    if _STATUTE_HINT.search(raw):
+    if _ICH_MARK.search(raw):
+        try:
+            normalize_ich_code(re.sub(r"\s+", "", _ICH_HEAD.sub("", raw, count=1)))
+        except ValueError:
+            pass
+        else:
+            return "ich"
+    if _STATUTE_MARK.search(raw) and re.search(r"\b\d{3}[A-Za-z]?\b", raw):
         return "statute"
-    try:
-        normalize_ich_code(re.sub(r"\s+", "", _ICH_HEAD.sub("", raw, count=1)))
-    except ValueError:
-        return "fda_guidance"
-    return "ich"
+    return "fda_guidance"
 
 
 def resolve_text(
@@ -388,5 +396,6 @@ def resolve_text(
         kind=kind,  # type: ignore[arg-type]
         span=CharSpan(start=0, end=len(stored)),
         raw=stored,
+        match_text=text,
     )
-    return _dispatch(ref, text, on, catalogs, clipped=False)
+    return resolve(ref, on, catalogs)

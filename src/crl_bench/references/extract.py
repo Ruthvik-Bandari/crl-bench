@@ -23,7 +23,8 @@ _NUM_LIST = rf"{_NUM}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_NUM})*"
 # "§ 601.3" carries no title (the resolver assumes 21 for it, as in FDA letters).
 _CFR_SECTION = re.compile(
     rf"(?:{_CFR_PREFIX}\s*(?:[Pp]arts?\s+)?(?:§§?\s*)?|§§?\s*)"
-    rf"\d{{1,4}}\.\d+(?:[A-Za-z](?![A-Za-z]))?{_PARA}"
+    rf"\d{{1,4}}\.\d+(?:[A-Za-z](?![A-Za-z]))?{_PARA}",
+    re.IGNORECASE,
 )
 _CFR_PART = re.compile(rf"({_CFR_PREFIX})\s*(?:parts?\s+)?{_NUM}", re.IGNORECASE)
 _CFR_PARTS = re.compile(rf"({_CFR_PREFIX})\s*parts?\s+({_NUM_LIST})", re.IGNORECASE)
@@ -35,7 +36,9 @@ _ICH = re.compile(
     r"(?i:ICH)\s+(?:(?i:(?:harmonised|harmonized)\s+(?:tripartite\s+)?)?"
     r"(?i:guidance|guideline)(?:\s+(?i:for\s+industry))?\s*[:,]?\s+)?" + _ICH_CODE
 )
-_ICH_NEXT = re.compile(r"(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*/\s*)(" + _ICH_CODE + r")")
+# A list continuation is a bare code: no internal whitespace, so "ICH Q3D, S 25" adds nothing.
+_ICH_TIGHT = r"[EQSM]\d{1,3}(?:[A-Z](?![A-Za-z]))?(?:\(R\d\))?"
+_ICH_NEXT = re.compile(r"(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*/\s*)(" + _ICH_TIGHT + r")(?![\w(])")
 
 _ACT = (
     r"(?:Federal\s+Food,?\s+Drug,?\s+and\s+Cosmetic\s+Act|FD&C\s+Act|FDCA|"
@@ -55,9 +58,9 @@ _MONTH = (
     r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
 )
 _UNQUOTED_END = re.compile(
-    r"\n\s*\n|\n\s*Reference ID|[.?!](?=\s|$)|[\"\u201d\u2019;]"
+    r"(?<=\(\d{4}\))|\n\s*\n|\n\s*Reference ID|[.?!](?=\s|$)|[\"\u201d\u2019;]"
     r"|\n\s*(?:The|This|These|We|You|Your|If|In|For|Please|See|FDA)\s"
-    rf"|,\s+(?:{_MONTH}\s+)?\d{{4}}|\s+\(\s*{_MONTH}?\s*\d{{4}}\s*\)"
+    rf"|,\s+(?:{_MONTH}\s+)?\d{{4}}|\s+\(\s*{_MONTH}\s*\d{{4}}\s*\)"
     r"|,?\s+(?:available|at|posted|located)\s+(?:at\s+)?[\(<]?https?"
     r"|,?\s+available\s+at\b|\s+\(https?|\s+https?://|,\s+(?:which|that|and|submit|please|we|you|see)\s"
 )
@@ -98,10 +101,9 @@ def _guidance(text: str) -> Iterator[tuple[int, int]]:
 
 
 def _trim(text: str, start: int, end: int) -> tuple[int, int]:
-    """Strip surrounding whitespace and trailing ``,`` / ``:``; clip to the 120-char cap."""
+    """Strip surrounding whitespace and trailing ``,`` / ``:``."""
     while start < end and text[start].isspace():
         start += 1
-    end = min(end, start + _MAX)
     while end > start and (text[end - 1].isspace() or text[end - 1] in ",:"):
         end -= 1
     return start, end
@@ -144,11 +146,13 @@ def find_references(text: str) -> list[RawReference]:
         if start < last_end:
             continue
         last_end = end
+        stored_end = start + len(text[start : min(end, start + _MAX)].rstrip())  # storage copy only
         out.append(
             RawReference(
                 kind=kind,  # type: ignore[arg-type]
-                span=CharSpan(start=start, end=end),
-                raw=text[start:end],
+                span=CharSpan(start=start, end=stored_end),
+                raw=text[start:stored_end],
+                match_text=text[start:end],
             )
         )
     return out

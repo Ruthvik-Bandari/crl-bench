@@ -538,7 +538,9 @@ class RawReference(_Model):
 
     kind: Literal["cfr", "ich", "fda_guidance", "statute"]
     span: CharSpan
-    raw: str = Field(min_length=1, max_length=120)
+    raw: str = Field(min_length=1, max_length=120)  # storage copy, clipped to 120 characters
+    # The full extracted citation (never clipped, never serialized): the resolver matches on it.
+    match_text: str | None = Field(default=None, exclude=True)
 
 
 class ResolvedReference(_Model):

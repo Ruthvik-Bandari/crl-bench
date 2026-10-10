@@ -11,6 +11,7 @@ from crl_bench.references.extract import find_references
 from crl_bench.references.resolve import (
     Catalogs,
     CatalogsMissingError,
+    classify,
     load_catalogs,
     normalize_title,
     resolve,
@@ -568,3 +569,162 @@ def test_leave_one_out_over_committed_catalog_siblings(tmp_path: Path) -> None:
             if res.status is S.RESOLVED and records[other].guidance_id in res.targets:
                 bad.append((records[q].title, records[other].title))
     assert not bad, bad[:5]
+
+
+# ---- fix round 2 ---------------------------------------------------------------------------
+
+
+def _committed_catalog(tmp_path: Path) -> Catalogs:
+    from crl_bench.catalogs.fda_guidance import load_guidance_records
+
+    manifest = Path(__file__).resolve().parents[2] / "data" / "manifests"
+    return Catalogs(load_guidance_records(manifest), make_history(tmp_path), [])
+
+
+def _via_extractor(title: str, on: date | None, cat: Catalogs):  # type: ignore[no-untyped-def]
+    text = f'See the guidance for industry "{title}" for details.'
+    refs = [r for r in find_references(text) if r.kind == "fda_guidance"]
+    assert len(refs) == 1
+    assert refs[0].match_text == title
+    return resolve(refs[0], on, cat)
+
+
+def _sibling_pairs(cat: Catalogs) -> list[tuple[GuidanceRecord, GuidanceRecord]]:
+    from difflib import SequenceMatcher
+
+    items = [(normalize_title(r.title), r) for r in cat.guidance]
+    matcher = SequenceMatcher(autojunk=False)
+    pairs = []
+    for i, (a, ra) in enumerate(items):
+        matcher.set_seq2(a)
+        for b, rb in items[i + 1 :]:
+            if a == b:
+                continue
+            matcher.set_seq1(b)
+            if (
+                matcher.real_quick_ratio() >= 0.92
+                and matcher.quick_ratio() >= 0.92
+                and matcher.ratio() >= 0.92
+            ):
+                pairs.append((ra, rb))
+    return pairs
+
+
+def test_leave_one_out_through_the_extractor(tmp_path: Path) -> None:
+    cat = _committed_catalog(tmp_path)
+    pairs = _sibling_pairs(cat)
+    assert pairs
+    byid = {r.guidance_id: r for r in cat.guidance}
+    bad = []
+    for ra, rb in pairs:
+        for drop in (ra, rb):
+            if '"' in drop.title:
+                continue
+            sub = Catalogs(
+                [r for r in cat.guidance if r.guidance_id != drop.guidance_id],
+                cat.ecfr,
+                [],
+            )
+            res = _via_extractor(drop.title, date(2024, 6, 1), sub)
+            if res.status is S.RESOLVED and normalize_title(
+                byid[res.targets[0]].title
+            ) != normalize_title(drop.title):
+                bad.append((drop.title, res.targets))
+    assert not bad, bad[:5]
+
+
+def _pair_cases(cat: Catalogs, needle_a: str, needle_b: str) -> None:
+    a = next(r for r in cat.guidance if needle_a in r.guidance_id)
+    b = next(r for r in cat.guidance if needle_b in r.guidance_id)
+    assert _via_extractor(a.title, None, cat).targets == [a.guidance_id]
+    for drop, other in ((a, b), (b, a)):
+        sub = Catalogs([r for r in cat.guidance if r is not drop], cat.ecfr, [])
+        res = _via_extractor(drop.title, None, sub)
+        assert other.guidance_id not in res.targets or res.status is not S.RESOLVED
+
+
+def test_named_sibling_cases_through_the_extractor(tmp_path: Path) -> None:
+    cat = _committed_catalog(tmp_path)
+    _pair_cases(
+        cat,
+        "salmonella-species-food-containing-peanut",
+        "salmonella-species-food-containing-pistachio",
+    )
+    _pair_cases(cat, "asca-pilot-program", "conformity-assessment-asca-program")
+    _pair_cases(cat, "chronic-hepatitis-c-virus-infection", "lookback-hepatitis-c-virus")
+
+
+def test_titles_of_119_to_130_chars_resolve_to_themselves(tmp_path: Path) -> None:
+    cat = _committed_catalog(tmp_path)
+    longish = [r for r in cat.guidance if 119 <= len(r.title) <= 130 and '"' not in r.title]
+    assert longish
+    for rec in longish:
+        res = _via_extractor(rec.title, None, cat)
+        assert rec.guidance_id in res.targets, (rec.title, res)
+        assert res.status in (S.RESOLVED, S.AMBIGUOUS)
+
+
+def test_match_text_is_never_serialized() -> None:
+    (r,) = find_references('guidance for industry "' + "Word " * 30 + 'end"')
+    assert r.match_text is not None
+    assert len(r.match_text) > 120
+    assert len(r.raw) <= 120
+    assert "match_text" not in r.model_dump()
+    assert "match_text" not in json.loads(r.model_dump_json())
+
+
+def test_ich_continuation_rules(cat: Catalogs) -> None:
+    assert [r.raw for r in find_references("ICH Q3D, S 25 applies")] == ["ICH Q3D"]
+    refs = find_references("ICH M7, M50")
+    assert [r.raw for r in refs] == ["ICH M7", "M50"]
+    res = resolve(refs[1], D, cat)
+    assert (res.status, res.reason) == (S.UNRESOLVED, "continuation code not in catalog")
+    # a primary reference far beyond the family is still verified_invalid
+    assert resolve_text("ICH M50", D, cat).status is S.VERIFIED_INVALID
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind"),
+    [
+        ("314.999", "fda_guidance"),
+        ("E99", "fda_guidance"),
+        ("S 30", "fda_guidance"),
+        ("Q99", "fda_guidance"),
+        ("21 CFR 314.999", "cfr"),
+        ("§ 314.999", "cfr"),
+        ("ICH Q99", "ich"),
+        ("section 505(b)(2) of the FD&C Act", "statute"),
+        ("Product Identifiers Under the Drug Supply Chain Security Act", "fda_guidance"),
+    ],
+)
+def test_classify_needs_an_explicit_marker(cat: Catalogs, raw: str, kind: str) -> None:
+    assert classify(raw) == kind
+    if kind == "fda_guidance":
+        assert resolve_text(raw, date(2024, 6, 1), cat).status is S.UNRESOLVED
+
+
+def test_cfr_matching_is_case_insensitive() -> None:
+    assert spans("21 cfr 314.50 and 21 CFR PART 314.110 and 21 Cfr 601") == [
+        ("cfr", "21 cfr 314.50"),
+        ("cfr", "21 CFR PART 314.110"),
+        ("cfr", "21 Cfr 601"),
+    ]
+
+
+def test_year_in_unquoted_title_is_part_of_it(tmp_path: Path) -> None:
+    cat = _committed_catalog(tmp_path)
+    text = "see guidance for industry Questions and Answers on Juice HACCP Regulation (2003). Next"
+    (ref,) = find_references(text)
+    assert ref.raw.endswith("(2003)")
+    res = resolve(ref, None, cat)
+    assert res.status is S.RESOLVED
+    assert "2003" in next(r for r in cat.guidance if r.guidance_id == res.targets[0]).title
+
+
+def test_clipped_storage_copy_without_match_text_is_never_matched(cat: Catalogs) -> None:
+    raw = ("Formal Meetings Between the FDA and Sponsors or Applicants of PDUFA Products " * 2)[
+        :120
+    ]
+    res = resolve(ref("fda_guidance", raw), D, cat)
+    assert res.status is S.UNRESOLVED
+    assert "clipped" in res.reason

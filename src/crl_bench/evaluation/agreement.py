@@ -602,8 +602,7 @@ def render_agreement_report(
         f"- Pairs analyzed: {cl.kappa.n}",
         f"- Raw agreement: {_f(cl.kappa.raw_agreement)}",
         f"- Expected (chance) agreement: {_f(cl.kappa.expected)}",
-        f"- Cohen's kappa: {_f(k)}"
-        + (f" ({cl.kappa.reason})" if cl.kappa.reason else ""),
+        f"- Cohen's kappa: {_f(k)}" + (f" ({cl.kappa.reason})" if cl.kappa.reason else ""),
         f"- 95% CI (cluster bootstrap over families): {_ci(cl.ci)}",
         "",
     ]

@@ -101,6 +101,8 @@ cleanup() {
   stop_pid "$CMD_PID"
   if [ -n "$SERVER_PID" ]; then echo "stopping vLLM (pid $SERVER_PID)"; fi
   stop_pid "$SERVER_PID"
+  # A signal can land between launching CMD and recording CMD_PID; stop any job still left.
+  for pid in $(jobs -p); do stop_pid "$pid"; done
 }
 trap cleanup EXIT
 trap 'cleanup; exit 143' TERM INT

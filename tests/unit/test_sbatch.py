@@ -24,8 +24,13 @@ echo $$ > "$STUB_DIR/server.pid"
 [ -n "${STUB_NEVER_READY:-}" ] || touch "$STUB_DIR/ready"
 exec sleep 300
 """
+# curl never answers before the server stub has recorded its pid. Otherwise a short
+# READY_TIMEOUT_S can expire while the stub is still starting (slow or loaded machine), the script
+# kills it before server.pid exists, and the test has no pid to check. The wait is only an upper
+# bound (30 s); it normally ends as soon as the file appears.
 CURL_STUB = """#!/bin/bash
 echo "$@" >> "$STUB_DIR/curl.args"
+for _ in $(seq 300); do [ -s "$STUB_DIR/server.pid" ] && break; sleep 0.1; done
 [ -f "$STUB_DIR/ready" ]
 """
 
@@ -80,6 +85,15 @@ class Env:
             return False
         return True
 
+    def wait_server_dead(self, timeout: float = 10.0) -> bool:
+        """Poll until the stub server is gone (the script stops it before it exits)."""
+        deadline = time.monotonic() + timeout
+        while self.server_alive():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
 
 def test_success_runs_cmd_in_scratch_copy_and_stops_server(tmp_path: Path) -> None:
     e = Env(tmp_path)
@@ -93,16 +107,14 @@ def test_success_runs_cmd_in_scratch_copy_and_stops_server(tmp_path: Path) -> No
     assert "vllm serve org/model" in args
     assert "--max-time 5" in (e.stub / "curl.args").read_text()
     assert "127.0.0.1:8000/v1/models" in (e.stub / "curl.args").read_text()
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_cmd_failure_propagates_exit_code_and_stops_server(tmp_path: Path) -> None:
     e = Env(tmp_path)
     r = e.run("exit 7")
     assert r.returncode == 7
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_readiness_timeout_fails_and_stops_server(tmp_path: Path) -> None:
@@ -111,8 +123,7 @@ def test_readiness_timeout_fails_and_stops_server(tmp_path: Path) -> None:
     assert r.returncode == 1
     assert "timed out" in r.stderr
     assert "should-not-run" not in r.stdout
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_port_must_match_models_yaml(tmp_path: Path) -> None:
@@ -182,13 +193,12 @@ def test_sigterm_stops_server_and_exits_143(tmp_path: Path) -> None:
     )
     deadline = time.time() + 30
     while not started.exists() and time.time() < deadline:  # CMD is running; the script waits
-        time.sleep(0.05)
-    time.sleep(0.3)  # the script assigns CMD_PID right after launching CMD
+        time.sleep(0.02)
+    assert started.exists()
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=30)
     assert proc.returncode == 143
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_rsync_excludes_only_top_level_runs(tmp_path: Path) -> None:

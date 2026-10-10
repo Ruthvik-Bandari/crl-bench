@@ -87,9 +87,7 @@
    "code": "Q3C(R5)",
    "title": "Impurities: Guideline for Residual Solvents (R5)",
    "files": [
-    "Q3C%28R5%29%20Step%204.pdf",
-    "Q3C_R5_Step4.pdf",
-    "Q3C%28R5%29_Guideline.pdf"
+    "Q3C_R5_Guideline.pdf"
    ],
    "word": "Residual"
   },
@@ -97,8 +95,7 @@
    "code": "Q3C(R8)",
    "title": "Impurities: Guideline for Residual Solvents",
    "files": [
-    "Q3C-R8_Guideline_Step4_2021_0422.pdf",
-    "Q3C%28R8%29_Guideline.pdf"
+    "ICH_Q3C-R8_Guideline_Step4_2021_0422_1.pdf"
    ],
    "word": "Residual"
   },
@@ -251,8 +248,7 @@
    "code": "Q13",
    "title": "Continuous Manufacturing of Drug Substances and Drug Products",
    "files": [
-    "ICH_Q13_Step4_Guideline_2022_0714.pdf",
-    "Q13_Guideline.pdf"
+    "ICH_Q13_Step4_Guideline_2022_1116.pdf"
    ],
    "word": "Continuous"
   },
@@ -286,8 +282,7 @@
    "code": "E2B(R3)",
    "title": "Electronic Transmission of Individual Case Safety Reports",
    "files": [
-    "E2B%28R3%29%20Step%204_Guideline_2013_0720.pdf",
-    "E2B%28R3%29_Guideline.pdf"
+    "E2B_R3__Guideline.pdf"
    ],
    "word": "Individual"
   },
@@ -295,8 +290,7 @@
    "code": "E2C(R2)",
    "title": "Periodic Benefit-Risk Evaluation Report",
    "files": [
-    "E2C%28R2%29%20Guideline_Step4_2012_1214.pdf",
-    "E2C%28R2%29_Guideline.pdf"
+    "E2C_R2_Guideline.pdf"
    ],
    "word": "Periodic"
   },
@@ -304,8 +298,7 @@
    "code": "E2D(R1)",
    "title": "Post-Approval Safety Data: Definitions and Standards for Management and Reporting of Individual Case Safety Reports",
    "files": [
-    "ICH_E2D%28R1%29_Step4_Guideline_2025_0915.pdf",
-    "E2D%28R1%29_Guideline.pdf"
+    "ICH_E2D%28R1%29_Step4_FinalGuideline_2025_0819.pdf"
    ],
    "word": "Post-Approval"
   },
@@ -340,8 +333,7 @@
    "code": "E5(R1)",
    "title": "Ethnic Factors in the Acceptability of Foreign Clinical Data",
    "files": [
-    "E5%28R1%29%20Guideline.pdf",
-    "E5%28R1%29_Guideline.pdf"
+    "E5_R1__Guideline.pdf"
    ],
    "word": "Ethnic"
   },
@@ -409,8 +401,7 @@
    "code": "E11(R1)",
    "title": "Clinical Investigation of Medicinal Products in the Pediatric Population",
    "files": [
-    "E11%28R1%29%20Guideline_Step4_2017_1018.pdf",
-    "E11%28R1%29_Guideline.pdf"
+    "E11_R1_Addendum.pdf"
    ],
    "word": "Pediatric"
   },
@@ -460,13 +451,11 @@
   },
   {
    "code": "E19",
-   "title": "Optimisation of Safety Data Collection",
+   "title": "A Selective Approach to Safety Data Collection in Specific Late-stage Pre-approval or Post-approval Clinical Trials",
    "files": [
-    "E19_Step4_Guideline_2022_0916.pdf",
-    "E19_Guideline_Step4_2022_0916.pdf",
-    "E19_Guideline.pdf"
+    "ICH_E19_Guideline_Step4_2022_0826_0.pdf"
    ],
-   "word": "Optimisation"
+   "word": "Selective"
   },
   {
    "code": "S1A",
@@ -480,8 +469,7 @@
    "code": "S1B(R1)",
    "title": "Testing for Carcinogenicity of Pharmaceuticals",
    "files": [
-    "S1B-R1_Step4_Guideline_2022_0715.pdf",
-    "S1B%28R1%29_Guideline.pdf"
+    "S1B-R1_FinalGuideline_2022_0719.pdf"
    ],
    "word": "Carcinogenicity"
   },
@@ -540,9 +528,7 @@
    "code": "S6(R1)",
    "title": "Preclinical Safety Evaluation of Biotechnology-Derived Pharmaceuticals",
    "files": [
-    "S6_R1_Guideline.pdf",
-    "S6%28R1%29%20Guideline.pdf",
-    "S6%28R1%29_Guideline.pdf"
+    "S6_R1_Guideline_0.pdf"
    ],
    "word": "Biotechnology"
   },
@@ -596,8 +582,7 @@
    "code": "S11",
    "title": "Nonclinical Safety Testing in Support of Development of Paediatric Pharmaceuticals",
    "files": [
-    "S11_Step4_Guideline_2020_0310.pdf",
-    "S11_Guideline.pdf"
+    "S11_Step4_FinalGuideline_2020_0310.pdf"
    ],
    "word": "Paediatric"
   },
@@ -605,8 +590,7 @@
    "code": "S12",
    "title": "Nonclinical Biodistribution Considerations for Gene Therapy Products",
    "files": [
-    "S12_Step4_Guideline_2023_0314.pdf",
-    "S12_Guideline.pdf"
+    "ICH_S12_Step4_Guideline_2023_0314.pdf"
    ],
    "word": "Biodistribution"
   },
@@ -623,9 +607,7 @@
    "code": "M4(R4)",
    "title": "Organisation of the Common Technical Document for the Registration of Pharmaceuticals for Human Use",
    "files": [
-    "M4_R4__Granularity_Document.pdf",
-    "M4_R4_Guideline.pdf",
-    "M4%28R4%29_Guideline.pdf"
+    "M4_R4__Guideline.pdf"
    ],
    "word": "Common"
   },
@@ -633,9 +615,7 @@
    "code": "M7(R1)",
    "title": "Assessment and Control of DNA Reactive (Mutagenic) Impurities in Pharmaceuticals to Limit Potential Carcinogenic Risk",
    "files": [
-    "M7_R1_Addendum_Step_4_31Mar2017.pdf",
-    "M7%28R1%29%20Guideline.pdf",
-    "M7%28R1%29_Guideline.pdf"
+    "M7_R1_Guideline.pdf"
    ],
    "word": "Mutagenic"
   },
@@ -660,8 +640,7 @@
    "code": "M10",
    "title": "Bioanalytical Method Validation and Study Sample Analysis",
    "files": [
-    "M10_Step4_Guideline_2022_0524.pdf",
-    "M10_Guideline.pdf"
+    "M10_Guideline_Step4_2022_0524.pdf"
    ],
    "word": "Bioanalytical"
   },
@@ -678,9 +657,7 @@
    "code": "M13A",
    "title": "Bioequivalence for Immediate-Release Solid Oral Dosage Forms",
    "files": [
-    "ICH_M13A_Step4_Guideline_2024_0723.pdf",
-    "M13A_Step4_Guideline_2024_0723.pdf",
-    "M13A_Guideline.pdf"
+    "ICH_M13A_Step4_Final_Guideline_2024_0723.pdf"
    ],
    "word": "Bioequivalence"
   },
@@ -739,6 +716,30 @@
     "ICH_Q3E_EWG_Step2_DraftGuideline_2025_0704.pdf"
    ],
    "word": "Leachables"
+  },
+  {
+   "code": "M11",
+   "title": "Clinical Electronic Structured Harmonised Protocol (CeSHarP)",
+   "files": [
+    "ICH_Step4_M11_Final_Guideline_2025_1119.pdf"
+   ],
+   "word": "Harmonised"
+  },
+  {
+   "code": "M4Q(R1)",
+   "title": "The Common Technical Document for the Registration of Pharmaceuticals for Human Use: Quality",
+   "files": [
+    "M4Q_R1_Guideline.pdf"
+   ],
+   "word": "Quality"
+  },
+  {
+   "code": "E2F",
+   "title": "Development Safety Update Report",
+   "files": [
+    "E2F_Guideline.pdf"
+   ],
+   "word": "Development"
   }
  ]
 }

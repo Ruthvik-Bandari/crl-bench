@@ -17,6 +17,7 @@ from crl_bench.catalogs.ich import (
     IchCatalogError,
     build_ich_catalog,
     covers,
+    load_seed,
     verify_pdf,
 )
 from crl_bench.ingest.snapshot import SnapshotError
@@ -169,3 +170,21 @@ def test_frozen_catalog_refuses_changes(tmp_path: Path) -> None:
         cached.unlink()
     with pytest.raises(SnapshotError, match="frozen"):
         build_ich_catalog(*args, opener=opener({}, []), sleep=lambda _: None)
+
+
+def test_verify_pdf_code_needs_a_token_boundary() -> None:
+    e14 = make_pdf("ICH HARMONISED GUIDELINE", "THE CLINICAL EVALUATION OF QT", "E14")
+    assert "code E1 not on page 1" in (verify_pdf(e14, "E1", "clinical") or "")
+    assert verify_pdf(e14, "E14", "clinical") is None
+    e1 = make_pdf("ICH HARMONISED GUIDELINE", "CLINICAL SAFETY", "ICH E1")
+    assert verify_pdf(e1, "E1", "clinical") is None
+    glued = make_pdf("CLINICAL SAFETY", "XE1")
+    assert verify_pdf(glued, "E1", "clinical") is not None
+
+
+@pytest.mark.parametrize("name", ["../x.pdf", "a/b.pdf", "a\\b.pdf", "%2e%2e/x.pdf", "..%2Fx.pdf"])
+def test_seed_rejects_path_like_file_names(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "seed.yaml"
+    path.write_text(json.dumps({"entries": [{"code": "Q1B", "title": "T", "files": [name]}]}))
+    with pytest.raises(IchCatalogError, match="bare name"):
+        load_seed(path)

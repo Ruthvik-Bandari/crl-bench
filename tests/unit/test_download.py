@@ -146,3 +146,30 @@ def test_redirect_to_allowed_target_is_followed() -> None:
     new = _redirect("https://download.open.fda.gov/y")
     assert new is not None
     assert new.full_url == "https://download.open.fda.gov/y"
+
+
+def test_caller_host_header_is_dropped_but_accept_encoding_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crl_bench.ingest import download as dl
+
+    seen: list[urllib.request.Request] = []
+
+    class _Resp(io.BytesIO):
+        def geturl(self) -> str:
+            return "https://www.ecfr.gov/x"
+
+    class _Director:
+        def open(self, request: urllib.request.Request, timeout: int) -> _Resp:
+            seen.append(request)
+            return _Resp(b"")
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _Director())
+    dl.https_open(
+        "https://www.ecfr.gov/x",
+        {"Host": "evil.example.com", "hOsT": "evil2", "Accept-Encoding": "gzip"},
+    )
+    (request,) = seen
+    assert "host" not in {k.lower() for k in request.headers}
+    assert request.get_header("Accept-encoding") == "gzip"
+    assert request.get_header("User-agent", "").startswith("crl-bench/")

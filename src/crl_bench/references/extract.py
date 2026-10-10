@@ -1,0 +1,138 @@
+"""Find regulatory citations in canonical letter text.
+
+Every returned ``RawReference`` satisfies ``text[span.start:span.end] == raw`` (``raw`` is
+capped at 120 characters, so a longer guidance title is clipped, never padded). Overlapping
+matches are resolved in favour of the earliest, then longest, one.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+
+from crl_bench.schemas import CharSpan, RawReference
+
+_MAX = 120
+_PARA = r"(?:\(\s?[A-Za-z0-9]{1,4}\s?\))*"
+_CFR_PREFIX = r"21\s*C\.?\s*F\.?\s*R\.?"
+_NUM_LIST = r"\d{3}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)\d{3}(?!\d|\.\d))*"
+
+# "21 CFR 314.50(d)(1)", "21 C.F.R. § 314.110", "21 CFR 314"; standalone "§ 601.3".
+_CFR_SECTION = re.compile(rf"(?:{_CFR_PREFIX}\s*(?:§§?\s*)?|§§?\s*)(\d{{3}})\.(\d+){_PARA}")
+_CFR_PART = re.compile(rf"{_CFR_PREFIX}\s*(?:parts?\s+)?(\d{{3}})(?!\d|\.\d)", re.IGNORECASE)
+_CFR_PARTS = re.compile(rf"{_CFR_PREFIX}\s*parts?\s+({_NUM_LIST})", re.IGNORECASE)
+
+_ICH = re.compile(
+    r"(?i:ICH)\s+(?:(?i:(?:harmonised|harmonized)\s+(?:tripartite\s+)?)?"
+    r"(?i:guidance|guideline)\s+(?:(?i:for\s+industry)[:,]?\s+)?)?"
+    r"[EQSM]\s?\d{1,3}(?:[A-Z](?![A-Za-z]))?(?:\s?\(\s?R\s?\d\s?\))?"
+)
+
+_ACT = (
+    r"(?:Federal\s+Food,?\s+Drug,?\s+and\s+Cosmetic\s+Act|FD&C\s+Act|FDCA|"
+    r"Public\s+Health\s+Service\s+Act|PHS\s+Act)"
+)
+_SECNUM = r"\d{3}[A-Z]?(?:\([A-Za-z0-9]+\))*"
+_STATUTE = re.compile(
+    rf"(?:[Ss]ections?\s+{_SECNUM}\s+of\s+the\s+{_ACT}|(?:FD&C|FDCA|PHS)\s+Act\s+[Ss]ections?\s+{_SECNUM})"
+)
+
+_GUIDANCE_TRIGGER = re.compile(
+    r"(?i:(?:draft\s+)?(?:FDA(?:['\u2019]s)?\s+)?guidances?\s+(?:for\s+industry|entitled|titled)"
+    r"|draft\s+(?:FDA\s+)?guidance)\s*[:,\u2014-]?\s*(?:(?i:entitled|titled)\s*[:,]?\s*)?"
+)
+_OPEN_QUOTES = {'"': '"', "\u201c": "\u201d", "\u2018": "\u2019", "\u00ab": "\u00bb"}
+_MONTH = (
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+)
+_UNQUOTED_END = re.compile(
+    r"\n\s*\n|\n\s*Reference ID|[.?!](?=\s|$)|[\"\u201d\u2019;]"
+    r"|\n\s*(?:The|This|These|We|You|Your|If|In|For|Please|See|FDA)\s"
+    rf"|,\s+(?:{_MONTH}\s+)?\d{{4}}|\s+\(\s*{_MONTH}?\s*\d{{4}}\s*\)"
+    r"|,?\s+(?:available|at|posted|located)\s+(?:at\s+)?[\(<]?https?"
+    r"|,?\s+available\s+at\b|\s+\(https?|\s+https?://|,\s+(?:which|that|and|submit|please|we|you|see)\s"
+)
+_MIN_TITLE = 8
+
+
+def _unquoted_title(text: str, start: int) -> int | None:
+    """End of an unquoted title beginning at ``start``, or ``None`` if it is not a title."""
+    if start >= len(text) or not text[start].isupper():
+        return None
+    m = _UNQUOTED_END.search(text, start)
+    end = m.start() if m else len(text)
+    # "U.S." style abbreviations: a sentence stop right after a single capital is not one.
+    while m and m.group().strip() == "." and re.search(r"(?:^|[\s(.])[A-Z]$", text[start:end]):
+        m = _UNQUOTED_END.search(text, m.end())
+        end = m.start() if m else len(text)
+    return end
+
+
+def _guidance(text: str) -> Iterator[tuple[int, int]]:
+    for m in _GUIDANCE_TRIGGER.finditer(text):
+        i = m.end()
+        if i >= len(text):
+            continue
+        if text[i] in _OPEN_QUOTES:
+            close = text.find(_OPEN_QUOTES[text[i]], i + 1)
+            if close != -1 and close - i - 1 >= _MIN_TITLE:
+                yield i + 1, close
+            continue
+        if text[i] in "*_":
+            close = text.find(text[i], i + 1)
+            if close != -1 and close - i - 1 >= _MIN_TITLE:
+                yield i + 1, close
+            continue
+        end = _unquoted_title(text, i)
+        if end is not None and end - i >= _MIN_TITLE and text[i:end].count(" ") >= 1:
+            yield i, end
+
+
+def _trim(text: str, start: int, end: int) -> tuple[int, int]:
+    """Strip surrounding whitespace and trailing ``,`` / ``:``; clip to the 120-char cap."""
+    while start < end and text[start].isspace():
+        start += 1
+    end = min(end, start + _MAX)
+    while end > start and (text[end - 1].isspace() or text[end - 1] in ",:"):
+        end -= 1
+    return start, end
+
+
+def find_references(text: str) -> list[RawReference]:
+    spans: list[tuple[int, int, str]] = []
+
+    def add(kind: str, start: int, end: int) -> None:
+        start, end = _trim(text, start, end)
+        if end > start:
+            spans.append((start, end, kind))
+
+    for m in _CFR_SECTION.finditer(text):
+        add("cfr", m.start(), m.end())
+    for m in _CFR_PARTS.finditer(text):
+        for n in re.finditer(r"\d{3}", m.group(1)):
+            a = m.start(1) + n.start()
+            add("cfr", m.start() if n.start() == 0 else a, m.start(1) + n.end())
+    for m in _CFR_PART.finditer(text):
+        add("cfr", m.start(), m.end())
+    for m in _ICH.finditer(text):
+        add("ich", m.start(), m.end())
+    for m in _STATUTE.finditer(text):
+        add("statute", m.start(), m.end())
+    for a, b in _guidance(text):
+        add("fda_guidance", a, b)
+
+    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+    out: list[RawReference] = []
+    last_end = -1
+    for start, end, kind in spans:
+        if start < last_end:
+            continue
+        last_end = end
+        out.append(
+            RawReference(
+                kind=kind,  # type: ignore[arg-type]
+                span=CharSpan(start=start, end=end),
+                raw=text[start:end],
+            )
+        )
+    return out

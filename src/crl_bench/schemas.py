@@ -531,3 +531,20 @@ class IchCatalogMeta(_Model):
     verified_count: int = Field(ge=0)
     unverified: dict[str, str]  # code -> why verification failed
     manifest_sha256: Sha256
+
+
+class RawReference(_Model):
+    """A citation found in text, before resolution. ``raw`` equals ``text[span.start:span.end]``."""
+
+    kind: Literal["cfr", "ich", "fda_guidance", "statute"]
+    span: CharSpan
+    raw: str = Field(min_length=1, max_length=120)
+
+
+class ResolvedReference(_Model):
+    """A reference with its D-003 status. ``unresolved`` is NOT evidence of hallucination."""
+
+    ref: RawReference
+    status: CitationStatus
+    targets: list[str]  # catalog ids: all candidates when ambiguous, the one match when resolved
+    reason: str

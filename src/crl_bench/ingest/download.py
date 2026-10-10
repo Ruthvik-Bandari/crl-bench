@@ -69,7 +69,9 @@ def https_open(
     url: str, headers: Mapping[str, str] | None = None
 ) -> AbstractContextManager[IO[bytes]]:
     check_url(url)
-    headers = {**(headers or {}), "User-Agent": f"crl-bench/{__version__}"}
+    # A caller-supplied Host would let a request to an allowlisted URL reach another host.
+    headers = {k: v for k, v in (headers or {}).items() if k.lower() != "host"}
+    headers["User-Agent"] = f"crl-bench/{__version__}"
     request = urllib.request.Request(url, headers=headers)  # noqa: S310 (scheme checked above)
     director = urllib.request.build_opener(CheckedRedirectHandler)
     response = director.open(request, timeout=_TIMEOUT_S)  # ``Any`` in typeshed

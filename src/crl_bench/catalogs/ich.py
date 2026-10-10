@@ -69,6 +69,10 @@ def load_seed(path: Path) -> list[IchSeedEntry]:
     for e in entries:
         if normalize_ich_code(e.code) != e.code:
             raise IchCatalogError(f"seed code {e.code!r} is not normalised")
+        for name in e.files:
+            plain = unquote(name)
+            if any(bad in plain for bad in ("/", "\\", "..")):
+                raise IchCatalogError(f"seed file name {name!r} for {e.code} is not a bare name")
     return entries
 
 
@@ -103,7 +107,11 @@ def verify_pdf(pdf: bytes, code: str, word: str) -> str | None:
     except Exception as exc:
         return f"unreadable PDF: {exc}"
     squashed = _squash(text)
-    if _squash(code) not in squashed:
+    # Token boundary, tolerant of extraction spacing: "E1" must not match inside "E14" or "XE1".
+    # (After the whitespace squash "ICH Q1A" fuses into "ichq1a", so the boundary is checked
+    # on the unsquashed text with optional whitespace between the code's characters.)
+    spaced = r"\s*".join(re.escape(c) for c in code)
+    if not re.search(rf"(?<![A-Za-z0-9]){spaced}(?![0-9])", text, re.IGNORECASE):
         return f"code {code} not on page 1"
     if word and _squash(word) not in squashed:
         return f"title word {word!r} not on page 1"
@@ -224,3 +232,20 @@ def build_ich_catalog(
     )
     write_snapshot(manifest_path, manifest_text, meta_path, meta)
     return meta, records
+
+
+def load_ich_records(manifest_dir: Path) -> list[IchRecord]:
+    """Load the frozen ICH catalog, verifying its sha256 against the meta."""
+    meta = _existing_meta(manifest_dir)
+    if meta is None:
+        raise SnapshotError("ICH catalog not found; run `crl-bench catalog ich`")
+    manifest_path, _ = catalog_paths(manifest_dir, meta.fetch_date)
+    data = manifest_path.read_bytes()
+    if sha256_bytes(data) != meta.manifest_sha256:
+        raise SnapshotError("ICH catalog manifest sha256 does not match its meta")
+    records = [IchRecord.model_validate_json(x) for x in data.decode("utf-8").splitlines()]
+    if len(records) != meta.record_count:
+        raise SnapshotError(
+            f"ICH catalog has {len(records)} rows but its meta says {meta.record_count}"
+        )
+    return records

@@ -136,7 +136,10 @@ def output_schema_sha256(cfg: ModelConfig, output_model: type[BaseModel]) -> str
     )
 
 
-def _git(args: list[str], cwd: Path | None) -> str | None:
+_REPO_ROOT: Final = Path(__file__).resolve().parents[3]  # runner.py -> runs, crl_bench, src, root
+
+
+def _git(args: list[str], cwd: Path) -> str | None:
     try:
         return subprocess.run(  # noqa: S603
             ["git", *args],  # noqa: S607
@@ -150,11 +153,13 @@ def _git(args: list[str], cwd: Path | None) -> str | None:
         return None
 
 
-def current_code_sha(cwd: Path | None = None) -> str | None:
+def current_code_sha(cwd: Path = _REPO_ROOT) -> str | None:
     """``git rev-parse HEAD``, suffixed ``-dirty`` when tracked files have uncommitted changes.
 
     Untracked files are ignored on purpose (``runs/`` and ``data/`` are git-ignored and scratch
-    files do not change committed code). None when git is missing or ``cwd`` is not a checkout.
+    files do not change committed code). Runs in the package's repo root, not the process cwd, so
+    the sha is this code's wherever the CLI is launched. None when git is missing or the package
+    is not inside a checkout.
     """
     sha = _git(["rev-parse", "HEAD"], cwd)
     if not sha:
@@ -163,7 +168,11 @@ def current_code_sha(cwd: Path | None = None) -> str | None:
     return f"{sha}-dirty" if status else sha
 
 
-_UNSET: Final = object()
+class _Unset:
+    pass
+
+
+_UNSET: Final = _Unset()
 
 
 def build_key(
@@ -231,7 +240,7 @@ def execute_item(
     output_model: type[BaseModel],
     trial_id: int,
     store: RunStore,
-    code_sha: str | object | None = _UNSET,
+    code_sha: str | _Unset | None = _UNSET,
 ) -> ItemOutcome:
     """Version resolution precedes the cache lookup (the key needs the pinned version), so a
     resume while the server is down yields errors, not cache hits."""
@@ -357,7 +366,7 @@ def execute_item(
         error_reason=verdict.reason,
         model_digest_full=getattr(provider, "model_digest_full", None),
         server_version=getattr(provider, "server_version", None),
-        code_sha=current_code_sha() if code_sha is _UNSET else code_sha,  # type: ignore[arg-type]
+        code_sha=current_code_sha() if isinstance(code_sha, _Unset) else code_sha,
         started_at=started,
         finished_at=datetime.now(UTC),
     )

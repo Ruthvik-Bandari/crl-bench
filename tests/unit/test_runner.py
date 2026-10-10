@@ -781,3 +781,11 @@ def test_run_batch_computes_code_sha_once(tmp_path: Path, monkeypatch: pytest.Mo
     assert calls == [1]
     shas = [json.loads(f.read_text())["code_sha"] for f in (tmp_path / "cache").rglob("*.json")]
     assert shas == ["abc-dirty", "abc-dirty"]
+
+
+def test_code_sha_ignores_process_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    here = current_code_sha()
+    monkeypatch.chdir(tmp_path)
+    assert current_code_sha() == here
+    assert here is not None
+    assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", here)

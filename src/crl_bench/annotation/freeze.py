@@ -268,7 +268,7 @@ def _check_adjudication(
             state[f"{lid}#A2:d{j}"] = (None, "removed")
         for ai, dd in enumerate(da):
             if ai in m2:
-                state[f"{lid}#d{m2[ai] + 1}"] = (dd, state[f"{lid}#d{m2[ai] + 1}"][1])
+                state[f"{lid}#A2:d{m2[ai] + 1}"] = (dd, "kept" if ai in m1 else "added")
         for ai, dd in enumerate(da):
             if ai in m1:
                 i1 = m1[ai]

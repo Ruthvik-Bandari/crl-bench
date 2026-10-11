@@ -256,10 +256,19 @@ def write_sample(
             raise SplitError(f"--extend-to {extend_to} is not above the current {have} letters")
         letters = extend_to
     elif previous is not None and not force:
-        redo = _draw(
-            manifest_dir, interim_dir, export, split, test_letters, letters, double_frac, seed
+        same_args = (
+            previous["seed"] == seed
+            and previous["target_letters"] == letters
+            and previous["double_frac"] == double_frac
+            and previous["split_sha256"] == sha256_file(split_path(manifest_dir, export))
         )
-        if _dump(redo) == path.read_text("utf-8"):  # byte-identical: nothing to rewrite
+        # Different arguments refuse without reading data/interim (works on a clean clone);
+        # identical arguments re-draw, so drifted inputs are caught rather than called unchanged.
+        if same_args and _dump(
+            _draw(
+                manifest_dir, interim_dir, export, split, test_letters, letters, double_frac, seed
+            )
+        ) == path.read_text("utf-8"):
             return path, previous
         raise SplitError(
             f"{path} exists and differs from the sample these arguments produce; nothing was "

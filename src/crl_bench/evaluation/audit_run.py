@@ -82,6 +82,7 @@ def load_audit_source(
     contexts_dir: Path,
     export: str,
     tag_exists: Callable[[str], bool],
+    annotation_dir: Path = Path("annotation"),
 ) -> AuditSource:
     """The test matrix's current ``#g`` RETRIEVAL/ORACLE records of trial 0 (ok, not abstained)."""
     m, _ = load_matrix(matrix_path, matrix)
@@ -93,7 +94,7 @@ def load_audit_source(
     resolved = resolve_letters(  # the C2 gate, before anything else is read
         m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
     )
-    release = require_release_lock(load_lock(lock), manifest_dir)
+    release = require_release_lock(load_lock(lock), manifest_dir, annotation_dir)
     dev = {str(i) for i in load_split(manifest_dir, export)["letter_ids"]["dev"]}
     if dev & set(resolved.letter_ids):
         raise au.AuditError("an audit letter is in the dev split")
@@ -206,6 +207,23 @@ def require_same_lock(man: au.AuditManifest, lock: Path) -> None:
     would change the validation tau silently (X1, D-007)."""
     if sha256_file(lock) != man.lock_sha256:
         raise au.AuditError("the threshold lock differs from the one the audit was drawn under")
+
+
+def require_c2(
+    man: au.AuditManifest,
+    matrix_path: Path,
+    manifest_dir: Path,
+    gold_dir: Path,
+    export: str,
+    tag_exists: Callable[[str], bool],
+) -> None:
+    """The C2 gate for the audit commands that read no run data (``audit import``): frozen
+    gold, its tag and default inputs, exactly as ``sample`` and ``export`` require."""
+    m, _ = load_matrix(matrix_path, man.matrix)
+    require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
+    resolve_letters(
+        m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
+    )
 
 
 def _ids_for(man: au.AuditManifest, rater: str) -> list[str]:

@@ -111,9 +111,12 @@ FULL_DEVSET_N: Final = 200
 EXPLORATORY: Final = "exploratory (D-010): self-reported links, no paired test"
 
 
-def require_release_lock(lock: ThresholdLock | None, manifest_dir: Path) -> ThresholdLock:
+def require_release_lock(
+    lock: ThresholdLock | None, manifest_dir: Path, annotation_dir: Path = Path("annotation")
+) -> ThresholdLock:
     """A test-split score or audit needs the real dev set's lock (C-6, C-10, D-007): devset
-    ``v1``, at least 200 units, and the manifest on disk is the one the lock was fitted on."""
+    ``v1``, at least 200 units, and the manifest and the R1 label sheet on disk are the ones the
+    lock was fitted on."""
     if lock is None:
         raise ScoreError("a test-split T4 score needs --threshold-lock (C-10, D-007)")
     if lock.devset != "v1" or lock.n_units < FULL_DEVSET_N:
@@ -124,6 +127,9 @@ def require_release_lock(lock: ThresholdLock | None, manifest_dir: Path) -> Thre
     manifest = manifest_dir / f"verifier-devset-{lock.devset}.json"
     if not manifest.is_file() or sha256_file(manifest) != lock.devset_manifest_sha256:
         raise ScoreError("the lock's dev set manifest sha256 does not match the file on disk")
+    sheet = annotation_dir / f"verifier-dev-labels-{lock.devset}-R1.csv"
+    if not sheet.is_file() or sha256_file(sheet) != lock.labels_sha256:
+        raise ScoreError("the lock's R1 label sheet sha256 does not match the file on disk")
     return lock
 
 
@@ -632,10 +638,22 @@ def _sensitivity_lines(samples: Sequence[T4Sample], info: ScoreInfo) -> list[str
                 f"{fmt_metric(make_citation_precision(t)(ss))}"
             )
         diff = h3_difference(make_supported_share(t))(items)
-        mark = " (locked)" if t == info.tau and info.locked else ""
+        mark = _lock_mark(info) if t == info.tau and info.locked else ""
         out.append(f"| {t}{mark} | " + " | ".join(cells) + f" | {fmt_metric(diff)} |")
     out.append("")
     return out
+
+
+def _lock_note(info: ScoreInfo) -> str:
+    """A release lock is "(locked)"; a lock of another dev set (the v1-smoke practice draw) is
+    a practice lock and never reads as locked."""
+    if info.devset not in (None, "v1"):
+        return f" (practice lock: {info.devset})"
+    return " (locked)"
+
+
+def _lock_mark(info: ScoreInfo) -> str:
+    return " (locked)" if info.devset in (None, "v1") else " (practice lock)"
 
 
 def render_t4_report(
@@ -654,7 +672,7 @@ def render_t4_report(
         f"- verifier {info.verifier_version or 'none'}"
         + ("" if info.scores_available else " (no cached scores)")
         + f"; tau {info.tau}"
-        + (" (locked)" if info.locked else " (provisional)"),
+        + (_lock_note(info) if info.locked else " (provisional)"),
         *(
             [
                 f"- threshold lock sha256 `{info.lock_sha256}`; dev set {info.devset} manifest "
@@ -799,6 +817,7 @@ def run_score_remediation(
     retrieval_config: Path,
     export: str,
     tag_exists: Callable[[str], bool],
+    annotation_dir: Path = Path("annotation"),
     verifier_path: Path = Path("configs/verifier.yaml"),
     contexts: LoadedContexts | None = None,
     chunk_store: ChunkStore | None = None,
@@ -822,7 +841,7 @@ def run_score_remediation(
     )
     locked = load_lock(lock) if lock is not None else None
     if m.split == "test":
-        require_release_lock(locked, manifest_dir)
+        require_release_lock(locked, manifest_dir, annotation_dir)
     out_path = default_out_path(m.split, m.name, model)
     store = RunStore(runs_dir)
     t1 = load_prompt(m.prompts.T1)

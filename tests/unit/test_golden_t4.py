@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from crl_bench.providers.recorded import RecordedMissError, RecordedProvider
-from crl_bench.runs.runner import REQUESTS_FIELD  # noqa: F401  (documents the T4 field)
 from crl_bench.schemas import Condition, Task
 from tests.golden_world import (
     T4_EXPECTED,
@@ -103,8 +102,31 @@ def test_a_changed_t4_prompt_demands_a_rerecord(tmp_path: Path) -> None:
         )  # fmt: skip
 
 
-def test_the_t4_report_is_text_free() -> None:
-    text = (T4_EXPECTED / "score-t4.md").read_text("utf-8")
-    assert "SYNTHETIC" not in text
-    assert "crl-syn" not in text
-    assert "DEV — not a headline result" in text
+def test_the_t4_reports_are_text_free() -> None:
+    import json
+
+    texts = {n: (T4_EXPECTED / n).read_text("utf-8") for n in
+             ("score-t4.md", "run-report-t4.md", "verify-counts.txt")}  # fmt: skip
+    assert "SYNTHETIC" not in texts["score-t4.md"]
+    assert "crl-syn" not in texts["score-t4.md"]
+    assert "DEV — not a headline result" in texts["score-t4.md"]
+    # no recorded plan text (an action, an assumption, a missing-information entry) in any report
+    secrets: set[str] = set()
+    for line in T4_RESPONSES.read_text("utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            out = json.loads(json.loads(line)["response"]["text"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(out, dict):
+            continue
+        for a in out.get("actions", []):
+            if isinstance(a, dict):
+                secrets.add(str(a.get("action", "")))
+        secrets.update(str(x) for x in out.get("assumptions", []))
+        secrets.update(str(x) for x in out.get("missing_information", []))
+    secrets = {x for x in secrets if len(x) >= 12}
+    assert len(secrets) >= 20  # the check has something to look for
+    for name, text in texts.items():
+        assert not [x for x in secrets if x in text], name

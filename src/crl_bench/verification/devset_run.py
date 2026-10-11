@@ -241,7 +241,7 @@ def run_sample(
     old = load_manifest(path)
     if lock_path(manifest_dir, label).exists():
         raise DevsetError("a threshold lock exists for this dev set: it can no longer be extended")
-    r1 = sheet_path(annotation_dir, "R1")
+    r1 = sheet_path(annotation_dir, label, "R1")
     if r1.exists() and any(lab for lab, _ in read_sheet(r1).values()):
         raise DevsetError("R1 has typed labels: extending would shift the opaque ids")
     if (old.matrix, old.model, old.seed) != (src.m.name, src.model, seed):
@@ -329,11 +329,11 @@ def run_export(
     if rater not in ("R1", "R2"):
         raise DevsetError("--rater must be R1 or R2")
     ids = [u.unit_id for u in man.units] if rater == "R1" else list(man.overlap)
-    pkt = packet_path(annotation_dir, rater)
+    pkt = packet_path(annotation_dir, man.label, rater)
     require_ignored_output(pkt, is_ignored)  # the packet carries text: fail closed
     salt = load_salt(annotation_dir, man)
     atomic_write_text(pkt, render_packet(man, src, chunk_store, rater, ids, salt))
-    sheet = sheet_path(annotation_dir, rater)
+    sheet = sheet_path(annotation_dir, man.label, rater)
     write_sheet(sheet, list(opaque_ids(man, rater, salt)))  # keyed by opaque ids only
     return pkt, sheet, len(ids)
 
@@ -341,7 +341,7 @@ def run_export(
 def run_import(man: DevsetManifest, rater: str, annotation_dir: Path) -> dict[str, int]:
     """Validate a rater's sheet; return label counts."""
     salt = load_salt(annotation_dir, man)
-    sheet = read_sheet(sheet_path(annotation_dir, rater))
+    sheet = read_sheet(sheet_path(annotation_dir, man.label, rater))
     validate_sheet(sheet, list(opaque_ids(man, rater, salt)), f"{rater} sheet")
     counts: dict[str, int] = {}
     for label, _ in sheet.values():
@@ -430,7 +430,7 @@ def run_threshold(
         {u.letter_id for u in man.units}, manifest_dir, export, purpose="verifier dev set"
     )
     salt = load_salt(annotation_dir, man)
-    raw1 = read_sheet(sheet_path(annotation_dir, "R1"))
+    raw1 = read_sheet(sheet_path(annotation_dir, man.label, "R1"))
     map1 = opaque_ids(man, "R1", salt)
     validate_sheet(raw1, list(map1), "R1 sheet")
     sheet1 = {map1[o]: v for o, v in raw1.items()}  # back to unit ids
@@ -453,7 +453,7 @@ def run_threshold(
     ci_h = bacc_ci(scored, 0.5, n_resamples)
     kappa = None
     note = "no R2 sheet"
-    sheet2_path = sheet_path(annotation_dir, "R2")
+    sheet2_path = sheet_path(annotation_dir, man.label, "R2")
     if sheet2_path.exists():
         raw2 = read_sheet(sheet2_path)
         map2 = opaque_ids(man, "R2", salt)
@@ -468,7 +468,7 @@ def run_threshold(
         devset=man.label, tau=tau, grid_step=cfg.threshold_grid_step,
         verifier_version=vversion, config_sha256=vconfig,
         devset_manifest_sha256=sha256_file(manifest_path(manifest_dir, man.label)),
-        labels_sha256=sha256_file(sheet_path(annotation_dir, "R1")),
+        labels_sha256=sha256_file(sheet_path(annotation_dir, man.label, "R1")),
         labels_r2_sha256=sha256_file(sheet2_path) if sheet2_path.exists() else None,
         n_units=len(sheet1), n_supported=sum(s.label == "supported" for s in scored),
         n_not_supported=sum(s.label == "not_supported" for s in scored), n_unclear=n_unclear,

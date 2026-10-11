@@ -484,21 +484,67 @@ def test_a_test_score_needs_the_real_dev_set_lock(tmp_path: Path) -> None:
 
     man = tmp_path / "verifier-devset-v1.json"
     man.write_text("{}")
+    sheet = tmp_path / "verifier-dev-labels-v1-R1.csv"
+    sheet.write_text("unit_id,label,rule\n")
     ok = ThresholdLock.model_validate(
-        _lock_dict(n_units=200, devset_manifest_sha256=sha256_file(man))
+        _lock_dict(
+            n_units=200, devset_manifest_sha256=sha256_file(man), labels_sha256=sha256_file(sheet)
+        )
     )
-    assert t4.require_release_lock(ok, tmp_path) == ok
+    assert t4.require_release_lock(ok, tmp_path, tmp_path) == ok
     with pytest.raises(ScoreError, match="needs --threshold-lock"):
-        t4.require_release_lock(None, tmp_path)
+        t4.require_release_lock(None, tmp_path, tmp_path)
     smoke = ok.model_copy(update={"devset": "v1-smoke"})
     with pytest.raises(ScoreError, match="full dev set v1"):
-        t4.require_release_lock(smoke, tmp_path)
+        t4.require_release_lock(smoke, tmp_path, tmp_path)
     small = ok.model_copy(update={"n_units": 199})
     with pytest.raises(ScoreError, match="at least 200"):
-        t4.require_release_lock(small, tmp_path)
+        t4.require_release_lock(small, tmp_path, tmp_path)
     changed = ok.model_copy(update={"devset_manifest_sha256": "e" * 64})
-    with pytest.raises(ScoreError, match="does not match the file on disk"):
-        t4.require_release_lock(changed, tmp_path)
-    (tmp_path / "verifier-devset-v1.json").unlink()
-    with pytest.raises(ScoreError, match="does not match the file on disk"):
-        t4.require_release_lock(ok, tmp_path)
+    with pytest.raises(ScoreError, match="manifest sha256 does not match"):
+        t4.require_release_lock(changed, tmp_path, tmp_path)
+    sheet.write_text("unit_id,label,rule\nU001,supported,V1\n")  # R1 sheet edited after the lock
+    with pytest.raises(ScoreError, match="R1 label sheet sha256 does not match"):
+        t4.require_release_lock(ok, tmp_path, tmp_path)
+    sheet.unlink()
+    with pytest.raises(ScoreError, match="R1 label sheet sha256 does not match"):
+        t4.require_release_lock(ok, tmp_path, tmp_path)
+    man.unlink()
+    with pytest.raises(ScoreError, match="manifest sha256 does not match"):
+        t4.require_release_lock(ok, tmp_path, tmp_path)
+
+
+def test_a_lock_of_another_dev_set_reads_as_a_practice_lock_not_locked(
+    rag_sample: t4.T4Sample,
+) -> None:
+    release = t4.render_t4_report(
+        [rag_sample], _info(locked=True, tau=0.4, devset="v1"), n_resamples=10
+    )
+    assert "tau 0.4 (locked)" in release
+    assert "| 0.4 (locked) |" in release
+    practice = t4.render_t4_report(
+        [rag_sample], _info(locked=True, tau=0.4, devset="v1-smoke"), n_resamples=10
+    )
+    assert "(practice lock: v1-smoke)" in practice
+    assert "(locked)" not in practice
+    assert "| 0.4 (practice lock) |" in practice
+
+
+def test_score_remediation_reports_typed_errors_in_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import crl_bench.cli as cli_mod
+    from crl_bench.evaluation.audit import AuditError  # noqa: F401
+    from crl_bench.verification.base import VerifierConfigError
+    from crl_bench.verification.devset import DevsetError
+
+    for exc in (VerifierConfigError("bad config"), DevsetError("bad dev set")):
+
+        def boom(*_a: Any, _e: Exception = exc, **_k: Any) -> Any:
+            raise _e
+
+        monkeypatch.setattr(cli_mod, "run_score_remediation", boom)
+        res = CliRunner().invoke(app, ["score", "remediation", "--matrix", "m", "--model", "x"])
+        assert res.exit_code == 1
+        assert str(exc) in res.output
+        assert "Traceback" not in res.output

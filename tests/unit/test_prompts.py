@@ -349,4 +349,13 @@ def test_t4_prompts_state_every_schema_rule_the_model_can_break() -> None:
         assert "guidance_supported" in system
     # the numbers in the prompt are the validators' numbers
     assert RemediationOutput.model_json_schema()["properties"]["actions"]["maxItems"] == 10
-    assert PlanAction.model_fields["addresses_requests"] is not None
+    # the rules the prompt states are the validators' (the unstated >= 0 index rule is enforced too)
+    action = {"action": "x", "basis": "model_inference"}
+    with pytest.raises(ValidationError, match="unique"):
+        PlanAction.model_validate({**action, "addresses_requests": [1, 1]})
+    with pytest.raises(ValidationError, match="cite at least one"):
+        PlanAction.model_validate({**action, "basis": "guidance_supported"})
+    with pytest.raises(ValidationError, match="only when status is abstain"):
+        RemediationOutput.model_validate(
+            {"status": "supported", "actions": [action], "abstain_reason": "why"}
+        )

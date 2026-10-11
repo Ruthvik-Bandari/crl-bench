@@ -1,182 +1,186 @@
-[
- {
-  "chunk_id": "cfr-211.22-v2000#body#0",
-  "claim": "Ensure that the quality control unit approves all packaging procedures and corrective actions as per 21 CFR 211.22.",
-  "score": 0.38
- },
- {
-  "chunk_id": "cfr-211.68-v2000#body#0",
-  "claim": "Conduct a comprehensive validation of all computer systems used in the manufacture of the drug product to ensure they meet 21 CFR 211.68 requirements and document the validation process thoroughly.",
-  "score": 0.95
- },
- {
-  "chunk_id": "cfr-211.68-v2000#body#0",
-  "claim": "Conduct a validation of all computer systems used in the manufacture of the drug product in accordance with 21 CFR 211.68.",
-  "score": 0.95
- },
- {
-  "chunk_id": "cfr-211.68-v2000#body#0",
-  "claim": "Conduct a validation of the computer systems used in the manufacture of the drug product according to 21 CFR 211.68.",
-  "score": 0.38
- },
- {
-  "chunk_id": "cfr-211.68-v2000#body#0",
-  "claim": "Document and maintain validation records for all computer systems used in the manufacturing process.",
-  "score": 0.38
- },
- {
-  "chunk_id": "cfr-211.68-v2000#body#0",
-  "claim": "This includes defining the system requirements, testing the system to ensure it meets the requirements, and documenting the validation process and results.",
-  "score": 0.38
- },
- {
-  "chunk_id": "cfr-211.68-v2000#body#0",
-  "claim": "Verify that all packaging equipment and systems are properly validated and calibrated according to 21 CFR 211.68.",
-  "score": 0.62
- },
- {
-  "chunk_id": "cfr-314.50-v2000#body#0",
-  "claim": "Conduct a comprehensive analysis of the (b)(4) subgroup data and include it in the clinical study report.",
-  "score": 0.62
- },
- {
-  "chunk_id": "cfr-314.50-v2000#body#0",
-  "claim": "Conduct a thorough analysis of the (b)(4) subgroup within the clinical study report as per 21 CFR 314.50.",
-  "score": 0.95
- },
- {
-  "chunk_id": "cfr-314.50-v2000#body#0",
-  "claim": "Revise the clinical study report to include the complete analysis of the (b)(4) subgroup, ensuring all relevant data and statistical results are accurately documented and presented.",
-  "score": 0.38
- },
- {
-  "chunk_id": "g-syn00#body#0",
-  "claim": "Add the determined storage statement to the carton and container labels.",
-  "score": 0.38
- },
- {
-  "chunk_id": "g-syn00#body#0",
-  "claim": "Review the current labeling and add the appropriate storage statement based on the stability data and the FDA's guidance on labeling.",
-  "score": 0.38
- },
- {
-  "chunk_id": "g-syn00#body#0",
-  "claim": "Review the stability testing data to determine the appropriate storage conditions and shelf life for the drug product, and update the carton and container labels to include the storage statement that reflects these conditions.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn00#body#0",
-  "claim": "Revise the carton and container labels to include the storage statement based on the stability testing data.",
-  "score": 0.62
- },
- {
-  "chunk_id": "g-syn01#body#0",
-  "claim": "Conduct a thorough environmental assessment to identify any potential environmental impacts of the proposed drug product and submit it along with the application.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn02#body#0",
-  "claim": "Conduct a thorough assessment of the packaging area to identify and document all objectionable conditions.",
-  "score": 0.62
- },
- {
-  "chunk_id": "g-syn02#body#0",
-  "claim": "Conduct a thorough investigation into the objectionable conditions identified in the packaging area to determine the root cause and any potential impact on product quality.",
-  "score": 0.95
- },
- {
-  "chunk_id": "g-syn02#body#0",
-  "claim": "Develop and implement corrective measures to address the identified objectionable conditions in the packaging area.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn02#body#0",
-  "claim": "Document all corrective actions and submit a detailed corrective action plan to the FDA.",
-  "score": 0.38
- },
- {
-  "chunk_id": "g-syn02#body#0",
-  "claim": "Implement corrective actions to address the identified root cause and ensure that all packaging operations comply with 21 CFR 211.22.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn02#body#0",
-  "claim": "Revise the procedural documentation for packaging operations, as necessary, to prevent recurrence of the objectionable conditions.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn03#body#0",
-  "claim": "Conduct a comprehensive analysis of the (b)(4) subgroup data and include it in the clinical study report.",
-  "score": 0.95
- },
- {
-  "chunk_id": "g-syn03#body#0",
-  "claim": "Conduct a comprehensive analysis of the (b)(4) subgroup, including statistical methods and results, and incorporate this analysis into the clinical study report.",
-  "score": 0.95
- },
- {
-  "chunk_id": "g-syn03#body#0",
-  "claim": "Conduct a thorough analysis of the (b)(4) subgroup data from the clinical study report to ensure comprehensive evaluation of the subgroup's impact on the drug's efficacy and safety.",
-  "score": 0.62
- },
- {
-  "chunk_id": "g-syn03#body#0",
-  "claim": "Conduct a thorough analysis of the (b)(4) subgroup within the clinical study report as per 21 CFR 314.50.",
-  "score": 0.95
- },
- {
-  "chunk_id": "g-syn03#body#0",
-  "claim": "Ensure the analysis addresses any relevant clinical endpoints and safety concerns.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn06#body#0",
-  "claim": "Document all corrective actions and submit a detailed corrective action plan to the FDA.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn10#body#0",
-  "claim": "Prepare and submit a comprehensive environmental assessment for the proposed drug product as required by FDA guidelines.",
-  "score": 0.38
- },
- {
-  "chunk_id": "g-syn17#body#0",
-  "claim": "Implement corrective actions to address the identified root cause and ensure that all packaging operations comply with 21 CFR 211.22.",
-  "score": 0.12
- },
- {
-  "chunk_id": "g-syn17#body#0",
-  "claim": "Provide FDA with a detailed corrective action plan, including a timeline for implementation and verification of effectiveness.",
-  "score": 0.12
- },
- {
-  "chunk_id": "ich-q1a-r2#body#0",
-  "claim": "Conduct long-term stability studies for the drug product over a period of twelve months, in accordance with ICH Q1A(R2) guidelines.",
-  "score": 0.12
- },
- {
-  "chunk_id": "ich-q1a-r2#body#0",
-  "claim": "Conduct stability studies for the drug product over a period of twelve months to generate long-term stability data in accordance with ICH Q1A(R2).",
-  "score": 0.95
- },
- {
-  "chunk_id": "ich-q1a-r2#body#0",
-  "claim": "Conduct stability studies for the proposed drug product over a period of twelve months in accordance with ICH Q1A(R2) guidelines to establish long-term stability data.",
-  "score": 0.12
- },
- {
-  "chunk_id": "ich-q1a-r2#body#0",
-  "claim": "Conduct stability testing for the proposed drug product over a period of twelve months in accordance with the ICH Q1A(R2) guidance to provide support for the proposed shelf life.",
-  "score": 0.95
- },
- {
-  "chunk_id": "ich-q1a-r2#body#0",
-  "claim": "Review the stability testing data and determine the appropriate storage conditions for the drug product.",
-  "score": 0.62
- },
- {
-  "chunk_id": "ich-q1a-r2#body#0",
-  "claim": "Submit the results of the twelve-month stability studies to the FDA along with a revised shelf life and storage conditions based on the stability data.",
-  "score": 0.95
- }
-]
+{
+ "_note": "fixed hash-derived scores for the golden T4 test; not a measurement",
+ "_synthetic": true,
+ "scores": [
+  {
+   "chunk_id": "cfr-211.22-v2000#body#0",
+   "claim": "Ensure that the quality control unit approves all packaging procedures and corrective actions as per 21 CFR 211.22.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "Conduct a comprehensive validation of all computer systems used in the manufacture of the drug product to ensure they meet 21 CFR 211.68 requirements and document the validation process thoroughly.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "Conduct a validation of all computer systems used in the manufacture of the drug product in accordance with 21 CFR 211.68.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "Conduct a validation of the computer systems used in the manufacture of the drug product according to 21 CFR 211.68.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "Document and maintain validation records for all computer systems used in the manufacturing process.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "This includes defining the system requirements, testing the system to ensure it meets the requirements, and documenting the validation process and results.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "Verify that all packaging equipment and systems are properly validated and calibrated according to 21 CFR 211.68.",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "cfr-314.50-v2000#body#0",
+   "claim": "Conduct a comprehensive analysis of the (b)(4) subgroup data and include it in the clinical study report.",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "cfr-314.50-v2000#body#0",
+   "claim": "Conduct a thorough analysis of the (b)(4) subgroup within the clinical study report as per 21 CFR 314.50.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "cfr-314.50-v2000#body#0",
+   "claim": "Revise the clinical study report to include the complete analysis of the (b)(4) subgroup, ensuring all relevant data and statistical results are accurately documented and presented.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "g-syn00#body#0",
+   "claim": "Add the determined storage statement to the carton and container labels.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "g-syn00#body#0",
+   "claim": "Review the current labeling and add the appropriate storage statement based on the stability data and the FDA's guidance on labeling.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "g-syn00#body#0",
+   "claim": "Review the stability testing data to determine the appropriate storage conditions and shelf life for the drug product, and update the carton and container labels to include the storage statement that reflects these conditions.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn00#body#0",
+   "claim": "Revise the carton and container labels to include the storage statement based on the stability testing data.",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "g-syn01#body#0",
+   "claim": "Conduct a thorough environmental assessment to identify any potential environmental impacts of the proposed drug product and submit it along with the application.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn02#body#0",
+   "claim": "Conduct a thorough assessment of the packaging area to identify and document all objectionable conditions.",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "g-syn02#body#0",
+   "claim": "Conduct a thorough investigation into the objectionable conditions identified in the packaging area to determine the root cause and any potential impact on product quality.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "g-syn02#body#0",
+   "claim": "Develop and implement corrective measures to address the identified objectionable conditions in the packaging area.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn02#body#0",
+   "claim": "Document all corrective actions and submit a detailed corrective action plan to the FDA.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "g-syn02#body#0",
+   "claim": "Implement corrective actions to address the identified root cause and ensure that all packaging operations comply with 21 CFR 211.22.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn02#body#0",
+   "claim": "Revise the procedural documentation for packaging operations, as necessary, to prevent recurrence of the objectionable conditions.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn03#body#0",
+   "claim": "Conduct a comprehensive analysis of the (b)(4) subgroup data and include it in the clinical study report.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "g-syn03#body#0",
+   "claim": "Conduct a comprehensive analysis of the (b)(4) subgroup, including statistical methods and results, and incorporate this analysis into the clinical study report.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "g-syn03#body#0",
+   "claim": "Conduct a thorough analysis of the (b)(4) subgroup data from the clinical study report to ensure comprehensive evaluation of the subgroup's impact on the drug's efficacy and safety.",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "g-syn03#body#0",
+   "claim": "Conduct a thorough analysis of the (b)(4) subgroup within the clinical study report as per 21 CFR 314.50.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "g-syn03#body#0",
+   "claim": "Ensure the analysis addresses any relevant clinical endpoints and safety concerns.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn06#body#0",
+   "claim": "Document all corrective actions and submit a detailed corrective action plan to the FDA.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn10#body#0",
+   "claim": "Prepare and submit a comprehensive environmental assessment for the proposed drug product as required by FDA guidelines.",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "g-syn17#body#0",
+   "claim": "Implement corrective actions to address the identified root cause and ensure that all packaging operations comply with 21 CFR 211.22.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "g-syn17#body#0",
+   "claim": "Provide FDA with a detailed corrective action plan, including a timeline for implementation and verification of effectiveness.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "ich-q1a-r2#body#0",
+   "claim": "Conduct long-term stability studies for the drug product over a period of twelve months, in accordance with ICH Q1A(R2) guidelines.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "ich-q1a-r2#body#0",
+   "claim": "Conduct stability studies for the drug product over a period of twelve months to generate long-term stability data in accordance with ICH Q1A(R2).",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "ich-q1a-r2#body#0",
+   "claim": "Conduct stability studies for the proposed drug product over a period of twelve months in accordance with ICH Q1A(R2) guidelines to establish long-term stability data.",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "ich-q1a-r2#body#0",
+   "claim": "Conduct stability testing for the proposed drug product over a period of twelve months in accordance with the ICH Q1A(R2) guidance to provide support for the proposed shelf life.",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "ich-q1a-r2#body#0",
+   "claim": "Review the stability testing data and determine the appropriate storage conditions for the drug product.",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "ich-q1a-r2#body#0",
+   "claim": "Submit the results of the twelve-month stability studies to the FDA along with a revised shelf life and storage conditions based on the stability data.",
+   "score": 0.95
+  }
+ ]
+}

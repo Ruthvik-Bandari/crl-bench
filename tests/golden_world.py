@@ -415,7 +415,8 @@ def load_t4_table() -> dict[tuple[str, str], float]:
     from crl_bench.verification.support import premise_of
 
     cs = chunk_store()
-    rows = json.loads(T4_SCORES.read_text("utf-8"))
+    doc = json.loads(T4_SCORES.read_text("utf-8"))
+    rows = doc["scores"] if isinstance(doc, dict) else doc
     return {
         (premise_of(cs.texts[cs.position[r["chunk_id"]]]), r["claim"]): float(r["score"])
         for r in rows

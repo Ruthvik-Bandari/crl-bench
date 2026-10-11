@@ -97,12 +97,13 @@ def lock_path(manifest_dir: Path, label: str) -> Path:
     return manifest_dir / f"verifier-threshold-{label}.json"
 
 
-def sheet_path(annotation_dir: Path, rater: str) -> Path:
-    return annotation_dir / f"verifier-dev-labels-{rater}.csv"
+def sheet_path(annotation_dir: Path, label: str, rater: str) -> Path:
+    """Keyed by dev set: labels typed for one draw can never leak into another's sheet."""
+    return annotation_dir / f"verifier-dev-labels-{label}-{rater}.csv"
 
 
-def packet_path(annotation_dir: Path, rater: str) -> Path:
-    return annotation_dir / "verifier" / f"packet-{rater}.md"
+def packet_path(annotation_dir: Path, label: str, rater: str) -> Path:
+    return annotation_dir / "verifier" / f"packet-{label}-{rater}.md"
 
 
 # --- drawing ---------------------------------------------------------------------------------

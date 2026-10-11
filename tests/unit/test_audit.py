@@ -461,3 +461,16 @@ def test_the_audit_export_cli_refuses_a_lock_other_than_the_one_the_audit_was_dr
         res = CliRunner().invoke(app, args)
         assert res.exit_code != 0, cmd
         assert "differs from the one the audit was drawn under" in res.output
+
+
+def test_audit_import_is_c2_gated_like_the_other_audit_commands(world: dict[str, Any]) -> None:
+    _sample(world)
+    mp = au.manifest_path(world["man"])
+    mp.write_text(mp.read_text().replace('"matrix": "t"', '"matrix": "test-t4"'))
+    res = CliRunner().invoke(
+        app,
+        ["audit", "import", "--rater", "R1", "--manifest-dir", str(world["man"]),
+         "--annotation-dir", str(world["ann"])],
+    )  # fmt: skip
+    assert res.exit_code != 0
+    assert "refused" in res.output  # the default inputs rule of the C2 gate, before any sheet

@@ -86,6 +86,7 @@ from crl_bench.evaluation.audit_run import AuditSource as AuditSourceT
 from crl_bench.evaluation.audit_run import (
     load_audit_source,
 )
+from crl_bench.evaluation.audit_run import require_c2 as require_audit_c2
 from crl_bench.evaluation.audit_run import (
     require_same_lock as require_same_audit_lock,
 )
@@ -1528,12 +1529,12 @@ DEFAULT_LOCK = Path("data/manifests/verifier-threshold-v1.json")
 
 def _audit_source(
     matrix: str, lock: Path, matrix_path: Path, runs_dir: Path, manifest_dir: Path,
-    gold_dir: Path, contexts_dir: Path, export: str,
+    gold_dir: Path, contexts_dir: Path, export: str, annotation_dir: Path,
 ) -> AuditSourceT:  # fmt: skip
     return load_audit_source(
         matrix=matrix, lock=lock, matrix_path=matrix_path, runs_dir=runs_dir,
         manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir, export=export,
-        tag_exists=git_tag_exists,
+        tag_exists=git_tag_exists, annotation_dir=annotation_dir,
     )  # fmt: skip
 
 
@@ -1557,7 +1558,7 @@ def audit_sample(
     """Draw and freeze the audit (C2 and the threshold lock first). The key stays git-ignored."""
     try:
         src = _audit_source(matrix, threshold_lock, matrix_path, runs_dir, manifest_dir,
-                            gold_dir, contexts_dir, export)  # fmt: skip
+                            gold_dir, contexts_dir, export, annotation_dir)  # fmt: skip
         man = run_audit_sample(
             src, n=n, double=double, seed=seed, manifest_dir=manifest_dir,
             annotation_dir=annotation_dir,
@@ -1575,7 +1576,7 @@ def _audit_world(
     key = load_audit_key(audit_key_path(rater_dir), man)
     require_same_audit_lock(man, threshold_lock)
     src = _audit_source(man.matrix, threshold_lock, matrix_path, runs_dir, manifest_dir,
-                        gold_dir, contexts_dir, export)  # fmt: skip
+                        gold_dir, contexts_dir, export, rater_dir)  # fmt: skip
     return man, key, src
 
 
@@ -1612,12 +1613,16 @@ def audit_export(
 @audit_app.command("import")
 def audit_import(
     rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
     manifest_dir: ManifestDir = Path("data/manifests"),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
     annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
 ) -> None:
-    """Validate a rater's sheets: complete, valid values, R2 exactly the double list."""
+    """Validate a rater's sheets: complete, valid values, R2 exactly the double list (C2-gated)."""
     try:
         man = load_audit_manifest(audit_manifest_path(manifest_dir))
+        require_audit_c2(man, matrix_path, manifest_dir, gold_dir, export, git_tag_exists)
         key = load_audit_key(audit_key_path(annotation_dir), man)
         counts = run_audit_import(man, key, rater, annotation_dir)
     except _AUDIT_ERRORS as exc:
@@ -2114,6 +2119,7 @@ def score_remediation(
     retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
         "configs/retrieval.yaml"
     ),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
 ) -> None:
     """Score T4 remediation plans without gold plans (aggregates only; deterministic).
@@ -2127,10 +2133,11 @@ def score_remediation(
             runs_dir=runs_dir, manifest_dir=manifest_dir, gold_dir=gold_dir,
             contexts_dir=contexts_dir, corpus_dir=corpus_dir, retrieval_config=retrieval_config,
             export=export, tag_exists=git_tag_exists, model_version=model_version,
+            annotation_dir=annotation_dir,
         )  # fmt: skip
         target = out or default
         write_t4_report(text, target, split)
-    except _CLI_ERRORS as exc:
+    except _VERIFY_ERRORS as exc:
         _fail(exc, "score remediation")
     typer.echo(f"wrote {target}")
 

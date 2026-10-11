@@ -58,7 +58,12 @@ def write_t4_scores() -> int:
     with tempfile.TemporaryDirectory() as work:
         g = run_golden(Path(work), lambda _a: nullcontext(provider), matrix=golden_t4_matrix())
         rows = scores_from_pairs(g)
-    T4_SCORES.write_text(json.dumps(rows, indent=1, sort_keys=True) + "\n", "utf-8")
+    doc = {
+        "_synthetic": True,
+        "_note": "fixed hash-derived scores for the golden T4 test; not a measurement",
+        "scores": rows,
+    }
+    T4_SCORES.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", "utf-8")
     print(f"wrote {len(rows)} scores to {T4_SCORES}")
     return 0
 

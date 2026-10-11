@@ -282,7 +282,7 @@ def test_the_packet_hides_model_condition_trial_basis_and_score(world: dict[str,
     rows = list(csv.DictReader(sheet.read_text().splitlines()))
     assert len(rows) == 2
     assert {r["label"] for r in rows} == {""}
-    assert sheet.read_text() == ds.sheet_path(world["ann"], "R1").read_text()
+    assert sheet.read_text() == ds.sheet_path(world["ann"], man.label, "R1").read_text()
 
 
 def test_the_packet_path_must_be_git_ignored(world: dict[str, Any]) -> None:
@@ -292,11 +292,13 @@ def test_the_packet_path_must_be_git_ignored(world: dict[str, Any]) -> None:
     with pytest.raises(UnignoredOutputError):
         dr.run_export(world["src"], man, world["cs"], "R1", annotation_dir=world["ann"],
                       is_ignored=lambda _p: False)  # fmt: skip
-    assert ds.packet_path(Path("annotation"), "R1") == Path("annotation/verifier/packet-R1.md")
+    assert ds.packet_path(Path("annotation"), "v1", "R1") == Path(
+        "annotation/verifier/packet-v1-R1.md"
+    )
     import subprocess
 
     ok = subprocess.run(  # noqa: S603
-        ["git", "-C", str(REPO), "check-ignore", "-q", "annotation/verifier/packet-R1.md"],  # noqa: S607
+        ["git", "-C", str(REPO), "check-ignore", "-q", "annotation/verifier/packet-v1-R1.md"],  # noqa: S607
         check=False,
     ).returncode
     assert ok == 0
@@ -304,11 +306,11 @@ def test_the_packet_path_must_be_git_ignored(world: dict[str, Any]) -> None:
 
 def _label_all(w: dict[str, Any], man: ds.DevsetManifest, labels: list[str]) -> None:
     opaque = sorted(_opaque(w, man, "R1"))  # raters label opaque ids only
-    ds.write_sheet(ds.sheet_path(w["ann"], "R1"), opaque)
+    ds.write_sheet(ds.sheet_path(w["ann"], man.label, "R1"), opaque)
     rows = []
     for u, lab in zip(opaque, labels, strict=True):
         rows.append({"unit_id": u, "label": lab, "rule": "V3" if lab == "unclear" else "V1"})
-    with ds.sheet_path(w["ann"], "R1").open("w", newline="") as fh:
+    with ds.sheet_path(w["ann"], man.label, "R1").open("w", newline="") as fh:
         wr = csv.DictWriter(fh, ["unit_id", "label", "rule"], lineterminator="\n")
         wr.writeheader()
         wr.writerows(rows)
@@ -316,7 +318,7 @@ def _label_all(w: dict[str, Any], man: ds.DevsetManifest, labels: list[str]) -> 
 
 def test_import_checks_the_exact_unit_set_and_r2_is_the_overlap(world: dict[str, Any]) -> None:
     man = _draw(world)
-    ds.write_sheet(ds.sheet_path(world["ann"], "R1"), sorted(_opaque(world, man, "R1")))
+    ds.write_sheet(ds.sheet_path(world["ann"], man.label, "R1"), sorted(_opaque(world, man, "R1")))
     with pytest.raises(ds.DevsetError, match="without a valid label"):
         dr.run_import(man, "R1", world["ann"])
     _label_all(world, man, ["supported", "unclear"])
@@ -324,7 +326,7 @@ def test_import_checks_the_exact_unit_set_and_r2_is_the_overlap(world: dict[str,
         "supported": 1, "unclear": 1,
     }  # fmt: skip
     ds.write_sheet(
-        ds.sheet_path(world["ann"], "R2"), [u.unit_id for u in man.units]
+        ds.sheet_path(world["ann"], man.label, "R2"), [u.unit_id for u in man.units]
     )  # all, not overlap
     with pytest.raises(ds.DevsetError, match="unexpected"):
         dr.run_import(man, "R2", world["ann"])
@@ -487,7 +489,7 @@ def test_the_lock_binds_the_r2_sheet_when_there_is_one(
     lock, path, _ = dr.run_threshold(man, world["src"], world["cs"], **kw)
     assert lock.labels_r2_sha256 is None
     path.unlink()
-    r2 = ds.sheet_path(world["ann"], "R2")
+    r2 = ds.sheet_path(world["ann"], man.label, "R2")
     ds.write_sheet(r2, sorted(_opaque(world, man, "R2")))
     with r2.open() as fh:
         rows = list(csv.DictReader(fh))
@@ -598,3 +600,34 @@ def test_the_salt_path_must_be_ignored(world: dict[str, Any]) -> None:
             is_ignored=lambda _p: False,
         )
     assert not ds.manifest_path(world["man_dir"], "v1-smoke").exists()
+
+
+def test_a_new_dev_sets_export_never_inherits_another_dev_sets_labels(
+    world: dict[str, Any],
+) -> None:
+    smoke = _draw(world)
+    _label_all(world, smoke, ["supported", "not_supported"])
+    smoke_sheet = ds.sheet_path(world["ann"], smoke.label, "R1")
+    typed = smoke_sheet.read_text()
+    assert "supported" in typed
+    # a second dev set (another label, its own salt) drawn from the same records
+    _, other, _ = dr.run_sample(
+        world["src"], n=2, devset="v1-b", manifest_dir=world["man_dir"], export=EXPORT,
+        annotation_dir=world["ann"], is_ignored=lambda _p: True,
+    )  # fmt: skip
+    assert other.label == "v1-b"
+    _, sheet, _ = dr.run_export(
+        world["src"], other, world["cs"], "R1", annotation_dir=world["ann"],
+        is_ignored=lambda _p: True,
+    )  # fmt: skip
+    assert sheet != smoke_sheet
+    assert ds.sheet_path(world["ann"], "v1-b", "R1") == sheet
+    rows = list(csv.DictReader(sheet.read_text().splitlines()))
+    assert len(rows) == 2
+    assert {r["label"] for r in rows} == {""}  # blank: nothing carried over
+    assert smoke_sheet.read_text() == typed  # and the first sheet is untouched
+    assert ds.packet_path(world["ann"], "v1-b", "R1") != ds.packet_path(
+        world["ann"], "v1-smoke", "R1"
+    )
+    with pytest.raises(ds.DevsetError, match="without a valid label"):
+        dr.run_import(other, "R1", world["ann"])

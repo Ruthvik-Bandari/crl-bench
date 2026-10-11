@@ -229,10 +229,15 @@ def world(tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]) -> dict[str,
             "tmp": tmp_path, "bundle": bundle}  # fmt: skip
 
 
+def _opaque(w: dict[str, Any], man: ds.DevsetManifest, rater: str) -> dict[str, str]:
+    return ds.opaque_ids(man, rater, ds.load_salt(w["ann"], man))
+
+
 def _draw(w: dict[str, Any], n: int = 2) -> ds.DevsetManifest:
     name, man, status = dr.run_sample(
-        w["src"], n=n, devset="v1-smoke", manifest_dir=w["man_dir"], export=EXPORT
-    )
+        w["src"], n=n, devset="v1-smoke", manifest_dir=w["man_dir"], export=EXPORT,
+        annotation_dir=w["ann"], is_ignored=lambda _p: True,
+    )  # fmt: skip
     assert (name, status) == ("verifier-devset-v1-smoke.json", "wrote")
     return man
 
@@ -298,7 +303,7 @@ def test_the_packet_path_must_be_git_ignored(world: dict[str, Any]) -> None:
 
 
 def _label_all(w: dict[str, Any], man: ds.DevsetManifest, labels: list[str]) -> None:
-    opaque = sorted(ds.opaque_ids(man, "R1"))  # raters label opaque ids only
+    opaque = sorted(_opaque(w, man, "R1"))  # raters label opaque ids only
     ds.write_sheet(ds.sheet_path(w["ann"], "R1"), opaque)
     rows = []
     for u, lab in zip(opaque, labels, strict=True):
@@ -311,7 +316,7 @@ def _label_all(w: dict[str, Any], man: ds.DevsetManifest, labels: list[str]) -> 
 
 def test_import_checks_the_exact_unit_set_and_r2_is_the_overlap(world: dict[str, Any]) -> None:
     man = _draw(world)
-    ds.write_sheet(ds.sheet_path(world["ann"], "R1"), sorted(ds.opaque_ids(man, "R1")))
+    ds.write_sheet(ds.sheet_path(world["ann"], "R1"), sorted(_opaque(world, man, "R1")))
     with pytest.raises(ds.DevsetError, match="without a valid label"):
         dr.run_import(man, "R1", world["ann"])
     _label_all(world, man, ["supported", "unclear"])
@@ -450,16 +455,16 @@ def test_raters_see_only_opaque_ids_never_unit_ids_cache_keys_or_strata(
         assert set(re.findall(r"U\d{3}", sheet.read_text())) == {
             r["unit_id"] for r in csv.DictReader(sheet.read_text().splitlines())
         }
-    assert set(ds.opaque_ids(man, "R1")) == {"U001", "U002"}
+    assert set(_opaque(world, man, "R1")) == {"U001", "U002"}
     # R2 sees only the overlap, under its own numbering
-    assert set(ds.opaque_ids(man, "R2").values()) == set(man.overlap)
+    assert set(_opaque(world, man, "R2").values()) == set(man.overlap)
 
 
 def test_opaque_ids_map_back_on_threshold_import(world: dict[str, Any]) -> None:
     man = _draw(world)
-    mapping = ds.opaque_ids(man, "R1")
+    mapping = _opaque(world, man, "R1")
     assert sorted(mapping.values()) == sorted(u.unit_id for u in man.units)
-    assert mapping == ds.opaque_ids(man, "R1")  # stable
+    assert mapping == _opaque(world, man, "R1")  # stable
 
 
 def test_the_lock_binds_the_r2_sheet_when_there_is_one(
@@ -483,7 +488,7 @@ def test_the_lock_binds_the_r2_sheet_when_there_is_one(
     assert lock.labels_r2_sha256 is None
     path.unlink()
     r2 = ds.sheet_path(world["ann"], "R2")
-    ds.write_sheet(r2, sorted(ds.opaque_ids(man, "R2")))
+    ds.write_sheet(r2, sorted(_opaque(world, man, "R2")))
     with r2.open() as fh:
         rows = list(csv.DictReader(fh))
     for r in rows:
@@ -523,3 +528,73 @@ def test_units_drawn_earlier_count_toward_the_item_cap_even_if_no_longer_candida
     assert all(c.item_id != "L1#d1" for c in more)
     with pytest.raises(ds.DevsetError, match="only 3 eligible"):
         ds.draw(pool, 6, 1, taken=old)
+
+
+def test_the_id_shuffle_is_salted_with_a_git_ignored_secret(world: dict[str, Any]) -> None:
+    man = _draw(world)
+    salt = ds.load_salt(world["ann"], man)
+    assert len(salt) == 32
+    assert ds.salt_path(world["ann"], "v1-smoke").read_text().strip() == salt
+    committed = ds.manifest_path(world["man_dir"], "v1-smoke").read_text()
+    assert salt not in committed
+    assert man.salt_sha256 in committed
+    mapping = ds.opaque_ids(man, "R1", salt)
+    assert mapping == ds.opaque_ids(man, "R1", salt)
+    # the committed seed alone (or a guessed salt) does not give the mapping: over many units
+    # the permutations differ
+    big = man.model_copy(update={"units": [
+        man.units[0].model_copy(update={"unit_id": f"{i:064x}:a0:c0"}) for i in range(40)
+    ]})  # fmt: skip
+    assert ds.opaque_ids(big, "R1", salt) != ds.opaque_ids(big, "R1", "")
+    assert ds.opaque_ids(big, "R1", salt) != ds.opaque_ids(big, "R1", "0" * 32)
+    import subprocess
+
+    assert (
+        subprocess.run(  # noqa: S603
+            ["git", "-C", str(REPO), "check-ignore", "-q", "annotation/verifier/salt-v1.txt"],  # noqa: S607
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def test_a_missing_or_changed_salt_refuses_export_import_and_threshold(
+    world: dict[str, Any],
+) -> None:
+    man = _draw(world)
+    path = ds.salt_path(world["ann"], "v1-smoke")
+    good = path.read_text()
+    kw: dict[str, Any] = {"verifier_path": REPO / "configs" / "verifier.yaml",
+                          "runs_dir": world["tmp"] / "runs", "manifest_dir": world["man_dir"],
+                          "annotation_dir": world["ann"], "export": EXPORT, "n_resamples": 10,
+                          "reports_dir": world["tmp"] / "reports"}  # fmt: skip
+    for broken, match in ((None, "no salt"), ("0" * 32 + "\n", "does not match")):
+        if broken is None:
+            path.unlink()
+        else:
+            path.write_text(broken)
+        with pytest.raises(ds.DevsetError, match=match):
+            dr.run_export(world["src"], man, world["cs"], "R1", annotation_dir=world["ann"],
+                          is_ignored=lambda _p: True)  # fmt: skip
+        with pytest.raises(ds.DevsetError, match=match):
+            dr.run_import(man, "R1", world["ann"])
+        with pytest.raises(ds.DevsetError, match=match):
+            dr.run_threshold(man, world["src"], world["cs"], **kw)
+    path.write_text(good)
+    assert ds.load_salt(world["ann"], man)
+
+
+def test_the_salt_path_must_be_ignored(world: dict[str, Any]) -> None:
+    from crl_bench.runs.report import UnignoredOutputError
+
+    with pytest.raises(UnignoredOutputError):
+        dr.run_sample(
+            world["src"],
+            n=2,
+            devset="v1-smoke",
+            manifest_dir=world["man_dir"],
+            export=EXPORT,
+            annotation_dir=world["ann"],
+            is_ignored=lambda _p: False,
+        )
+    assert not ds.manifest_path(world["man_dir"], "v1-smoke").exists()

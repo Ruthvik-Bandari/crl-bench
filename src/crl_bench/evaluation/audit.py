@@ -19,6 +19,7 @@ import random
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Final, Literal
 
@@ -196,6 +197,27 @@ def display_permutation(passage_ids: Sequence[str], seed: int, audit_id: str) ->
     out = list(passage_ids)
     _rng(f"{seed}:display:{audit_id}").shuffle(out)
     return out
+
+
+def packet_order(ids: Sequence[str], key: AuditKey, seed: int, attempts: int = 200) -> list[str]:
+    """The plans in packet order: sorted, then seeded re-shuffles (bounded, deterministic) until
+    no two plans of one deficiency item sit next to each other; the best attempt if that is
+    impossible."""
+    base = sorted(ids)
+
+    def clashes(order: Sequence[str]) -> int:
+        return sum(key.entries[a].item_id == key.entries[b].item_id for a, b in pairwise(order))
+
+    best, best_clashes = base, clashes(base)
+    for attempt in range(attempts):
+        if best_clashes == 0:
+            break
+        cand = list(base)
+        _rng(f"{seed}:packet:{attempt}").shuffle(cand)
+        c = clashes(cand)
+        if c < best_clashes:
+            best, best_clashes = cand, c
+    return best
 
 
 def source_sha(cache_keys: Sequence[str]) -> str:

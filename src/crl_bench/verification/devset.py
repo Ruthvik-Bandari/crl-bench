@@ -69,6 +69,7 @@ class DevsetManifest(_Model):
     n: int
     shortfall: int  # requested_n - n (a smoke draw records why it is short)
     source_cells_sha256: Sha256  # the cache keys of the records the units were drawn from
+    salt_sha256: Sha256  # sha256 of the git-ignored salt that keys the rater id shuffle
     units: list[DevsetUnit]
     overlap: list[NonEmptyStr]  # unit ids the second rater also labels
 
@@ -164,13 +165,33 @@ def draw(
     return sorted(chosen, key=lambda c: c.unit.unit_id)
 
 
-def opaque_ids(man: DevsetManifest, rater: str) -> dict[str, str]:
+def salt_path(annotation_dir: Path, label: str) -> Path:
+    return annotation_dir / "verifier" / f"salt-{label}.txt"
+
+
+def load_salt(annotation_dir: Path, man: DevsetManifest) -> str:
+    """The git-ignored salt behind the opaque ids; refuses when it is missing or is not the one
+    the manifest committed (without it the id mapping cannot be reproduced)."""
+    path = salt_path(annotation_dir, man.label)
+    try:
+        salt = path.read_text("utf-8").strip()
+    except FileNotFoundError:
+        raise DevsetError(
+            f"{path}: no salt (git-ignored; made by `verify devset sample`)"
+        ) from None
+    if sha256_text(salt) != man.salt_sha256:
+        raise DevsetError(f"{path.name} does not match the manifest's salt_sha256")
+    return salt
+
+
+def opaque_ids(man: DevsetManifest, rater: str, salt: str) -> dict[str, str]:
     """The rater's opaque id (``U001`` ...) -> unit id, from a seeded shuffle of the rater's
     units. Raters see only these ids: the unit id embeds a run cache key and the manifest names
-    each unit's stratum (condition and basis), so neither may reach a rater (C-11)."""
+    each unit's stratum (condition and basis), so neither may reach a rater (C-11). The shuffle is
+    keyed by a git-ignored salt: the committed seed alone cannot reproduce the mapping."""
     ids = sorted(u.unit_id for u in man.units) if rater == "R1" else sorted(man.overlap)
     order = list(ids)
-    _rng(f"{man.seed}:order:{rater}").shuffle(order)
+    _rng(f"{man.seed}:{salt}:order:{rater}").shuffle(order)
     return {f"U{n:03d}": uid for n, uid in enumerate(order, 1)}
 
 

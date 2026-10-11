@@ -201,6 +201,13 @@ def _record(src: AuditSource, cache_key: str) -> RunRecord:
         raise au.AuditError(f"audit record {cache_key[:12]} is not in the run cache") from exc
 
 
+def require_same_lock(man: au.AuditManifest, lock: Path) -> None:
+    """Export, import and report run against the lock the audit was drawn under: another lock
+    would change the validation tau silently (X1, D-007)."""
+    if sha256_file(lock) != man.lock_sha256:
+        raise au.AuditError("the threshold lock differs from the one the audit was drawn under")
+
+
 def _ids_for(man: au.AuditManifest, rater: str) -> list[str]:
     if rater not in ("R1", "R2"):
         raise au.AuditError("--rater must be R1 or R2")
@@ -217,8 +224,14 @@ def render_packet(
     """Per plan: quote, gold requests, the passages (display permutation) and the actions. No
     model, condition, trial, stratum or verifier flag anywhere."""
     inputs = gold_t4_inputs(src.resolved.golds)
-    lines = ["# Audit packet", "", f"{len(ids)} plans.", ""]
-    for aid in ids:
+    lines = [
+        "# Audit packet",
+        "",
+        f"{len(ids)} plans. A packet may hold several plans for the same deficiency; rate each "
+        "plan on its own, without comparing it to the others.",
+        "",
+    ]
+    for aid in au.packet_order(ids, key, man.seed):
         e = key.entries[aid]
         rec = _record(src, e.cache_key)
         out = _plan_of(rec)
@@ -368,7 +381,7 @@ def render_report(
             out.append(_kappa_line(f, [(r1a[x][f], r2a[x][f]) for x in sorted(r2a)]))
         out.append("")
     out += [
-        "## Verifier validation (human unsupported_claim vs the verifier's flag)",
+        "## Verifier validation (rater 1's unsupported_claim flags vs the verifier's flag)",
         "",
         "Validation only: the threshold is never changed by the audit (X1, D-007).",
         "",
@@ -377,7 +390,8 @@ def render_report(
         out += ["- NOT EVALUATED (no verifier scores or corpus text here)", ""]
     else:
         out += [
-            f"- locked tau {lock.tau}; plans without complete verifier scores {n_unscored}",
+            f"- against R1 flags; locked tau {lock.tau}; plans without complete verifier "
+            f"scores {n_unscored}",
             "",
             "| tau | actions | balanced accuracy | kappa |",
             "|---|---|---|---|",

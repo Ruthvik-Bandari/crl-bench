@@ -36,7 +36,9 @@ information.
 
 1. `crl-bench audit export --rater R1` (or R2) writes the packet and blank sheets. Re-exporting
    keeps answers you already typed.
-2. Rate; do not consult the verifier, other plans of the same letter, or the model outputs.
+2. Rate each plan on its own; do not consult the verifier or any model output. A packet may hold
+   several plans for the same deficiency (made by different runs); no two sit next to each other
+   where that can be avoided, and each is rated independently, without comparing it to the others.
 3. `crl-bench audit import --rater R` checks the sheets: every plan (R2: exactly the double
    list), every action row, values in the allowed sets, and the key's sha256 against the manifest.
 4. `crl-bench audit report` unblinds through the key and writes `runs/reports/audit-v1.md`

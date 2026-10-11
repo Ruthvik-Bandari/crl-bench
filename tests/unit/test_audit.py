@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import re
 from pathlib import Path
@@ -385,3 +386,62 @@ def test_the_audit_cli_commands_refuse_a_missing_draw(tmp_path: Path) -> None:
         res = CliRunner().invoke(app, [*args, "--manifest-dir", str(tmp_path)])
         assert res.exit_code != 0
         assert "no audit draw" in res.output
+
+
+def test_export_import_and_report_refuse_another_lock_than_the_draw(
+    world: dict[str, Any],
+) -> None:
+    man = _sample(world)
+    assert man.lock_sha256 == "d" * 64
+    with pytest.raises(au.AuditError, match="differs from the one the audit was drawn under"):
+        ar.require_same_lock(man, world["lock_file"])
+    same = man.model_copy(update={"lock_sha256": sha256_file(world["lock_file"])})
+    ar.require_same_lock(same, world["lock_file"])
+    other = world["tmp"] / "other-lock.json"
+    other.write_text(world["lock_file"].read_text() + " ")
+    with pytest.raises(au.AuditError, match="differs"):
+        ar.require_same_lock(same, other)
+
+
+def _key(items: list[str]) -> au.AuditKey:
+    return au.AuditKey(
+        entries={
+            f"audit-{i:02d}": au.KeyEntry(
+                cache_key=f"{i:064x}", model="m", condition="retrieval", item_id=it,
+                letter_id="L", family_id="f", n_actions=1,
+            )
+            for i, it in enumerate(items, 1)
+        }
+    )  # fmt: skip
+
+
+def test_the_packet_order_separates_plans_of_one_item_deterministically() -> None:
+    items = ["a", "a", "b", "b", "c", "c", "d", "d", "e", "e"]
+    key = _key(items)
+    ids = sorted(key.entries)
+    order = au.packet_order(ids, key, 20261013)
+    assert sorted(order) == ids
+    assert all(
+        key.entries[x].item_id != key.entries[y].item_id for x, y in itertools.pairwise(order)
+    )
+    assert order == au.packet_order(list(reversed(ids)), key, 20261013)
+    # impossible case: one item only; the order is still a full, deterministic permutation
+    same = _key(["a"] * 5)
+    assert au.packet_order(sorted(same.entries), same, 1) == sorted(same.entries)
+    # a majority item cannot be separated; the best attempt is returned, not an error
+    heavy = _key(["a"] * 4 + ["b"])
+    assert sorted(au.packet_order(sorted(heavy.entries), heavy, 1)) == sorted(heavy.entries)
+
+
+def test_the_packet_header_and_the_report_say_what_raters_and_readers_need(
+    world: dict[str, Any],
+) -> None:
+    man = _sample(world)
+    pkt = _export_and_rate(world, man, "R1")
+    assert "rate each plan on its own" in pkt.read_text()
+    text = ar.run_report(
+        man, au.load_key(au.key_path(world["ann"]), man), world["src"], world["cs"],
+        annotation_dir=world["ann"], runs_dir=world["tmp"] / "runs", n_resamples=10,
+        out_path=world["tmp"] / "a.md", is_ignored=lambda _p: True,
+    ).read_text()  # fmt: skip
+    assert "against R1 flags" in text

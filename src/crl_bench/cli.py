@@ -83,7 +83,12 @@ from crl_bench.evaluation.audit import load_key as load_audit_key
 from crl_bench.evaluation.audit import load_manifest as load_audit_manifest
 from crl_bench.evaluation.audit import manifest_path as audit_manifest_path
 from crl_bench.evaluation.audit_run import AuditSource as AuditSourceT
-from crl_bench.evaluation.audit_run import load_audit_source
+from crl_bench.evaluation.audit_run import (
+    load_audit_source,
+)
+from crl_bench.evaluation.audit_run import (
+    require_same_lock as require_same_audit_lock,
+)
 from crl_bench.evaluation.audit_run import run_export as run_audit_export
 from crl_bench.evaluation.audit_run import run_import as run_audit_import
 from crl_bench.evaluation.audit_run import run_report as run_audit_report
@@ -1568,6 +1573,7 @@ def _audit_world(
 ) -> tuple[AuditManifestT, AuditKeyT, AuditSourceT]:  # fmt: skip
     man = load_audit_manifest(audit_manifest_path(manifest_dir))
     key = load_audit_key(audit_key_path(rater_dir), man)
+    require_same_audit_lock(man, threshold_lock)
     src = _audit_source(man.matrix, threshold_lock, matrix_path, runs_dir, manifest_dir,
                         gold_dir, contexts_dir, export)  # fmt: skip
     return man, key, src

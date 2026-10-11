@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,12 +61,14 @@ from crl_bench.verification.devset import (
     fit_tau,
     label_for,
     load_manifest,
+    load_salt,
     lock_path,
     manifest_path,
     opaque_ids,
     packet_path,
     read_sheet,
     render_manifest,
+    salt_path,
     sensitivity,
     sheet_path,
     source_sha,
@@ -187,6 +190,17 @@ def candidates_of(src: Source) -> list[Candidate]:
     return out
 
 
+def _make_salt(annotation_dir: Path, label: str, is_ignored: Callable[[Path], bool] | None) -> str:
+    """The id-shuffle salt: made once, git-ignored (fail closed), never overwritten."""
+    path = salt_path(annotation_dir, label)
+    require_ignored_output(path, is_ignored)
+    if path.exists():
+        return path.read_text("utf-8").strip()
+    salt = secrets.token_hex(16)
+    atomic_write_text(path, salt + "\n")
+    return salt
+
+
 def run_sample(
     src: Source,
     *,
@@ -197,6 +211,7 @@ def run_sample(
     manifest_dir: Path,
     export: str,
     annotation_dir: Path = Path("annotation"),
+    is_ignored: Callable[[Path], bool] | None = None,
 ) -> tuple[str, DevsetManifest, str]:
     """Draw (or extend) and freeze the manifest. Returns (path name, manifest, status)."""
     cands = candidates_of(src)
@@ -211,6 +226,7 @@ def run_sample(
         path = manifest_path(manifest_dir, label)
         if path.exists():
             raise DevsetError(f"{path.name} exists: a second draw refuses (use --extend-to)")
+        salt = _make_salt(annotation_dir, label, is_ignored)
         chosen = draw(cands, n, seed)
         units = [c.unit for c in chosen]
         overlap = draw_overlap([u.unit_id for u in units], seed, str(n))
@@ -218,6 +234,7 @@ def run_sample(
             label=label, matrix=src.m.name, model=src.model, seed=seed,
             requested_n=max(n, FULL_N), n=len(units), shortfall=max(n, FULL_N) - len(units),
             source_cells_sha256=source_sha(cache_keys), units=units, overlap=overlap,
+            salt_sha256=sha256_text(salt),
         )  # fmt: skip
         return path.name, man, write_frozen(path, render_manifest(man), "the dev set")
     path = manifest_path(manifest_dir, label)
@@ -238,6 +255,7 @@ def run_sample(
         requested_n=max(extend_to, FULL_N), n=len(units),
         shortfall=max(extend_to, FULL_N) - len(units),
         source_cells_sha256=source_sha(cache_keys), units=units, overlap=overlap,
+        salt_sha256=old.salt_sha256,
     )  # fmt: skip
     atomic_write_text(path, render_manifest(man))  # appends only: the old units are a prefix
     return path.name, man, "extended"
@@ -273,11 +291,12 @@ def render_packet(
     chunk_store: ChunkStore,
     rater: str,
     ids: list[str],
+    salt: str,
 ) -> str:
     """Rater packet: quote, action, claim, passages; no model, condition, trial, basis or
     score. Units in a seeded shuffled order."""
     by_id = {u.unit_id: u for u in man.units}
-    opaque = opaque_ids(man, rater)  # the rater sees U001..., never the unit id
+    opaque = opaque_ids(man, rater, salt)  # the rater sees U001..., never the unit id
     wanted = set(ids)
     order = [(o, uid) for o, uid in opaque.items() if uid in wanted]
     inputs = _t4_inputs(
@@ -312,16 +331,18 @@ def run_export(
     ids = [u.unit_id for u in man.units] if rater == "R1" else list(man.overlap)
     pkt = packet_path(annotation_dir, rater)
     require_ignored_output(pkt, is_ignored)  # the packet carries text: fail closed
-    atomic_write_text(pkt, render_packet(man, src, chunk_store, rater, ids))
+    salt = load_salt(annotation_dir, man)
+    atomic_write_text(pkt, render_packet(man, src, chunk_store, rater, ids, salt))
     sheet = sheet_path(annotation_dir, rater)
-    write_sheet(sheet, list(opaque_ids(man, rater)))  # keyed by opaque ids only
+    write_sheet(sheet, list(opaque_ids(man, rater, salt)))  # keyed by opaque ids only
     return pkt, sheet, len(ids)
 
 
 def run_import(man: DevsetManifest, rater: str, annotation_dir: Path) -> dict[str, int]:
     """Validate a rater's sheet; return label counts."""
+    salt = load_salt(annotation_dir, man)
     sheet = read_sheet(sheet_path(annotation_dir, rater))
-    validate_sheet(sheet, list(opaque_ids(man, rater)), f"{rater} sheet")
+    validate_sheet(sheet, list(opaque_ids(man, rater, salt)), f"{rater} sheet")
     counts: dict[str, int] = {}
     for label, _ in sheet.values():
         counts[label] = counts.get(label, 0) + 1
@@ -408,8 +429,9 @@ def run_threshold(
     guard_dev_letters(
         {u.letter_id for u in man.units}, manifest_dir, export, purpose="verifier dev set"
     )
+    salt = load_salt(annotation_dir, man)
     raw1 = read_sheet(sheet_path(annotation_dir, "R1"))
-    map1 = opaque_ids(man, "R1")
+    map1 = opaque_ids(man, "R1", salt)
     validate_sheet(raw1, list(map1), "R1 sheet")
     sheet1 = {map1[o]: v for o, v in raw1.items()}  # back to unit ids
     cfg, _ = load_verifier_config(verifier_path)
@@ -434,7 +456,7 @@ def run_threshold(
     sheet2_path = sheet_path(annotation_dir, "R2")
     if sheet2_path.exists():
         raw2 = read_sheet(sheet2_path)
-        map2 = opaque_ids(man, "R2")
+        map2 = opaque_ids(man, "R2", salt)
         validate_sheet(raw2, list(map2), "R2 sheet")
         sheet2 = {map2[o]: v for o, v in raw2.items()}
         k = cohen_kappa([(sheet1[u][0], sheet2[u][0]) for u in man.overlap])

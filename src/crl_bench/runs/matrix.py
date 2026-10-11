@@ -566,6 +566,7 @@ def dry_run_lines(
     for model, ids in sorted(plan.pending_d.items()):
         if ids:
             n_tasks = ("T2" in m.tasks) + ("T4" in m.tasks)
+            names = "+".join(t for t in ("T2", "T4") if t in m.tasks)
             calls = (
                 len(ids) * ASSUMED_MAX_DEFICIENCIES * m.trials * n_d_conditions * n_tasks
                 * CALLS_PER_CELL
@@ -578,7 +579,7 @@ def dry_run_lines(
             cost = "unbounded" if bound is None else f"{bound:.2f}"
             out.append(f"pending #d: {model}: {len(ids)} letters have no T1 trial 0 yet: {ids}")
             out.append(
-                f"  pending #d T2 upper bound: {calls} calls, {cost} USD (assumes at most "
+                f"  pending #d {names} upper bound: {calls} calls, {cost} USD (assumes at most "
                 f"{ASSUMED_MAX_DEFICIENCIES} deficiencies per letter; not measured)"
             )
     for (cond, model), n in sorted(skipped.items()):

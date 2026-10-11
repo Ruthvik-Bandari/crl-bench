@@ -60,8 +60,7 @@ class HybridRetriever:
         )
         if self.reranker is not None and self.store is not None and fused:
             head, tail = fused[: self.rerank_depth], fused[self.rerank_depth :]
-            position = {c: i for i, c in enumerate(self.store.chunk_ids)}
-            texts = [self.store.texts[position[c]] for c, _ in head]
+            texts = [self.store.texts[self.store.position[c]] for c, _ in head]
             rel = self.reranker.score(query, texts)
             order = sorted(range(len(head)), key=lambda i: (-rel[i], head[i][0]))
             fused = [(head[i][0], rel[i]) for i in order] + tail

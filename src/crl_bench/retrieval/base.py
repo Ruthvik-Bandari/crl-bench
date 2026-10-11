@@ -8,7 +8,7 @@ always holds k eligible, distinct passages. Ties are broken by chunk id.
 from __future__ import annotations
 
 import gzip
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -65,7 +65,8 @@ class ChunkStore:
     index_texts: tuple[str, ...]  # ``index_text`` view (what is indexed and embedded)
     docs: tuple[CorpusDoc, ...]  # every corpus document, eligibility and history come from all
     doc_of_chunk: npt.NDArray[np.intp]  # index into ``docs`` per chunk
-    text_group: npt.NDArray[np.intp]  # equal for chunks with identical index text
+    text_group: npt.NDArray[np.intp]  # equal for identical index text citing the same targets
+    position: Mapping[str, int]  # chunk id -> row
     pit: PitSection
     chunk_manifest_sha256: str | None
 
@@ -85,8 +86,14 @@ class ChunkStore:
         views = tuple(
             index_text(c.text, line_numbered=docs[by_doc[c.doc_id]].line_numbered) for c in rows
         )
-        groups: dict[str, int] = {}
-        group = [groups.setdefault(sha256_text(v), len(groups)) for v in views]
+        # M5 + I2: identical text collapses only when the documents cite the same target(s)
+        groups: dict[tuple[tuple[str, ...], str], int] = {}
+        group = [
+            groups.setdefault(
+                (tuple(sorted(docs[by_doc[c.doc_id]].target_ids)), sha256_text(v)), len(groups)
+            )
+            for c, v in zip(rows, views, strict=True)
+        ]
         store = object.__new__(cls)
         for name, value in (
             ("chunk_ids", tuple(c.chunk_id for c in rows)),
@@ -95,6 +102,7 @@ class ChunkStore:
             ("docs", tuple(docs)),
             ("doc_of_chunk", np.asarray([by_doc[c.doc_id] for c in rows], dtype=np.intp)),
             ("text_group", np.asarray(group, dtype=np.intp)),
+            ("position", {c.chunk_id: i for i, c in enumerate(rows)}),
             ("pit", pit),
             ("chunk_manifest_sha256", chunk_manifest_sha256),
         ):
@@ -168,9 +176,9 @@ class ChunkStore:
         """
         mask = self.eligible(on)
         if restrict_to is not None:
-            mask &= np.fromiter(
-                (c in restrict_to for c in self.chunk_ids), dtype=np.bool_, count=len(self)
-            )
+            allowed = np.zeros(len(self), dtype=np.bool_)
+            allowed[[self.position[c] for c in restrict_to if c in self.position]] = True
+            mask &= allowed
         idx = np.flatnonzero(mask)
         _, first = np.unique(self.text_group[idx], return_index=True)
         return idx[np.sort(first)]

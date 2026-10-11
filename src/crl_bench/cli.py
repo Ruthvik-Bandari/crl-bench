@@ -134,14 +134,14 @@ from crl_bench.retrieval.dense import (
     check_sample,
     index_dir,
     index_meta_path,
-    load_embeddings,
+    load_dense_index,
 )
 from crl_bench.runs.cache import CacheError
 from crl_bench.runs.missing import missing_runs
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
-from crl_bench.schemas import Condition, DenseIndexMeta, GoldLetter, LetterRecord
+from crl_bench.schemas import Condition, GoldLetter, LetterRecord
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
@@ -617,11 +617,17 @@ def retrieval_index(
         store = ChunkStore.load(corpus_dir, manifest_dir, version, cfg.pit)
         typer.echo(f"{len(store)} indexable chunks (corpus {version}, verified)")
         if check_sample_n:
-            have = DenseIndexMeta.model_validate_json(meta_path.read_text("utf-8"))
-            vectors = load_embeddings(out / "embeddings.npy", have.embeddings_sha256)
             encoder = SentenceTransformerEncoder(cfg, device)
+            loaded = load_dense_index(store, cfg, encoder, meta_path, out / "embeddings.npy")
+            for warning in loaded.warnings:
+                typer.echo(f"warning: {warning}")
             res = check_sample(
-                store, encoder, vectors, check_sample_n, cfg.m1.query_seed, PROBE_QUERIES
+                store,
+                encoder,
+                loaded.retriever.embeddings,
+                check_sample_n,
+                cfg.m1.query_seed,
+                PROBE_QUERIES,
             )
             typer.echo(
                 f"re-encoded {res.sampled} chunks on {encoder.device}: min cosine "

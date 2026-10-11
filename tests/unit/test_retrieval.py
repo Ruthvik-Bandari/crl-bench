@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import gzip
-import importlib
 import json
+import subprocess
 import sys
 from datetime import date
-from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +34,7 @@ from crl_bench.retrieval.dense import (
     build_dense_index,
     check_sample,
     embed_chunks,
+    load_dense_index,
 )
 from crl_bench.schemas import CorpusDoc, RetrievalConfig
 
@@ -236,6 +236,7 @@ def test_ranking_is_deterministic_over_three_runs(store: ChunkStore) -> None:
 
 def test_identical_text_collapses_to_lowest_chunk_id() -> None:
     docs = [_guidance("g-a"), _guidance("g-b"), _guidance("g-c")]
+    docs[1] = docs[1].model_copy(update={"target_ids": docs[0].target_ids})  # same target
     same = "refuse to approve an NDA when the application lacks adequate stability data"
     chunks = [
         _chunk("g-b", same),
@@ -424,23 +425,27 @@ def test_build_dense_index_meta_and_check_sample(tmp_path: Path, store: ChunkSto
 # --- optional extra -------------------------------------------------------------------------------
 
 
-def test_import_and_fake_path_without_sentence_transformers(
-    monkeypatch: pytest.MonkeyPatch, store: ChunkStore
-) -> None:
-    for name in ("sentence_transformers", "torch", "huggingface_hub"):
-        monkeypatch.setitem(sys.modules, name, None)  # any import now raises ImportError
-    for mod in ("crl_bench.retrieval.dense", "crl_bench.retrieval"):
-        importlib.reload(sys.modules[mod])
-    from crl_bench.retrieval import dense
-
-    assert _ids(_retrievers(store)[2].search(QUERY, on=D, k=3))
-
-    def missing(_: str) -> str:
-        raise metadata.PackageNotFoundError
-
-    monkeypatch.setattr(metadata, "version", missing)
-    with pytest.raises(dense.DenseUnavailableError, match="uv sync --extra dense"):
-        dense.SentenceTransformerEncoder(CFG)
+def test_import_and_fake_path_without_sentence_transformers() -> None:
+    code = (
+        "import sys\n"
+        "for n in ('sentence_transformers', 'torch', 'huggingface_hub'):\n"
+        "    sys.modules[n] = None\n"
+        "from importlib import metadata\n"
+        "from crl_bench.retrieval import FakeEncoder, DenseUnavailableError\n"
+        "from crl_bench.retrieval import dense\n"
+        "assert FakeEncoder().encode(['a']).shape == (1, 64)\n"
+        "def missing(_): raise metadata.PackageNotFoundError\n"
+        "metadata.version = missing\n"
+        "from crl_bench.schemas import RetrievalConfig\n"
+        "try:\n"
+        "    dense.SentenceTransformerEncoder(RetrievalConfig())\n"
+        "except DenseUnavailableError as e:\n"
+        "    print(e)\n"
+    )
+    out = subprocess.run(  # noqa: S603 - fixed interpreter and code
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert "uv sync --extra dense" in out.stdout
 
 
 def test_unpinned_weights_are_refused() -> None:
@@ -502,3 +507,115 @@ def test_chunk_store_load_verifies_manifest(tmp_path: Path) -> None:
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", "utf-8")
     with pytest.raises(CorpusBuildError, match="differs from the committed manifest"):
         ChunkStore.load(corpus, manifests, "v1", CFG.pit)
+
+
+# --- I2: collapse only across the same target(s) --------------------------------------------------
+
+
+def test_identical_text_in_different_targets_is_not_collapsed() -> None:
+    text = "(c) The Center Director may refuse to approve an NDA when the facility is inadequate"
+    docs = [
+        _doc("cfr-201.26-v1", source_id="201.26", target_ids=["21 CFR 201.26"]),
+        _doc("cfr-610.68-v1", source_id="610.68", target_ids=["21 CFR 610.68"]),
+    ]
+    st = ChunkStore.from_rows(docs, [_chunk("cfr-201.26-v1", text), _chunk("cfr-610.68-v1", text)])
+    assert len(set(st.text_group.tolist())) == 2
+    for r in _retrievers(st):
+        assert _ids(r.search(QUERY, on=D, k=5)) == ["cfr-201.26-v1#body#0", "cfr-610.68-v1#body#0"]
+
+
+# --- I1: dense index load refuses any mismatch ---------------------------------------------
+
+
+def _index(tmp_path: Path) -> tuple[ChunkStore, Path, Path]:
+    st = ChunkStore.from_rows(*_corpus(), CFG.pit, chunk_manifest_sha256="d" * 64)
+    meta = build_dense_index(st, FakeEncoder(), CFG, "e" * 64, "v1", tmp_path, device="fake")
+    path = tmp_path / "meta.json"
+    path.write_text(meta.model_dump_json(), "utf-8")
+    return st, path, tmp_path / "embeddings.npy"
+
+
+def test_load_dense_index_accepts_a_matching_index(tmp_path: Path) -> None:
+    st, meta, emb = _index(tmp_path)
+    loaded = load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+    assert loaded.warnings == []
+    assert _ids(loaded.retriever.search(QUERY, on=D, k=3))
+
+
+def _meta_edit(path: Path, **changes: Any) -> None:
+    data = json.loads(path.read_text("utf-8"))
+    data.update(changes)
+    path.write_text(json.dumps(data), "utf-8")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "chunk_manifest_sha256",
+        "chunk_ids_sha256",
+        "model",
+        "revision",
+        "weights_sha256",
+        "max_seq_length",
+        "dtype",
+        "shape",
+    ],
+)
+def test_load_dense_index_refuses_meta_mismatch(tmp_path: Path, field: str) -> None:
+    st, meta, emb = _index(tmp_path)
+    bad: Any = {
+        "chunk_manifest_sha256": "1" * 64,
+        "chunk_ids_sha256": "2" * 64,
+        "model": "other/model",
+        "revision": "3" * 40,
+        "weights_sha256": "4" * 64,
+        "max_seq_length": 512,
+        "dtype": "float32",
+        "shape": [len(st) + 1, 64],
+    }[field]
+    if field == "dtype":  # only one dtype exists; the config side changes instead
+        cfg = CFG.model_copy(update={"dense": CFG.dense.model_copy()})
+        object.__setattr__(cfg.dense, "dtype", "float16")
+        with pytest.raises(RetrievalError, match="dtype"):
+            load_dense_index(st, cfg, FakeEncoder(), meta, emb)
+        return
+    _meta_edit(meta, **{field: bad})
+    with pytest.raises(RetrievalError, match=field):
+        load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+
+
+def test_load_dense_index_refuses_other_chunk_ids_and_tampered_embeddings(tmp_path: Path) -> None:
+    st, meta, emb = _index(tmp_path)
+    docs, chunks = _corpus()
+    other = ChunkStore.from_rows(docs, chunks[:-1], CFG.pit, chunk_manifest_sha256="d" * 64)
+    with pytest.raises(RetrievalError, match="chunk_ids_sha256"):
+        load_dense_index(other, CFG, FakeEncoder(), meta, emb)
+    arr = np.load(emb)
+    arr[0, 0] += 0.5
+    save_embeddings(emb, arr)
+    with pytest.raises(RetrievalError, match="sha256"):
+        load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+
+
+def test_load_dense_index_library_version_only_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crl_bench.retrieval import dense
+
+    st, meta, emb = _index(tmp_path)
+    _meta_edit(meta, torch="0.0.1", transformers="1", **{"sentence_transformers": "2"})
+    versions = {"sentence-transformers": "2", "transformers": "9", "torch": "8"}
+    monkeypatch.setattr(dense, "library_versions", lambda: versions)
+    loaded = load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+    assert loaded.warnings == [
+        "transformers 9 differs from the build's 1",
+        "torch 8 differs from the build's 0.0.1",
+    ]
+
+
+def test_transformers_loads_pickles_weights_only_by_default() -> None:
+    modeling = pytest.importorskip("transformers.modeling_utils")
+    import inspect
+
+    sig = inspect.signature(modeling.PreTrainedModel.from_pretrained)
+    assert sig.parameters["weights_only"].default is True

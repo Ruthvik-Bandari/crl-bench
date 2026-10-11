@@ -302,7 +302,9 @@ class SentenceTransformerEncoder:
         self.model_id = d.model
         self.revision = d.revision or ""
         self.batch = d.batch
-        self._model: Any = SentenceTransformer(str(root), device=self.device)
+        self._model: Any = SentenceTransformer(
+            str(root), device=self.device, model_kwargs={"weights_only": True}
+        )
         self._model.max_seq_length = d.max_seq_length
         dim = self._model.get_embedding_dimension()
         if not isinstance(dim, int):
@@ -420,6 +422,62 @@ PROBE_QUERIES = (
     "informed consent and institutional review board",
     "postmarketing safety reporting obligations",
 )
+
+
+class LoadedDense(NamedTuple):
+    retriever: DenseRetriever
+    warnings: list[str]  # library-version differences from the build (record in eval reports)
+
+
+def load_dense_index(
+    store: ChunkStore,
+    cfg: RetrievalConfig,
+    encoder: Encoder,
+    meta_path: Path,
+    emb_path: Path,
+) -> LoadedDense:
+    """The only way to build a ``DenseRetriever`` from embeddings on disk.
+
+    Refuses (``RetrievalError``) unless the meta, the config, the store and the array agree:
+    chunk manifest sha, chunk ids sha, model, revision, weights sha, max_seq_length, dtype and
+    shape. The embeddings file must match the meta's sha256. A library-version difference
+    only warns.
+    """
+    try:
+        meta = DenseIndexMeta.model_validate_json(meta_path.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RetrievalError(f"{meta_path.name}: dense index meta unreadable ({exc})") from exc
+    d = cfg.dense
+    expected: dict[str, tuple[object, object]] = {
+        "chunk_manifest_sha256": (meta.chunk_manifest_sha256, store.chunk_manifest_sha256),
+        "chunk_ids_sha256": (meta.chunk_ids_sha256, chunk_ids_sha256(store)),
+        "model": (meta.model, d.model),
+        "revision": (meta.revision, d.revision),
+        "weights_sha256": (meta.weights_sha256, d.weights_sha256),
+        "max_seq_length": (meta.max_seq_length, d.max_seq_length),
+        "dtype": (meta.dtype, d.dtype),
+        "shape": (tuple(meta.shape), (len(store), encoder.dim)),
+    }
+    bad = [f"{k}: index {a!r} != current {b!r}" for k, (a, b) in expected.items() if a != b]
+    if bad:
+        raise RetrievalError(f"{meta_path.name}: dense index does not match: " + "; ".join(bad))
+    vectors = load_embeddings(emb_path, meta.embeddings_sha256)
+    if vectors.shape != tuple(meta.shape):
+        raise RetrievalError(f"{emb_path.name}: array shape {vectors.shape} != meta {meta.shape}")
+    warnings = []
+    try:
+        now = library_versions()
+    except DenseUnavailableError:
+        now = {}
+    built = {
+        "sentence-transformers": meta.sentence_transformers,
+        "transformers": meta.transformers,
+        "torch": meta.torch,
+    }
+    for pkg, version in built.items():
+        if pkg in now and version != "none" and now[pkg] != version:
+            warnings.append(f"{pkg} {now[pkg]} differs from the build's {version}")
+    return LoadedDense(DenseRetriever(store, vectors, encoder), warnings)
 
 
 class SampleCheck(NamedTuple):

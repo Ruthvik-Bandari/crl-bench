@@ -7,6 +7,7 @@ from crl_bench.retrieval.dense import (
     DenseUnavailableError,
     FakeEncoder,
     build_embeddings,
+    load_dense_index,
     load_embeddings,
     save_embeddings,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "Retriever",
     "Tokenizer",
     "build_embeddings",
+    "load_dense_index",
     "load_embeddings",
     "rrf",
     "save_embeddings",

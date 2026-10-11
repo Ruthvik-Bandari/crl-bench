@@ -23,8 +23,12 @@ from crl_bench.retrieval import (
     HybridRetriever,
     build_embeddings,
 )
+from crl_bench.retrieval.base import Hit
 from crl_bench.retrieval.context import (
+    ContextError,
     build_query,
+    config_sha256,
+    gold_groups,
     oracle_context,
     ordered_gold_targets,
     permutation,
@@ -50,6 +54,7 @@ D = date(2022, 6, 1)
 CFG = RetrievalConfig()
 QUOTE = "FDA may refuse to approve an NDA lacking adequate stability data for the drug product."
 RAG = "t2t3_classify_map_rag.v1"
+VERSION = "v1"
 
 
 def _doc(doc_id: str, kind: str = "cfr", **kw: Any) -> CorpusDoc:
@@ -198,8 +203,10 @@ def test_build_query_is_pure() -> None:
 
 
 def test_retrieval_and_oracle_are_matched(store: ChunkStore, retriever: HybridRetriever) -> None:
-    r = retrieval_context("crl-x#g1", QUOTE, D, retriever, store, CFG)
-    o = oracle_context("crl-x#g1", QUOTE, D, _gold("21 CFR 314.50"), retriever, store, CFG)
+    r = retrieval_context("crl-x#g1", QUOTE, D, retriever, store, CFG, corpus_version=VERSION)
+    o = oracle_context(
+        "crl-x#g1", QUOTE, D, _gold("21 CFR 314.50"), retriever, store, CFG, corpus_version=VERSION
+    )
     k = CFG.context.k
     assert len(r.passages) == len(o.passages) == k
     for b in (r, o):
@@ -221,7 +228,9 @@ def test_retrieval_and_oracle_are_matched(store: ChunkStore, retriever: HybridRe
 def test_oracle_gold_chunk_is_best_within_target(
     store: ChunkStore, retriever: HybridRetriever
 ) -> None:
-    o = oracle_context("crl-x#g1", QUOTE, D, _gold("21 CFR 314.50"), retriever, store, CFG)
+    o = oracle_context(
+        "crl-x#g1", QUOTE, D, _gold("21 CFR 314.50"), retriever, store, CFG, corpus_version=VERSION
+    )
     gold = [p for p in o.passages if p.is_gold]
     assert [p.chunk_id for p in gold] == ["cfr-314.50-v2020#body#0"]  # the version valid on D
     assert o.gold_unavailable == []
@@ -233,7 +242,7 @@ def test_oracle_ineligible_gold_fills_to_k_and_is_listed(
     store: ChunkStore, retriever: HybridRetriever
 ) -> None:
     gold = _gold("Q9", "21 CFR 211.68", "FD&C Act 505(b)(2)")
-    o = oracle_context("crl-x#g2", QUOTE, D, gold, retriever, store, CFG)
+    o = oracle_context("crl-x#g2", QUOTE, D, gold, retriever, store, CFG, corpus_version=VERSION)
     assert o.gold_unavailable == ["Q9"]  # statutes are ignored, not unavailable
     assert len(o.passages) == CFG.context.k
     assert [p.chunk_id for p in o.passages if p.is_gold] == ["cfr-211.68-v2000#body#0"]
@@ -245,19 +254,13 @@ def test_unresolved_gold_is_not_a_target() -> None:
     assert ordered_gold_targets(gold) == ["21 CFR 314.50"]
 
 
-def test_gold_targets_capped_at_max_gold(store: ChunkStore, retriever: HybridRetriever) -> None:
-    cfg = CFG.model_copy(update={"context": CFG.context.model_copy(update={"max_gold": 1})})
-    o = oracle_context(
-        "crl-x#g3", QUOTE, D, _gold("21 CFR 314.50", "21 CFR 211.68"), retriever, store, cfg
-    )
-    assert sum(bool(p.is_gold) for p in o.passages) == 1
-
-
 def test_no_ineligible_chunk_in_either_bundle(
     store: ChunkStore, retriever: HybridRetriever
 ) -> None:
-    r = retrieval_context("crl-x#g4", QUOTE, D, retriever, store, CFG)
-    o = oracle_context("crl-x#g4", QUOTE, D, _gold("21 CFR 314.50"), retriever, store, CFG)
+    r = retrieval_context("crl-x#g4", QUOTE, D, retriever, store, CFG, corpus_version=VERSION)
+    o = oracle_context(
+        "crl-x#g4", QUOTE, D, _gold("21 CFR 314.50"), retriever, store, CFG, corpus_version=VERSION
+    )
     eligible = store.eligible(D)
     for b in (r, o):
         for c in b.passage_ids:
@@ -268,7 +271,7 @@ def test_no_ineligible_chunk_in_either_bundle(
 
 
 def test_anachronistic_flag_is_metadata(store: ChunkStore, retriever: HybridRetriever) -> None:
-    r = retrieval_context("crl-x#g5", QUOTE, D, retriever, store, CFG)
+    r = retrieval_context("crl-x#g5", QUOTE, D, retriever, store, CFG, corpus_version=VERSION)
     flags = {p.chunk_id: p.anachronistic for p in r.passages}
     assert flags["g-late#body#0"] is True
     assert flags["cfr-314.50-v2020#body#0"] is False
@@ -298,8 +301,10 @@ def _rendered(store: ChunkStore, bundle: Any, quote: str = QUOTE) -> str:
 def test_oracle_and_retrieval_prompts_differ_only_in_passages(
     store: ChunkStore, retriever: HybridRetriever
 ) -> None:
-    r = retrieval_context("crl-x#g6", QUOTE, D, retriever, store, CFG)
-    o = oracle_context("crl-x#g6", QUOTE, D, _gold("21 CFR 211.68"), retriever, store, CFG)
+    r = retrieval_context("crl-x#g6", QUOTE, D, retriever, store, CFG, corpus_version=VERSION)
+    o = oracle_context(
+        "crl-x#g6", QUOTE, D, _gold("21 CFR 211.68"), retriever, store, CFG, corpus_version=VERSION
+    )
     a, b = _rendered(store, r), _rendered(store, o)
 
     def frame(text: str) -> tuple[str, str]:
@@ -335,8 +340,10 @@ def test_attribute_unsafe_passage_id_refused() -> None:
 def test_context_item_covers_passages_and_records_params(
     store: ChunkStore, retriever: HybridRetriever
 ) -> None:
-    r = retrieval_context("crl-x#g7", QUOTE, D, retriever, store, CFG)
-    o = oracle_context("crl-x#g7", QUOTE, D, _gold("21 CFR 211.68"), retriever, store, CFG)
+    r = retrieval_context("crl-x#g7", QUOTE, D, retriever, store, CFG, corpus_version=VERSION)
+    o = oracle_context(
+        "crl-x#g7", QUOTE, D, _gold("21 CFR 211.68"), retriever, store, CFG, corpus_version=VERSION
+    )
     ri, oi = context_item(r, QUOTE, store), context_item(o, QUOTE, store)
     assert ri.fields["deficiency_text"] == oi.fields["deficiency_text"] == QUOTE
     assert ri.fields["passages_block"] != oi.fields["passages_block"]
@@ -369,7 +376,7 @@ def test_context_item_covers_passages_and_records_params(
 def test_context_item_refuses_a_foreign_quote(
     store: ChunkStore, retriever: HybridRetriever
 ) -> None:
-    r = retrieval_context("crl-x#g8", QUOTE, D, retriever, store, CFG)
+    r = retrieval_context("crl-x#g8", QUOTE, D, retriever, store, CFG, corpus_version=VERSION)
     with pytest.raises(ValueError, match="not the one"):
         context_item(r, "another quote entirely", store)
 
@@ -378,8 +385,17 @@ def test_written_contexts_are_text_free(
     store: ChunkStore, retriever: HybridRetriever, tmp_path: Path
 ) -> None:
     b = [
-        oracle_context("crl-x#g9", QUOTE, D, _gold("21 CFR 211.68"), retriever, store, CFG),
-        retrieval_context("crl-x#g1", QUOTE, D, retriever, store, CFG),
+        oracle_context(
+            "crl-x#g9",
+            QUOTE,
+            D,
+            _gold("21 CFR 211.68"),
+            retriever,
+            store,
+            CFG,
+            corpus_version=VERSION,
+        ),
+        retrieval_context("crl-x#g1", QUOTE, D, retriever, store, CFG, corpus_version=VERSION),
     ]
     path = tmp_path / "contexts.jsonl"
     write_contexts(path, b)
@@ -387,3 +403,210 @@ def test_written_contexts_are_text_free(
     assert raw.splitlines()[0].startswith('{"item_id":"crl-x#g1"')
     assert "refuse to approve" not in raw
     assert "stability" not in raw
+
+
+# --- ruling R6: minimal-intervention oracle ---------------------------------------------------
+
+
+class Scripted:
+    """A retriever with a fixed ranking over chunk ids; honors ``restrict_to``."""
+
+    name = "scripted"
+
+    def __init__(self, ranking: list[str]) -> None:
+        self.ranking = ranking
+
+    def search(
+        self, query: str, *, on: date, k: int, restrict_to: frozenset[str] | None = None
+    ) -> list[Hit]:
+        if restrict_to is None:
+            ids = self.ranking
+        else:  # a real retriever ranks every allowed chunk, not only the globally deep ones
+            ids = [c for c in self.ranking if c in restrict_to]
+            ids += sorted(restrict_to - set(ids))
+        return [Hit(c, 1.0 / r, r) for r, c in enumerate(ids[:k], start=1)]
+
+
+def _synthetic(n_gold: int = 20, n_other: int = 20) -> tuple[ChunkStore, list[str], list[str]]:
+    docs = [_doc("cfr-314.50-v2020"), _doc("cfr-211.68-v2000", source_id="211.68",
+            target_ids=["21 CFR 211.68"]), _doc("cfr-314.110-v2020", source_id="314.110",
+            target_ids=["21 CFR 314.110"])]  # fmt: skip
+    chunks = [
+        _chunk("cfr-314.50-v2020", f"submission content item{i} alpha", i) for i in range(n_gold)
+    ]
+    chunks += [_chunk("cfr-211.68-v2000", f"equipment record {i} beta", i) for i in range(4)]
+    chunks += [_chunk("cfr-314.110-v2020", f"complete response {i} gamma", i) for i in range(4)]
+    for i in range(n_other):
+        docs.append(_guidance(f"g-o{i:02d}"))
+        chunks.append(_chunk(f"g-o{i:02d}", f"unrelated guidance text number {i} delta"))
+    st = ChunkStore.from_rows(docs, chunks, CFG.pit)
+    gold50 = [c for c in st.chunk_ids if c.startswith("cfr-314.50")]
+    other = [c for c in st.chunk_ids if c.startswith("g-o")]
+    return st, gold50, other
+
+
+def _prompt(store: ChunkStore, b: Any) -> str:
+    return _rendered(store, b)
+
+
+def test_underfill_oracle_still_has_k() -> None:
+    st, _, _ = _synthetic()
+    enc = FakeEncoder()
+    bm = BM25Retriever(st, CFG)
+    hyb = HybridRetriever(bm, DenseRetriever(st, build_embeddings(st, enc), enc), CFG)
+    q = "submission content item alpha"
+    o = oracle_context("u#g1", q, D, _gold("21 CFR 314.50"), hyb, st, CFG, corpus_version=VERSION)
+    assert len(o.passages) == CFG.context.k
+    assert len(set(o.passage_ids)) == CFG.context.k
+
+
+def test_covered_targets_make_oracle_identical_to_retrieval() -> None:
+    # the reviewer's crl-bla761308 shape: the gold chunk is already retrieved (rank 2)
+    st, gold50, other = _synthetic()
+    ranking = [other[0], gold50[0], *other[1:10], *gold50[1:]]
+    r = retrieval_context("crl-bla761308-20260709#g1", QUOTE, D, Scripted(ranking), st, CFG,
+                          corpus_version=VERSION)  # fmt: skip
+    o = oracle_context("crl-bla761308-20260709#g1", QUOTE, D, _gold("21 CFR 314.50"),
+                       Scripted(ranking), st, CFG, corpus_version=VERSION)  # fmt: skip
+    assert o.passage_ids == r.passage_ids
+    assert _prompt(st, o) == _prompt(st, r)
+    assert (o.inserted_gold, o.displaced, o.cut_targets) == ([], [], [])
+    assert o.passage_tokens == r.passage_tokens > 0
+    assert [p.chunk_id for p in o.passages if p.is_gold] == [gold50[0]]
+
+
+def test_gold_in_retrieval_is_never_dropped() -> None:
+    st, _, other = _synthetic()
+    pb, pc = "cfr-314.110-v2020#body#0", "cfr-314.110-v2020#body#1"
+    ranking = [pb, other[0], pc, *other[1:], "cfr-211.68-v2000#body#0"]
+    o = oracle_context("d#g1", QUOTE, D, _gold("21 CFR 314.110", "21 CFR 211.68"),
+                       Scripted(ranking), st, CFG, corpus_version=VERSION)  # fmt: skip
+    assert pb in o.passage_ids
+    assert pc in o.passage_ids
+    assert "cfr-211.68-v2000#body#0" in o.passage_ids  # inserted from the deep list
+    assert o.displaced == [other[5]]  # the lowest-ranked non-gold of the top 8
+    assert len(o.passages) == CFG.context.k
+
+
+def test_inserted_gold_takes_the_displaced_rank_position() -> None:
+    st, _, other = _synthetic()
+    g = "cfr-211.68-v2000#body#2"
+    ranking = [*other[:8], g]
+    r = retrieval_context("i#g1", QUOTE, D, Scripted(ranking), st, CFG, corpus_version=VERSION)
+    o = oracle_context("i#g1", QUOTE, D, _gold("21 CFR 211.68"), Scripted(ranking), st, CFG,
+                       corpus_version=VERSION)  # fmt: skip
+    assert o.inserted_gold == [g]
+    assert o.displaced == [other[7]]
+    base = [other[7] if c == g else c for c in o.passage_ids]  # undo the swap
+    assert sorted(base) == sorted(r.passage_ids)
+    assert o.passages[o.passage_ids.index(g)].retriever_rank == 9
+    assert o.passages[o.passage_ids.index(g)].is_gold is True
+
+
+def test_restricted_search_when_gold_is_not_in_the_deep_list() -> None:
+    st, _, other = _synthetic()
+    scripted = Scripted(other[:12])  # no gold chunk in the unrestricted ranking
+    o = oracle_context("r#g1", QUOTE, D, _gold("21 CFR 211.68"), scripted, st, CFG,
+                       corpus_version=VERSION)  # fmt: skip
+    assert o.inserted_gold == ["cfr-211.68-v2000#body#0"]
+    assert o.displaced == [other[7]]
+    assert o.passages[o.passage_ids.index("cfr-211.68-v2000#body#0")].retriever_rank is None
+
+
+def test_target_without_eligible_chunk_is_unavailable(
+    store: ChunkStore, retriever: HybridRetriever
+) -> None:
+    o = oracle_context("r#g2", QUOTE, D, _gold("Q9"), retriever, store, CFG,
+                       corpus_version=VERSION)  # fmt: skip
+    assert o.gold_unavailable == ["Q9"]
+    assert o.inserted_gold == []
+
+
+def test_max_gold_cuts_are_recorded_and_covered_targets_use_no_slot() -> None:
+    st, gold50, other = _synthetic()
+    ranking = [gold50[0], *other, "cfr-211.68-v2000#body#0", "cfr-314.110-v2020#body#0"]
+    cfg = CFG.model_copy(update={"context": CFG.context.model_copy(update={"max_gold": 1})})
+    gold = _gold("21 CFR 314.50", "21 CFR 211.68", "21 CFR 314.110")
+    o = oracle_context("m#g1", QUOTE, D, gold, Scripted(ranking), st, cfg, corpus_version=VERSION)
+    # 314.50 is covered (free); 211.68 takes the one slot; 314.110 is cut
+    assert o.inserted_gold == ["cfr-211.68-v2000#body#0"]
+    assert o.cut_targets == ["21 CFR 314.110"]
+    assert len(o.passages) == cfg.context.k
+
+
+def test_ambiguous_reference_is_one_slot() -> None:
+    g = GoldDeficiency(
+        span=Span(start=0, end=len(QUOTE)),
+        quote=QUOTE,
+        primary_category=Category.PRODUCT_QUALITY,
+        references=[
+            GoldReference(
+                text="Q1A", source="named_in_letter", origin="prediction_accepted",
+                status=CitationStatus.AMBIGUOUS, targets=["Q1A(R1)", "Q1A(R2)"],
+            )
+        ],
+    )  # fmt: skip
+    assert gold_groups(g) == [["Q1A(R1)", "Q1A(R2)"]]
+
+
+def test_all_gold_retrieved_leaves_nothing_to_displace_so_the_target_is_cut() -> None:
+    st, gold50, _ = _synthetic()
+    ranking = [*gold50[:8], "cfr-211.68-v2000#body#0"]
+    o = oracle_context("a#g1", QUOTE, D, _gold("21 CFR 314.50", "21 CFR 211.68"),
+                       Scripted(ranking), st, CFG, corpus_version=VERSION)  # fmt: skip
+    assert o.cut_targets == ["21 CFR 211.68"]
+    assert sorted(o.passage_ids) == sorted(gold50[:8])
+
+
+def test_oracle_always_has_k_or_raises(store: ChunkStore, retriever: HybridRetriever) -> None:
+    for i in range(20):
+        o = oracle_context(f"k#g{i}", QUOTE, D, _gold("21 CFR 211.68", "Q9"), retriever, store,
+                           CFG, corpus_version=VERSION)  # fmt: skip
+        assert len(o.passages) == CFG.context.k
+
+
+def test_pre_history_letter_date_still_fills_k_and_records_the_clamp(
+    store: ChunkStore, retriever: HybridRetriever
+) -> None:
+    old = date(1999, 3, 1)  # before the first eCFR version in the synthetic corpus (2000)
+    r = retrieval_context("old#g1", QUOTE, old, retriever, store, CFG, corpus_version=VERSION)
+    assert len(r.passages) == CFG.context.k
+    clamped = [p.chunk_id for p in r.passages if p.clamped]
+    assert clamped
+    assert all(c.startswith("cfr-") for c in clamped)
+
+
+def test_passage_cap_is_enforced(store: ChunkStore, retriever: HybridRetriever) -> None:
+    tiny = CFG.model_copy(update={"chunking": CFG.chunking.model_copy(update={
+        "max_approx_tokens": 5, "min_approx_tokens": 1})})  # fmt: skip
+    with pytest.raises(ContextError, match="exceeds"):
+        retrieval_context("cap#g1", QUOTE, D, retriever, store, tiny, corpus_version=VERSION)
+
+
+def test_store_pit_must_match_config(store: ChunkStore, retriever: HybridRetriever) -> None:
+    other = CFG.model_copy(update={"pit": CFG.pit.model_copy(update={"cfr_clamp": False})})
+    with pytest.raises(ContextError, match="PIT"):
+        retrieval_context("p#g1", QUOTE, D, retriever, store, other, corpus_version=VERSION)
+
+
+def test_config_sha_covers_only_context_relevant_sections() -> None:
+    base = config_sha256(CFG)
+    batch = CFG.model_copy(update={"dense": CFG.dense.model_copy(update={"batch": 4})})
+    seed = CFG.model_copy(update={"m1": CFG.m1.model_copy(update={"query_seed": 1})})
+    profile = CFG.model_copy(update={"corpus": CFG.corpus.model_copy(update={"guidance_total": 9})})
+    assert config_sha256(batch) == config_sha256(seed) == config_sha256(profile) == base
+    k = CFG.model_copy(update={"context": CFG.context.model_copy(update={"k": 4})})
+    assert config_sha256(k) != base
+
+
+def test_corpus_version_is_required(store: ChunkStore, retriever: HybridRetriever) -> None:
+    with pytest.raises(ContextError):
+        retrieval_context("c#g1", QUOTE, D, retriever, store, CFG, corpus_version="")
+
+
+def test_context_item_checks_the_store(store: ChunkStore, retriever: HybridRetriever) -> None:
+    r = retrieval_context("s#g1", QUOTE, D, retriever, store, CFG, corpus_version=VERSION)
+    forged = r.model_copy(update={"chunk_manifest_sha256": "b" * 64})
+    with pytest.raises(ValueError, match="different chunk store"):
+        context_item(forged, QUOTE, store)
+    assert context_item(r, QUOTE, store).condition is Condition.RETRIEVAL

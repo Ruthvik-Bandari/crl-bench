@@ -72,6 +72,7 @@ class BatchItem:
     fields: Mapping[str, str]
     # Extra ``RunKey.params`` (RETRIEVAL/ORACLE: corpus_version, retrieval_config_sha256).
     key_params: Mapping[str, str] = field(default_factory=dict)
+    condition: Condition | None = None  # set by ``context_item``; ``run_batch`` checks it
 
 
 DEFICIENCY_FIELD: Final = "deficiency_text"
@@ -94,7 +95,12 @@ def deficiency_item(item_id: str, quote: str) -> BatchItem:
 
 def context_item(bundle: ContextBundle, quote: str, store: ChunkStore) -> BatchItem:
     """The RETRIEVAL/ORACLE T2/T3 item: the quote plus the rendered passage block, so
-    ``input_sha256`` covers the passages. Refuses a quote the bundle was not built from."""
+    ``input_sha256`` covers the passages. Refuses a quote the bundle was not built from, or a
+    store other than the one the bundle was built on."""
+    if bundle.condition is Condition.CLOSED_BOOK:
+        raise ValueError(f"{bundle.item_id}: a closed-book run has no context bundle")
+    if bundle.chunk_manifest_sha256 != store.chunk_manifest_sha256:
+        raise ValueError(f"{bundle.item_id}: the bundle was built on a different chunk store")
     if bundle.query_sha256 != sha256_text(build_query(quote)):
         raise ValueError(f"{bundle.item_id}: the quote is not the one this bundle was built from")
     passages = [(c, store.texts[store.position[c]]) for c in bundle.passage_ids]
@@ -105,6 +111,7 @@ def context_item(bundle: ContextBundle, quote: str, store: ChunkStore) -> BatchI
             "corpus_version": bundle.corpus_version,
             "retrieval_config_sha256": bundle.retrieval_config_sha256,
         },
+        bundle.condition,
     )
 
 
@@ -254,8 +261,11 @@ def build_key(
         "max_tokens": effective_max_tokens(cfg, task),
         "seed": seed,
         "trial_id": trial_id,
-        **(key_params or {}),
     }
+    clash = sorted(set(key_params or {}) & set(params))
+    if clash:
+        raise ValueError(f"key_params may not override reserved params: {clash}")
+    params.update(key_params or {})
     return RunKey(
         task=task,
         condition=condition,
@@ -520,6 +530,9 @@ def run_batch(
             f"are identical copies (temperature={model_cfg.params.temperature}, "
             f"seed={model_cfg.params.seed})"
         )
+    wrong = [i.item_id for i in items if i.condition not in (None, condition)]
+    if wrong:
+        raise ValueError(f"items built for another condition than {condition.value}: {wrong[:3]}")
     summary = BatchSummary()
     total = len(items) * trials
     code_sha = current_code_sha()  # once per batch, not per call

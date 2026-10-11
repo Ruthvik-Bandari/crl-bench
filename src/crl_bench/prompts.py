@@ -83,6 +83,9 @@ def render(template: PromptTemplate, **fields: str) -> str:
             f"{template.name}: fields {sorted(fields)} != placeholders {sorted(expected)}"
         )
     # ``passages_block`` is built by ``passages_block`` below, which neutralizes each passage once.
+    block = fields.get(PASSAGES_FIELD)
+    if PASSAGES_FIELD in fields and not isinstance(block, PassagesBlock):
+        raise PromptError(f"{template.name}: {PASSAGES_FIELD} must come from passages_block()")
     safe = {
         key: value if key == PASSAGES_FIELD else neutralize(value) for key, value in fields.items()
     }
@@ -91,33 +94,46 @@ def render(template: PromptTemplate, **fields: str) -> str:
         present = f"<{tag}>" in template.user_template or f"</{tag}>" in template.user_template
         if present and (out.count(f"<{tag}>") != 1 or out.count(f"</{tag}>") != 1):
             raise PromptError(f"{template.name}: <{tag}> delimiter must appear exactly once")
+    if isinstance(block, PassagesBlock) and (
+        out.count("<passage id=") != block.n_passages or out.count("</passage>") != block.n_passages
+    ):
+        raise PromptError(
+            f"{template.name}: passage delimiters do not match {block.n_passages} passages"
+        )
     return out
 
 
-def passages_block(passages: Sequence[tuple[str, str]]) -> str:
+_BUILD: Final = object()
+
+
+class PassagesBlock(str):
+    """The rendered ``<passage>`` elements. Only ``passages_block()`` builds one; it carries the
+    number of passages so ``render`` can check the openers and closers it finds."""
+
+    n_passages: int
+
+    def __new__(cls, text: str, n_passages: int, *, _token: object = None) -> PassagesBlock:
+        if _token is not _BUILD:
+            raise PromptError("a PassagesBlock is built only by passages_block()")
+        obj = super().__new__(cls, text)
+        obj.n_passages = n_passages
+        return obj
+
+
+def passages_block(passages: Sequence[tuple[str, str]]) -> PassagesBlock:
     """``<passage id="ID">text</passage>`` per (id, stored text), text neutralized here, once."""
     lines = []
     for chunk_id, text in passages:
         if any(ch in chunk_id for ch in '"<>&\n'):
             raise PromptError(f"passage id {chunk_id!r} is not attribute-safe")
         lines.append(f'<passage id="{chunk_id}">{neutralize(text)}</passage>')
-    return "\n".join(lines)
+    return PassagesBlock("\n".join(lines), len(lines), _token=_BUILD)
 
 
 def render_with_passages(
     template: PromptTemplate, deficiency_text: str, passages: Sequence[tuple[str, str]]
 ) -> str:
-    """The RAG user message. Checked: one ``<passages>`` block, one ``<deficiency>`` and exactly
-    ``len(passages)`` passage openers and closers (a chunk cannot forge or close a delimiter)."""
-    out = render(
+    """The RAG user message (``render`` checks the delimiters and the passage count)."""
+    return render(
         template, deficiency_text=deficiency_text, **{PASSAGES_FIELD: passages_block(passages)}
     )
-    openers, closers = out.count("<passage id="), out.count("</passage>")
-    if openers != len(passages) or closers != len(passages):
-        raise PromptError(
-            f"{template.name}: {openers} passage openers and {closers} closers for "
-            f"{len(passages)} passages"
-        )
-    if out.count("<passages>") != 1 or out.count("<deficiency>") != 1:
-        raise PromptError(f"{template.name}: <passages> and <deficiency> must appear exactly once")
-    return out

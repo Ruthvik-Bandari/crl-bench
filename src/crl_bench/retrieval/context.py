@@ -11,9 +11,10 @@ and redaction markers. Bundles are text-free.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 
@@ -22,9 +23,9 @@ from crl_bench.corpus.pit import PitContext, pit_status
 from crl_bench.evaluation.quotes import furniture_ranges
 from crl_bench.evaluation.score import targets_match
 from crl_bench.extract.redaction import find_redactions
-from crl_bench.hashing import sha256_text
+from crl_bench.hashing import canonical_json, sha256_text
 from crl_bench.io import atomic_write_text
-from crl_bench.retrieval.base import ChunkStore, Hit, Retriever
+from crl_bench.retrieval.base import ChunkStore, Retriever
 from crl_bench.schemas import (
     Condition,
     ContextBundle,
@@ -57,8 +58,15 @@ def build_query(quote: str) -> str:
     return " ".join(_REFERENCE_ID.sub(" ", " ".join(pieces)).split())
 
 
+_CONTEXT_SECTIONS: Final = ("chunking", "pit", "bm25", "dense", "hybrid", "rerank", "context")
+
+
 def config_sha256(cfg: RetrievalConfig) -> str:
-    return sha256_text(cfg.model_dump_json())
+    """sha256 over the sections that change a context (not corpus build knobs, the M1 query seed
+    or the embedding batch size)."""
+    body = {name: getattr(cfg, name).model_dump(mode="json") for name in _CONTEXT_SECTIONS}
+    body["dense"].pop("batch")
+    return sha256_text(canonical_json(body))
 
 
 def order_seed(item_id: str) -> str:
@@ -72,18 +80,26 @@ def permutation(item_id: str, n: int) -> list[int]:
     return sorted(range(n), key=lambda i: sha256_text(f"{seed}:{i}"))
 
 
-def ordered_gold_targets(gold: GoldDeficiency) -> list[str]:
-    """Gold targets in reference order (de-duplicated), as ``score.gold_targets`` selects them,
-    without statutes (which are not in the corpus)."""
-    out: list[str] = []
+def gold_groups(gold: GoldDeficiency) -> list[list[str]]:
+    """One group of corpus targets per resolved/ambiguous reference, in reference order (an
+    ambiguous reference is ONE slot: any of its targets is enough), statutes dropped, groups
+    de-duplicated."""
+    out: list[list[str]] = []
     for ref in gold.references:
         if ref.status.value in ("resolved", "ambiguous"):
-            out += [t for t in ref.targets if not t.startswith(_STATUTE_PREFIXES)]
-    return list(dict.fromkeys(out))
+            group = [t for t in ref.targets if not t.startswith(_STATUTE_PREFIXES)]
+            if group and group not in out:
+                out.append(group)
+    return out
 
 
-def _doc_matches(store: ChunkStore, chunk_id: str, targets: list[str]) -> bool:
-    """D-005/Decision 8: a chunk is gold when its document's target matches a gold target."""
+def ordered_gold_targets(gold: GoldDeficiency) -> list[str]:
+    """Every gold target in reference order, de-duplicated, without statutes."""
+    return list(dict.fromkeys(t for g in gold_groups(gold) for t in g))
+
+
+def _doc_matches(store: ChunkStore, chunk_id: str, targets: Sequence[str]) -> bool:
+    """Decision 8: a chunk is gold when its document's target matches a gold target."""
     doc = store.docs[int(store.doc_of_chunk[store.position[chunk_id]])]
     return any(targets_match(dt, g) for dt in doc.target_ids for g in targets)
 
@@ -96,10 +112,21 @@ def chunks_of_target(store: ChunkStore, target: str) -> frozenset[str]:
     return frozenset(store.chunk_ids[int(i)] for i in rows)
 
 
-def _check_cap(store: ChunkStore, chunk_id: str, cfg: RetrievalConfig) -> None:
-    chars = len(store.texts[store.position[chunk_id]])
-    if approx_tokens(chars) > cfg.chunking.max_approx_tokens:
-        raise ContextError(f"{chunk_id}: passage exceeds {cfg.chunking.max_approx_tokens} tokens")
+def _tokens(store: ChunkStore, chunk_ids: Sequence[str], cfg: RetrievalConfig) -> int:
+    total = 0
+    for c in chunk_ids:
+        n = approx_tokens(len(store.texts[store.position[c]]))
+        if n > cfg.chunking.max_approx_tokens:
+            raise ContextError(f"{c}: passage exceeds {cfg.chunking.max_approx_tokens} tokens")
+        total += n
+    return total
+
+
+def _check_inputs(store: ChunkStore, cfg: RetrievalConfig, corpus_version: str) -> None:
+    if not corpus_version:
+        raise ContextError("corpus_version is required")
+    if store.pit != cfg.pit:
+        raise ContextError("the chunk store's PIT settings differ from the config's")
 
 
 def _bundle(
@@ -108,13 +135,16 @@ def _bundle(
     on: date,
     query: str,
     ordered: list[PassageRef],
-    unavailable: list[str],
     cfg: RetrievalConfig,
     corpus_version: str,
     store: ChunkStore,
+    **extra: Any,
 ) -> ContextBundle:
-    for p in ordered:
-        _check_cap(store, p.chunk_id, cfg)
+    """``ordered`` is in retriever-rank order; the same seeded permutation applies to both
+    conditions, so identical sets give identical prompts."""
+    ids = [p.chunk_id for p in ordered]
+    if len(set(ids)) != len(ids):
+        raise ContextError(f"{item_id}: duplicate passage in the context")
     perm = permutation(item_id, len(ordered))
     return ContextBundle(
         item_id=item_id,
@@ -124,8 +154,10 @@ def _bundle(
         passages=[ordered[i] for i in perm],
         order_seed=order_seed(item_id),
         corpus_version=corpus_version,
+        chunk_manifest_sha256=store.chunk_manifest_sha256,
         retrieval_config_sha256=config_sha256(cfg),
-        gold_unavailable=unavailable,
+        passage_tokens=_tokens(store, ids, cfg),
+        **extra,
     )
 
 
@@ -151,14 +183,15 @@ def retrieval_context(
     store: ChunkStore,
     cfg: RetrievalConfig,
     *,
-    corpus_version: str = "v1",
+    corpus_version: str,
 ) -> ContextBundle:
     """The retriever's top-K eligible chunks in the seeded permutation."""
+    _check_inputs(store, cfg, corpus_version)
     query = build_query(quote)
     ctx = PitContext.from_corpus(store.docs, store.pit, on)
     hits = retriever.search(query, on=on, k=cfg.context.k)
     ordered = [_ref(store, ctx, h.chunk_id, h.rank, None) for h in hits]
-    return _bundle(item_id, Condition.RETRIEVAL, on, query, ordered, [], cfg, corpus_version, store)
+    return _bundle(item_id, Condition.RETRIEVAL, on, query, ordered, cfg, corpus_version, store)
 
 
 def oracle_context(
@@ -170,40 +203,78 @@ def oracle_context(
     store: ChunkStore,
     cfg: RetrievalConfig,
     *,
-    corpus_version: str = "v1",
+    corpus_version: str,
 ) -> ContextBundle:
-    """Gold chunks (best eligible chunk within each gold target) plus hard-negative distractors,
-    K passages in all; a gold target with no eligible chunk is listed and replaced by a
-    distractor."""
+    """Minimal-intervention oracle (ruling R6): RETRIEVAL's top-K, plus for each selected gold
+    group that no passage covers (at most ``max_gold``; covered groups use no slot) its best chunk
+    in place of the lowest-ranked non-gold passage. A gold-matching passage is never displaced."""
+    _check_inputs(store, cfg, corpus_version)
     k = cfg.context.k
     query = build_query(quote)
     ctx = PitContext.from_corpus(store.docs, store.pit, on)
-    all_targets = ordered_gold_targets(gold)
-    targets = all_targets[: cfg.context.max_gold]
     deep = retriever.search(query, on=on, k=k + cfg.context.max_gold + 8)
-    rank_of: dict[str, int] = {h.chunk_id: h.rank for h in deep}
-    gold_ids: list[str] = []
+    all_targets = ordered_gold_targets(gold)
+    slots: list[PassageRef] = [_ref(store, ctx, h.chunk_id, h.rank, None) for h in deep[:k]]
+    held = {p.chunk_id for p in slots}
+    inserted: list[str] = []
+    displaced: list[str] = []
+    cut: list[str] = []
     unavailable: list[str] = []
-    for target in targets:
-        if any(_doc_matches(store, c, [target]) for c in gold_ids):
-            continue  # an already chosen gold chunk covers this target
-        restrict = chunks_of_target(store, target) - set(gold_ids)
-        hit: list[Hit] = (
-            retriever.search(query, on=on, k=1, restrict_to=restrict) if restrict else []
-        )
-        if hit:
-            gold_ids.append(hit[0].chunk_id)
-        else:
-            unavailable.append(target)
-    ordered = [_ref(store, ctx, c, rank_of.get(c), True) for c in gold_ids]
-    for h in deep:
-        if len(ordered) >= k:
-            break
-        if h.chunk_id in gold_ids or _doc_matches(store, h.chunk_id, all_targets):
+    used = 0
+    for group in gold_groups(gold):
+        label = " | ".join(group)
+        if any(_doc_matches(store, c, group) for c in held):
+            continue  # covered by a passage RETRIEVAL already shows: no slot used
+        if used >= cfg.context.max_gold:
+            cut.append(label)
             continue
-        ordered.append(_ref(store, ctx, h.chunk_id, h.rank, False))
+        best = next(
+            (h for h in deep if h.chunk_id not in held and _doc_matches(store, h.chunk_id, group)),
+            None,
+        )
+        if best is None:
+            restrict = frozenset().union(*(chunks_of_target(store, t) for t in group)) - held
+            found = retriever.search(query, on=on, k=1, restrict_to=restrict) if restrict else []
+            best = found[0] if found else None
+            rank = None
+        else:
+            rank = best.rank
+        if best is None:
+            unavailable.append(label)
+            continue
+        victims = [
+            i for i, p in enumerate(slots) if p.chunk_id not in inserted
+            and not _doc_matches(store, p.chunk_id, all_targets)
+        ]  # fmt: skip
+        if not victims:
+            cut.append(label)  # nothing non-gold left to displace
+            continue
+        v = max(victims)  # slots are in rank order: the last one is the lowest ranked
+        displaced.append(slots[v].chunk_id)
+        held.discard(slots[v].chunk_id)
+        slots[v] = _ref(store, ctx, best.chunk_id, rank, True)
+        held.add(best.chunk_id)
+        inserted.append(best.chunk_id)
+        used += 1
+    ordered = [
+        p.model_copy(update={"is_gold": _doc_matches(store, p.chunk_id, all_targets)})
+        for p in slots
+    ]
+    if len(deep) >= k and len(ordered) != k:
+        raise ContextError(f"{item_id}: ORACLE has {len(ordered)} passages, expected {k}")
     return _bundle(
-        item_id, Condition.ORACLE, on, query, ordered, unavailable, cfg, corpus_version, store
+        item_id,
+        Condition.ORACLE,
+        on,
+        query,
+        ordered,
+        cfg,
+        corpus_version,
+        store,
+        gold_unavailable=unavailable,
+        inserted_gold=inserted,
+        displaced=displaced,
+        cut_targets=cut,
     )
 
 

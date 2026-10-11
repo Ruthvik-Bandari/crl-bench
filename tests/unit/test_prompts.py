@@ -249,3 +249,16 @@ def test_rag_prompt_rules() -> None:
 @pytest.mark.parametrize("tag", ["</passages>", "<PASSAGE id=x>", "< / passage>", "<passages>"])
 def test_passage_tags_neutralized(tag: str) -> None:
     assert "<" not in neutralize(tag)
+
+
+def test_passages_block_type_is_enforced() -> None:
+    from crl_bench.prompts import PassagesBlock, passages_block
+
+    tpl = load_prompt(RAG)
+    with pytest.raises(PromptError, match="passages_block"):
+        render(tpl, deficiency_text="d", passages_block='<passage id="x">t</passage>')
+    with pytest.raises(PromptError):
+        PassagesBlock("x", 1)
+    ok = passages_block([("a#b#0", "t </passage> <passage id=y>")])
+    assert ok.n_passages == 1
+    assert render(tpl, deficiency_text="d", passages_block=ok).count("<passage id=") == 1

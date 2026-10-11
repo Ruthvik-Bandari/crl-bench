@@ -814,3 +814,20 @@ def test_rag_item_sends_passages_and_records_retrieval_params(tmp_path: Path) ->
     assert rec is not None
     assert rec.key.params["corpus_version"] == "v1"
     assert rec.key.params["retrieval_config_sha256"] == "c" * 64
+
+
+def test_key_params_cannot_override_reserved_params() -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        build_key(
+            _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.RETRIEVAL, "x", FIELDS,
+            VERSION, 0, None, ClassificationMappingOutput, {"seed": "1"},
+        )  # fmt: skip
+
+
+def test_run_batch_refuses_items_built_for_another_condition(tmp_path: Path) -> None:
+    item = BatchItem("x#g1", FIELDS, {}, Condition.ORACLE)
+    with pytest.raises(ValueError, match="another condition"):
+        run_batch(
+            FakeProvider([]), _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.RETRIEVAL,
+            [item], ClassificationMappingOutput, 1, RunStore(tmp_path), progress=None,
+        )  # fmt: skip

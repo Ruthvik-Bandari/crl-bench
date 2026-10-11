@@ -924,8 +924,15 @@ class ContextBundle(_Model):
     passages: list[PassageRef]
     order_seed: Sha256  # sha256 of the item id; the same permutation rule in both conditions
     corpus_version: NonEmptyStr
-    retrieval_config_sha256: Sha256
+    chunk_manifest_sha256: Sha256 | None = None  # the store's chunk manifest; None: synthetic
+    retrieval_config_sha256: Sha256  # context-relevant config sections only
     gold_unavailable: list[str] = Field(default_factory=list)  # gold targets with no eligible chunk
+    # ORACLE (R6): chunks inserted for uncovered gold, the passages they displaced, gold targets
+    # not applied (beyond max_gold, or nothing non-gold left to displace), approx token total.
+    inserted_gold: list[str] = Field(default_factory=list)
+    displaced: list[str] = Field(default_factory=list)
+    cut_targets: list[str] = Field(default_factory=list)
+    passage_tokens: int = Field(default=0, ge=0)
 
     @property
     def passage_ids(self) -> list[str]:

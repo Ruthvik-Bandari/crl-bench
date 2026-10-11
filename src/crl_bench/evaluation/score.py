@@ -10,10 +10,10 @@ pass@1, accuracy and ECE are measured on the same samples (D-015 item 3).
 
 T1 (RQ1). ``t1_match`` per (letter, trial) sample; counts are pooled to micro precision, recall
 and F1 (a failed or abstaining sample predicts nothing). Quote tiers are counted over all
-predicted quotes. D-010 request coverage: the share of gold FDA_REQUEST spans covered by any
-predicted deficiency's ``fda_requests`` among the matched predicted deficiencies of the same
-letter; covered means at least 0.8 of the gold span's tokens (casefolded, whitespace-split) occur
-in one predicted request. APPROXIMATE (token containment, not semantics).
+predicted quotes. D-010 request coverage, per MATCHED PAIR: for each matched (gold, predicted)
+deficiency pair, a gold FDA_REQUEST span is covered when at least 0.8 of its tokens (casefolded,
+punctuation stripped) occur in one ``fda_requests`` entry of that predicted deficiency; the
+denominator is all gold requests. APPROXIMATE (token containment, not semantics).
 
 T2 (RQ2), gold-input items ``<letter>#g<idx>``. Accuracy and macro-F1 exclude UNREADABLE gold
 items (codebook v1.3). Correct means ``primary_category`` equals the gold primary. A model
@@ -21,19 +21,22 @@ abstention (``abstain_reason`` set) or a failed sample on a readable item is inc
 abstention on an UNREADABLE item is a correct abstention. Abstention precision = abstentions on
 UNREADABLE items / all abstentions; recall = abstentions on UNREADABLE items / UNREADABLE items
 (every sample of an UNREADABLE item). Macro-F1 averages F1 over the categories that occur in the
-gold or among the predictions of the readable samples. ECE uses 10 equal-width confidence bins
-([0, 0.1) ... [0.9, 1.0]) over answered readable samples (abstentions, failures and UNREADABLE
-items excluded). Risk-coverage sorts the same samples by confidence descending (ties: item id,
-trial) and reports the error rate of the top ceil(c N) at c = 0.2 ... 1.0; AURC is the mean over
-k = 1..N of the error rate of the top k. The secondary category is reported as a secondary-match
-rate (equal to the gold secondary, both absent counting as equal) over the same samples; it is not
-part of accuracy.
+gold or among the predictions of the readable samples (the class set varies per bootstrap
+resample). ECE uses 10 equal-width confidence bins ([0, 0.1], (0.1, 0.2] ... (0.9, 1.0], Guo et
+al. 2017) over answered readable samples (abstentions, failures and UNREADABLE items excluded).
+Risk-coverage sorts the same samples by confidence descending and reports the error rate of the
+top ceil(c N) at c = 0.2 ... 1.0; AURC is the mean over k = 1..N of the error rate of the top k.
+Within a block of equal confidences the risk is the expectation under random tie-breaking (the
+block's error rate applies to its share of the top k). The secondary category is reported as a
+secondary-match rate (equal to the gold secondary, both absent counting as equal) over the same
+samples; it is not part of accuracy.
 
 T3 (RQ3). Each predicted reference string is resolved with ``resolve_all`` (``resolve_text`` for a
 bare title) on the letter date. Gold targets are the targets of the gold references whose status
 is resolved or ambiguous. A predicted reference offers its resolved targets, and for an ICH code
 without a revision (ambiguous) its code. Hit@1 / Hit@3 (document level): a hit when any of the
-first k predicted references offers a target that matches a gold target. Matching: CFR is
+first k resolved CITATIONS (in order within a reference string and across strings; an
+unresolved string contributes none) is a target that matches a gold target. Matching: CFR is
 hierarchical (a predicted section matches the gold part or the same section; a predicted part
 matches only the gold part), ICH matches at code level when either side lacks a revision and
 exactly otherwise, guidance and statute targets match exactly. Section-level Hit@3 is CFR only,
@@ -79,7 +82,6 @@ from crl_bench.evaluation.agreement import (
     _f,
     cluster_bootstrap,
 )
-from crl_bench.evaluation.pilot import _tokens
 from crl_bench.evaluation.t1 import T1Match, t1_match
 from crl_bench.pilot_refs import resolve_reference_string, shown_status
 from crl_bench.prompts import load_prompt
@@ -232,6 +234,11 @@ class T1Sample:
     n_req_covered: int
 
 
+def _tokens(text: str) -> set[str]:
+    """Casefolded word tokens, punctuation stripped (local to scoring; the pilot's differs)."""
+    return set(re.findall(r"\w+", text.casefold()))
+
+
 def _request_covered(gold_request: str, predicted: Sequence[str]) -> bool:
     g = _tokens(gold_request)
     if not g:
@@ -249,9 +256,12 @@ def t1_sample(
     """Score one (letter, trial); ``output`` None is a failed sample that predicts nothing."""
     preds = [] if output is None else list(output.deficiencies)
     m: T1Match = t1_match(gold.deficiencies, preds, text)
-    matched_requests = [r for pair in m.matched for r in preds[pair.pred_idx].fda_requests]
-    gold_requests = [r.quote for d in gold.deficiencies for r in d.fda_requests]
-    covered = sum(_request_covered(r, matched_requests) for r in gold_requests)
+    gold_requests = sum(len(d.fda_requests) for d in gold.deficiencies)
+    covered = sum(
+        _request_covered(req.quote, preds[pair.pred_idx].fda_requests)
+        for pair in m.matched
+        for req in gold.deficiencies[pair.gold_idx].fda_requests
+    )
     return T1Sample(
         gold.letter_id,
         family,
@@ -261,7 +271,7 @@ def t1_sample(
         len(m.matched),
         tuple(m.pred_tiers),
         len(m.tier3_matches),
-        len(gold_requests),
+        gold_requests,
         covered,
     )
 
@@ -385,7 +395,7 @@ def ece(samples: Sequence[T2Sample]) -> float | None:
     bins: dict[int, list[T2Sample]] = defaultdict(list)
     for s in ans:
         conf = s.confidence or 0.0
-        bins[min(round(conf * 1_000_000) // 100_000, ECE_BINS - 1)].append(s)
+        bins[max(0, -(-round(conf * 1_000_000) // 100_000) - 1)].append(s)  # (lo, hi]; 0 in bin 0
     total = 0.0
     for members in bins.values():
         acc = sum(s.correct for s in members) / len(members)
@@ -394,33 +404,41 @@ def ece(samples: Sequence[T2Sample]) -> float | None:
     return total
 
 
-def _by_confidence(samples: Sequence[T2Sample]) -> list[T2Sample]:
-    return sorted(_confident(samples), key=lambda s: (-(s.confidence or 0.0), s.item_id, s.trial))
-
-
-def risk_coverage(samples: Sequence[T2Sample]) -> dict[int, float] | None:
-    """Error rate of the most confident ceil(c N) samples, c in percent."""
-    ordered = _by_confidence(samples)
-    n = len(ordered)
-    if n == 0:
-        return None
-    out: dict[int, float] = {}
-    for pct in COVERAGES:
-        k = max(1, -(-n * pct // 100))
-        out[pct] = sum(not s.correct for s in ordered[:k]) / k
+def _expected_errors(samples: Sequence[T2Sample]) -> list[float]:
+    """Expected number of errors among the top k, k = 1..N, under random tie-breaking: inside a
+    block of equal confidence the block's error rate applies to its share of the top k."""
+    ordered = sorted(_confident(samples), key=lambda s: -(s.confidence or 0.0))
+    out: list[float] = []
+    errors_before = 0
+    pos = 0
+    while pos < len(ordered):
+        end = pos
+        while end < len(ordered) and ordered[end].confidence == ordered[pos].confidence:
+            end += 1
+        block_errors = sum(not s.correct for s in ordered[pos:end])
+        size = end - pos
+        out += [errors_before + j * block_errors / size for j in range(1, size + 1)]
+        errors_before += block_errors
+        pos = end
     return out
 
 
-def aurc(samples: Sequence[T2Sample]) -> float | None:
-    ordered = _by_confidence(samples)
-    if not ordered:
+def risk_coverage(samples: Sequence[T2Sample]) -> dict[int, float] | None:
+    """Expected error rate of the most confident ceil(c N) samples, c in percent."""
+    errs = _expected_errors(samples)
+    n = len(errs)
+    if n == 0:
         return None
-    errors = 0
-    total = 0.0
-    for k, s in enumerate(ordered, 1):
-        errors += not s.correct
-        total += errors / k
-    return total / len(ordered)
+    return {
+        pct: errs[max(1, -(-n * pct // 100)) - 1] / max(1, -(-n * pct // 100)) for pct in COVERAGES
+    }
+
+
+def aurc(samples: Sequence[T2Sample]) -> float | None:
+    errs = _expected_errors(samples)
+    if not errs:
+        return None
+    return sum(e / k for k, e in enumerate(errs, 1)) / len(errs)
 
 
 # --- T3 ------------------------------------------------------------------------------------
@@ -454,16 +472,16 @@ def _cfr_sections(targets: Sequence[str] | frozenset[str]) -> frozenset[str]:
     return frozenset(c[1] for t in targets if (c := _split_cfr(t)) is not None and c[1])
 
 
-def offered_targets(found: Sequence[ResolvedReference]) -> frozenset[str]:
-    """What a predicted reference string can hit: resolved targets; an ICH code that is
-    ambiguous only because the model omitted the revision offers its bare code."""
-    out: set[str] = set()
+def offered_targets(found: Sequence[ResolvedReference]) -> tuple[str, ...]:
+    """The citations a predicted reference string yields, in order: resolved targets; an ICH code
+    that is ambiguous only because the model omitted the revision yields its bare code."""
+    out: list[str] = []
     for r in found:
         if r.status.value == "resolved":
-            out.update(r.targets)
+            out += r.targets
         elif r.status.value == "ambiguous" and r.ref.kind == "ich":
-            out.update(t.split("(")[0] for t in r.targets)
-    return frozenset(out)
+            out += [t.split("(")[0] for t in r.targets]
+    return tuple(dict.fromkeys(out))
 
 
 @dataclass(frozen=True)
@@ -481,7 +499,7 @@ class T3Sample:
     trial: int
     gold_targets: frozenset[str]
     gold_chosen_targets: frozenset[str]
-    offers: tuple[frozenset[str], ...]  # per predicted reference, in order
+    offers: tuple[tuple[str, ...], ...]  # per predicted reference string: its citations, in order
     rows: tuple[RefRowLite, ...]
     n_refs: int
     n_fabricated_refs: int  # references with a non-empty citation_ids
@@ -505,7 +523,7 @@ def t3_sample(
     letter_date: date | None,
     catalogs: Catalogs,
 ) -> T3Sample:
-    offers: list[frozenset[str]] = []
+    offers: list[tuple[str, ...]] = []
     rows: list[RefRowLite] = []
     n_fab_refs = n_fab_ids = 0
     refs = [] if out is None else out.references
@@ -533,12 +551,17 @@ def t3_sample(
     )
 
 
+def _ranked(s: T3Sample) -> list[str]:
+    """Resolved citations in order, within each reference string and across strings."""
+    return [t for offer in s.offers for t in offer]
+
+
 def hit_at_k(s: T3Sample, k: int, *, chosen_only: bool = False) -> bool | None:
     """Document-level Hit@k; None when the item has no (annotator_chosen) gold target."""
     gold = s.gold_chosen_targets if chosen_only else s.gold_targets
     if not gold:
         return None
-    return any(targets_match(p, g) for offer in s.offers[:k] for p in offer for g in gold)
+    return any(targets_match(p, g) for p in _ranked(s)[:k] for g in gold)
 
 
 def section_hit_at_k(s: T3Sample, k: int, *, chosen_only: bool = False) -> bool | None:
@@ -546,7 +569,7 @@ def section_hit_at_k(s: T3Sample, k: int, *, chosen_only: bool = False) -> bool 
     gold = _cfr_sections(s.gold_chosen_targets if chosen_only else s.gold_targets)
     if not gold:
         return None
-    return any(_cfr_sections(offer) & gold for offer in s.offers[:k])
+    return bool(_cfr_sections(_ranked(s)[:k]) & gold)
 
 
 def hit_rate(
@@ -603,31 +626,34 @@ def _trial_key(key: RunKey, trial: int) -> RunKey:
     return key.model_copy(update={"params": params, "trial_id": trial})
 
 
+def _trial_ids(records: Sequence[RunRecord], trials: int | None) -> list[int]:
+    """The one trial rule: ``trials`` (0..trials-1) or the distinct trial ids present."""
+    return list(range(trials)) if trials is not None else sorted({r.key.trial_id for r in records})
+
+
 def rq4_groups(
     records: Sequence[RunRecord], cache: ResponseCache, trials: int | None = None
 ) -> tuple[list[list[RunRecord]], int, list[MissingRun]]:
     """Complete groups (sorted by trial), the trial count k, and the missing runs of the rest.
 
-    k is ``trials`` or the largest trial count of any group. Completeness is decided by
+    k is ``trials`` or the number of distinct trial ids present. Completeness is decided by
     ``missing_runs`` on the exact cache key of every expected trial.
     """
     groups: dict[tuple[str, ...], dict[int, RunRecord]] = defaultdict(dict)
     for r in records:
         groups[group_key(r.key)][r.key.trial_id] = r
-    k = trials if trials is not None else max((len(g) for g in groups.values()), default=0)
+    ids = _trial_ids(records, trials)
+    k = len(ids)
     expected = {
-        gk: [_trial_key(next(iter(g.values())).key, t) for t in range(k)]
-        for gk, g in groups.items()
+        gk: [_trial_key(next(iter(g.values())).key, t) for t in ids] for gk, g in groups.items()
     }
     gaps = missing_runs([key for keys in expected.values() for key in keys], cache)
     missing_keys = {(m.item_id, m.trial) for m in gaps}
     complete = [
-        [groups[gk][t] for t in range(k)]
+        [groups[gk][t] for t in ids]
         for gk in sorted(groups)
         if k > 0
-        and all(
-            t in groups[gk] and (groups[gk][t].key.item_id, t) not in missing_keys for t in range(k)
-        )
+        and all(t in groups[gk] and (groups[gk][t].key.item_id, t) not in missing_keys for t in ids)
     ]
     return complete, k, gaps
 
@@ -671,6 +697,16 @@ def rq4_independence(items: Sequence[Rq4Item]) -> float | None:
     if p is None or not rs:
         return None
     return p ** len(rs[0].correct)
+
+
+def rq4_buckets(items: Sequence[Rq4Item]) -> list[tuple[int, int, float | None]]:
+    """(number of correct trials, items, mean pairwise agreement) for every count 0..k."""
+    rs = [i for i in items if not i.unreadable]
+    k = max((len(i.correct) for i in rs), default=0)
+    return [
+        (n, len(b := [i for i in rs if sum(i.correct) == n]), rq4_agreement(b))
+        for n in range(k + 1)
+    ]
 
 
 def rq4_agreement(items: Sequence[Rq4Item]) -> float | None:
@@ -750,8 +786,8 @@ def _t1_section(samples: Sequence[T1Sample], n_resamples: int) -> list[str]:
     out.append(f"- matches resting on a tier-3 location: {sum(s.n_tier3_match for s in samples)}")
     out.append(
         _line(
-            "D-010 request coverage (APPROXIMATE: token containment >= 0.8 against any matched "
-            "predicted deficiency's fda_requests in the letter)",
+            "D-010 request coverage (APPROXIMATE: per matched pair, token containment >= 0.8 "
+            "against that predicted deficiency's fda_requests; denominator all gold requests)",
             request_coverage(samples),
             _boot(samples, fam, request_coverage, n_resamples),
         )
@@ -777,6 +813,10 @@ def _t2_section(samples: Sequence[T2Sample], n_resamples: int) -> list[str]:
     out.append("")
     out.append(_line("accuracy", accuracy(samples), _boot(samples, fam, accuracy, n_resamples)))
     out.append(_line("macro-F1", macro_f1(samples), _boot(samples, fam, macro_f1, n_resamples)))
+    out.append(
+        "  - the macro-F1 class set (categories in gold or predictions) varies per bootstrap "
+        "resample, so its CI is approximate"
+    )
     out.append(
         _line(
             f"ECE ({ECE_BINS} equal-width bins; answered readable samples)",
@@ -804,7 +844,9 @@ def _t2_section(samples: Sequence[T2Sample], n_resamples: int) -> list[str]:
     rc = risk_coverage(samples)
     out.append(
         f"- risk-coverage over {len(_confident(samples))} answered readable samples "
-        "(error rate of the most confident fraction):"
+        f"(answered fraction {_fmt(_ratio(len(_confident(samples)), n_read))} of {n_read} "
+        "readable samples; expected error rate of the most confident fraction, ties averaged "
+        "over random tie-breaking):"
     )
     out += ["", "| coverage | error |", "|---|---|"]
     out += [f"| {pct / 100:.1f} | {_fmt(None if rc is None else rc[pct])} |" for pct in COVERAGES]
@@ -820,6 +862,13 @@ def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -
 
     out = ["## T3 guidance mapping (RQ3)", ""]
     out.append(f"{len(samples)} samples; references resolved on each letter's date.")
+    out.append(
+        "Hit@k ranks resolved citations in order, within each reference string and across "
+        "strings, and takes the first k citations; an unresolved string contributes none. So "
+        'Hit@3 is not "any of the (at most 3) reference strings": a string that packs several '
+        "citations uses several ranks. Eligible samples include UNREADABLE items, abstained and "
+        "failed samples (eligible misses)."
+    )
     out.append("")
     views: list[tuple[str, Callable[[T3Sample], bool | None]]] = [
         ("document-level Hit@1", lambda s: hit_at_k(s, 1)),
@@ -942,10 +991,20 @@ def _rq4_section(
         for group in complete
         for rec in group
     ]
-    out.append(
-        f"- accuracy and ECE on the same {len(same)} complete-group samples: "
-        f"accuracy {_f(accuracy(same))}, ECE {_f(ece(same))}"
-    )
+    out.append(f"- accuracy and ECE on the same {len(same)} complete-group samples:")
+    for name, fn in (("accuracy", accuracy), ("ECE", ece)):
+        out.append("  " + _line(name, fn(same), _boot(same, lambda t: t.family, fn, n_resamples)))
+    if k >= 2:
+        out += [
+            "",
+            "Items by number of correct trials (readable items; mean pairwise agreement of "
+            "primary_category within the bucket; D-004 per-item disagreement against accuracy):",
+            "",
+            "| correct trials | items | mean pairwise agreement |",
+            "|---|---|---|",
+        ]
+        for n_ok, count, agree in rq4_buckets(items):
+            out.append(f"| {n_ok} of {k} | {count} | {_fmt(agree)} |")
     out.append("")
     return out
 
@@ -989,9 +1048,9 @@ def render_score(
         date_ = letters[item.letter_id].letter_date
         t3_samples.append(t3_sample(item, rec.key.trial_id, parsed, date_, catalogs))
 
-    seen = sorted({r.key.trial_id for r in (*t1_records, *t23_records)})
-    k_expected = expected_trials if expected_trials is not None else (seen[-1] + 1 if seen else 0)
-    expected = _expected(setup, golds, items, letters, k_expected)
+    trial_ids = _trial_ids((*t1_records, *t23_records), expected_trials)
+    k_expected = len(trial_ids)
+    expected = _expected(setup, golds, items, letters, trial_ids)
     gaps = missing_runs(expected, cache)
     by_reason = Counter(m.reason for m in gaps)
     n_def = sum(len(g.deficiencies) for g in golds)
@@ -1044,7 +1103,7 @@ def _expected(
     golds: Sequence[GoldLetter],
     items: Sequence[GoldItem],
     letters: Mapping[str, LetterInfo],
-    trials: int,
+    trials: Sequence[int],
 ) -> list[ExpectedRun]:
     from crl_bench.hashing import canonical_json, sha256_text
     from crl_bench.runs.runner import deficiency_item
@@ -1062,7 +1121,7 @@ def _expected(
             sha256_text(canonical_json({"letter_text": letters[g.letter_id].text})),
         )
         for g in golds
-        for t in range(trials)
+        for t in trials
     ]
     for it in items:
         fields = deficiency_item(it.item_id, it.deficiency.quote).fields
@@ -1078,7 +1137,7 @@ def _expected(
                 setup.t23_prompt_sha256,
                 sha,
             )
-            for t in range(trials)
+            for t in trials
         ]
     return out
 
@@ -1121,6 +1180,11 @@ def run_score(
             LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()
         )
     }
+    unknown = sorted(
+        g.letter_id for g in golds if g.letter_id not in family_of or g.letter_id not in canonical
+    )
+    if unknown:
+        raise ScoreError(f"gold letters without a manifest row or canonical text: {unknown[:3]}")
     letters = {
         g.letter_id: LetterInfo(
             canonical[g.letter_id].letter.text,

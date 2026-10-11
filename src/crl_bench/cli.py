@@ -944,8 +944,6 @@ def score_command(
         CacheError,
         CatalogsMissingError,
         FileNotFoundError,
-        KeyError,
-        ValueError,
     ) as exc:
         _fail(exc, "score")
     atomic_write_text(out, report)

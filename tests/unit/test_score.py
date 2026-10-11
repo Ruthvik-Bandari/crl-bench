@@ -34,6 +34,7 @@ from crl_bench.evaluation.score import (
     request_coverage,
     risk_coverage,
     rq4_agreement,
+    rq4_buckets,
     rq4_groups,
     rq4_independence,
     rq4_pass_at_1,
@@ -104,9 +105,9 @@ def s2(
 
 
 def test_ece_hand_computed_ten_bin_example() -> None:
-    # bin 9 [0.9, 1.0]: conf .95 x2, one correct  -> 2/4 * |0.5 - 0.95| = 0.225
-    # bin 5 [0.5, 0.6): conf .55, correct         -> 1/4 * |1.0 - 0.55| = 0.1125
-    # bin 0 [0.0, 0.1): conf .05, wrong           -> 1/4 * |0.0 - 0.05| = 0.0125
+    # bin 9 (0.9, 1.0]: conf .95 x2, one correct  -> 2/4 * |0.5 - 0.95| = 0.225
+    # bin 5 (0.5, 0.6]: conf .55, correct         -> 1/4 * |1.0 - 0.55| = 0.1125
+    # bin 0 [0.0, 0.1]: conf .05, wrong           -> 1/4 * |0.0 - 0.05| = 0.0125
     samples = [
         s2(1, conf=0.95),
         s2(2, pred=CE, conf=0.95),
@@ -116,11 +117,13 @@ def test_ece_hand_computed_ten_bin_example() -> None:
     assert ece(samples) == pytest.approx(0.35)
 
 
-def test_ece_bin_edges_and_confidence_one() -> None:
-    # 0.3 belongs to [0.3, 0.4) with 0.35: bin acc 0.5, conf 0.325 -> 0.175 (a split would differ)
-    assert ece([s2(1, conf=0.3), s2(2, pred=CE, conf=0.35)]) == pytest.approx(0.175)
-    # conf 1.0 lands in the last bin together with 0.9: acc .5, conf .95 -> .45
+def test_ece_bins_are_lo_exclusive_hi_inclusive() -> None:
+    # 0.3 is in (0.2, 0.3], 0.35 in (0.3, 0.4]: two bins, 1/2 * 0.7 + 1/2 * 0.35 = 0.525
+    assert ece([s2(1, conf=0.3), s2(2, pred=CE, conf=0.35)]) == pytest.approx(0.525)
+    # 0.9 in (0.8, 0.9] (wrong: 0.9), 1.0 in (0.9, 1.0] (right: 0): 1/2 * 0.9 = 0.45
     assert ece([s2(1, conf=1.0), s2(2, pred=CE, conf=0.9)]) == pytest.approx(0.45)
+    # 0.0 and 0.1 share the first bin [0, 0.1]: acc 0.5, conf 0.05 -> 0.45
+    assert ece([s2(1, conf=0.0), s2(2, pred=CE, conf=0.1)]) == pytest.approx(0.45)
 
 
 def test_ece_excludes_abstentions_unreadable_and_failures() -> None:
@@ -233,7 +236,7 @@ def sample3(
         0,
         frozenset(gold),
         frozenset(chosen or set()),
-        tuple(frozenset(o) for o in offers),
+        tuple(tuple(sorted(o)) for o in offers),
         tuple(rows or []),
         len(offers),
         0,
@@ -282,14 +285,14 @@ def _resolved(kind: str, status: CitationStatus, targets: list[str]) -> Resolved
 
 def test_offered_targets_ambiguous_ich_offers_bare_code_only() -> None:
     amb_ich = _resolved("ich", CitationStatus.AMBIGUOUS, ["Q1A(R1)", "Q1A(R2)"])
-    assert offered_targets([amb_ich]) == frozenset({"Q1A"})
+    assert offered_targets([amb_ich]) == ("Q1A",)
     assert hit_at_k(sample3([set(offered_targets([amb_ich]))], {"Q1A(R2)"}), 1) is True
-    assert offered_targets([_resolved("fda_guidance", CitationStatus.AMBIGUOUS, ["g1", "g2"])]) == (
-        frozenset()
+    assert (
+        offered_targets([_resolved("fda_guidance", CitationStatus.AMBIGUOUS, ["g1", "g2"])]) == ()
     )
-    assert offered_targets([_resolved("cfr", CitationStatus.UNRESOLVED, [])]) == frozenset()
+    assert offered_targets([_resolved("cfr", CitationStatus.UNRESOLVED, [])]) == ()
     res = _resolved("cfr", CitationStatus.RESOLVED, ["21 CFR 211.68"])
-    assert offered_targets([res]) == frozenset({"21 CFR 211.68"})
+    assert offered_targets([res]) == ("21 CFR 211.68",)
 
 
 def test_nonexistent_rate_is_verified_invalid_over_all_rows() -> None:
@@ -678,7 +681,7 @@ def test_t3_sample_resolves_on_the_letter_date(real_catalogs: Catalogs) -> None:
     )
     s = t3_sample(item, 0, out, date(2020, 1, 1), real_catalogs)
     assert s.gold_targets == frozenset({"21 CFR 211.68"})
-    assert s.offers[0] == frozenset({"21 CFR 211.68"})
+    assert s.offers[0] == ("21 CFR 211.68",)
     assert hit_at_k(s, 1) is True
     by_kind = {(r.kind, r.status) for r in s.rows}
     assert ("cfr", "resolved") in by_kind
@@ -811,3 +814,126 @@ def test_smoke_pilot_cache_scores_p_r_equal_one() -> None:
         samples.append(t1_sample(gold, "fam", 0, text, out))
     assert samples
     assert t1_prf(samples) == (1.0, 1.0, 1.0)
+
+
+# --- round 1 fixes -------------------------------------------------------------------------
+
+
+def test_aurc_is_tie_averaged_not_order_dependent() -> None:
+    # 4 samples at 0.9, 2 errors: any order is equally likely, risk(k) = 0.5 for every k
+    for order in ([True, True, False, False], [False, False, True, True]):
+        samples = [s2(i, pred=PQ if ok else CE, conf=0.9) for i, ok in enumerate(order)]
+        assert aurc(samples) == pytest.approx(0.5)
+        rc = risk_coverage(samples)
+        assert rc is not None
+        assert all(v == pytest.approx(0.5) for v in rc.values())
+
+
+def test_tie_block_after_a_confident_sample() -> None:
+    # top sample right at 0.95; a block of 2 at 0.5 with 1 error
+    # errors(k): k=1 -> 0; k=2 -> 0.5; k=3 -> 1; AURC = (0 + 0.25 + 1/3) / 3
+    samples = [s2(1, conf=0.95), s2(2, conf=0.5), s2(3, pred=CE, conf=0.5)]
+    assert aurc(samples) == pytest.approx((0 + 0.25 + 1 / 3) / 3)
+
+
+def test_hit_at_1_packed_string_cannot_hide_behind_rank_one() -> None:
+    # one string packs 6 citations; the gold one is 5th: not a Hit@1 or Hit@3 (it was before)
+    packed = ["a", "b", "c", "d", "gold", "f"]
+    s = T3Sample(
+        "crl-1#g1",
+        "crl-1",
+        "fam-1",
+        0,
+        frozenset({"gold"}),
+        frozenset(),
+        (tuple(packed),),
+        (),
+        1,
+        0,
+        0,
+    )
+    assert hit_at_k(s, 1) is False
+    assert hit_at_k(s, 3) is False
+    assert hit_at_k(s, 5) is True
+    # across strings the order continues: second string's first citation is rank 3
+    s2_ = T3Sample(
+        "crl-1#g1",
+        "crl-1",
+        "fam-1",
+        0,
+        frozenset({"gold"}),
+        frozenset(),
+        (("a", "b"), ("gold",)),
+        (),
+        2,
+        0,
+        0,
+    )
+    assert hit_at_k(s2_, 2) is False
+    assert hit_at_k(s2_, 3) is True
+
+
+def test_request_coverage_is_per_matched_pair_not_per_letter() -> None:
+    gold = _gold_letter()  # R1 belongs to deficiency 1, R2 to deficiency 2
+    # deficiency 1's prediction carries R2's wording and vice versa: per letter both would be
+    # covered; per matched pair neither is.
+    out = ExtractionOutput.model_validate(
+        {
+            "deficiencies": [
+                {"quote": Q1, "summary": "s", "fda_requests": [R2]},
+                {"quote": Q2, "summary": "s", "fda_requests": [R1]},
+            ]
+        }
+    )
+    sample = t1_sample(gold, "f", 0, TEXT, out)
+    assert sample.n_match == 2
+    assert request_coverage([sample]) == 0.0
+
+
+def test_request_tokens_ignore_punctuation() -> None:
+    gold = _gold_letter()
+    out = ExtractionOutput.model_validate(
+        {
+            "deficiencies": [
+                {"quote": Q1, "summary": "s", "fda_requests": ["Provide twelve months, of data!"]}
+            ]
+        }
+    )
+    # "data." vs "data!" and "months," would differ under whitespace-only tokens
+    assert request_coverage([t1_sample(gold, "f", 0, TEXT, out)]) == 0.5
+
+
+def test_rq4_buckets_by_correct_trials_hand_computed() -> None:
+    def it(n: int, correct: str, labels: str) -> Rq4Item:
+        return Rq4Item(f"i{n}", f"f{n}", False, tuple(c == "T" for c in correct), tuple(labels))
+
+    items = [it(1, "TTT", "xxx"), it(2, "TTT", "xxy"), it(3, "TFT", "xyx"), it(4, "FFF", "abc")]
+    assert rq4_buckets(items) == [
+        (0, 1, 0.0),
+        (1, 0, None),
+        (2, 1, pytest.approx(1 / 3)),
+        (3, 2, pytest.approx((1 + 1 / 3) / 2)),
+    ]
+
+
+def test_trial_count_is_distinct_trial_ids_present(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path / "cache")
+    recs = [_record("crl-a#g1", 0, _t23()), _record("crl-a#g1", 2, _t23())]
+    for r in recs:
+        cache.put(r)
+    complete, k, gaps = rq4_groups(recs, cache)
+    assert k == 2  # ids {0, 2}: two trials, not max id + 1
+    assert len(complete) == 1
+    assert gaps == []
+
+
+def test_report_has_rq4_bucket_table_and_answered_fraction(
+    tmp_path: Path, real_catalogs: Catalogs
+) -> None:
+    golds, letters, cache, t1, t23 = _world(tmp_path)
+    report = render_score(_setup(), golds, letters, t1, t23, cache, real_catalogs, n_resamples=20)
+    assert "| 2 of 2 | 4 | 1.000 |" in report
+    assert "| 0 of 2 | 0 | n/a |" in report
+    assert "answered fraction 1.000 of 8 readable samples" in report
+    assert "ranks resolved citations in order" in report
+    assert "95% CI" in report.split("complete-group samples:")[1]

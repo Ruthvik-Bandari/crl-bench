@@ -534,21 +534,24 @@ headline number; the module docstring states the same rules.
    seed and trial), and when `--split dev` is asked to be a headline (`--headline`). A dev report
    begins with the banner "DEV — not a headline result". The report holds aggregates only: no
    text, no quotes, no per-item labels; there are no timestamps, so the output is deterministic.
-   Only gold letters are scored (D-016 item 6: no gold-dependent number on unannotated letters).
+   Only gold letters are scored; gold-free metrics on test-unannotated letters (item 6) are not
+   implemented in PR 5 (open item).
 2. **Samples.** One run record of one (item, trial) is one sample, pooled over the trials present,
    so pass@1, accuracy and ECE are measured on the same samples (D-015 item 3). An `error` record
    is a missing sample, listed through `missing_runs` and never scored. A `format_failure` or
    `refusal` is a sample that counts as wrong (D-015 item 4), has no confidence and predicts
-   nothing.
+   nothing. One trial rule everywhere: the trials are the distinct trial ids present in the
+   records (or 0..N-1 with `--trials N`).
 3. **T1.** `t1_match` per (letter, trial): predicted quotes are located with the quote matcher,
    page furniture is stripped from the gold span and the located prediction (codebook v1.3), IoU on
    the remaining characters >= 0.5 with a symmetric 3x length bound, one-to-one, greedy. Counts
    are pooled to micro precision, recall and F1. The quote tier distribution is counted over all
    predicted quotes (1, 2, 2h verbatim; 3 near-verbatim; 0 not located), with the number of matches
-   resting on a tier-3 location. **Request coverage (D-010, APPROXIMATE):** the share of gold
-   FDA_REQUEST spans covered by the `fda_requests` of any matched predicted deficiency in the same
-   letter; covered means at least 0.8 of the gold span's tokens (casefolded, whitespace-split)
-   occur in one predicted request (token-set containment, not semantics).
+   resting on a tier-3 location. **Request coverage (D-010, APPROXIMATE), per matched pair:**
+   for each matched (gold, predicted) deficiency pair, a gold FDA_REQUEST span is covered when at
+   least 0.8 of its tokens (casefolded, punctuation stripped) occur in one `fda_requests` entry of
+   that predicted deficiency; the denominator is all gold requests (token containment, not
+   semantics).
 4. **T2** on the gold-input condition (`#g` items). Accuracy and macro-F1 exclude UNREADABLE gold
    items (codebook v1.3); those items are the abstention items. Correct means `primary_category`
    equals the gold primary. A model abstention (`abstain_reason` set) on an UNREADABLE item is a
@@ -556,20 +559,28 @@ headline number; the module docstring states the same rules.
    is incorrect). Abstention precision = abstentions on UNREADABLE items / all abstentions; recall
    = abstentions on UNREADABLE items / all samples of UNREADABLE items. Macro-F1 averages F1 over
    the categories occurring in the gold or among the predictions of the readable samples (zero F1
-   when no true positive). **ECE** uses 10 equal-width bins on confidence ([0, 0.1) ... [0.9, 1.0],
-   confidence 1.0 in the last bin) over answered readable samples; abstentions, failures and
+   when no true positive; the class set varies per bootstrap resample, so its CI is
+   approximate). **ECE** uses 10 equal-width bins on confidence, lower-exclusive and
+   upper-inclusive (first bin [0, 0.1], then (0.1, 0.2] ... (0.9, 1.0]; Guo et al. 2017) over answered readable samples; abstentions, failures and
    UNREADABLE items are excluded. **Risk-coverage** sorts the same samples by confidence
-   descending (ties by item id, then trial) and reports the error rate of the most confident
-   ceil(c N) samples at coverage c = 0.2, 0.4, 0.6, 0.8, 1.0; **AURC** is the mean over k = 1..N of
-   the error rate of the top k. The secondary category is reported as a **secondary-match rate**
+   descending and reports the expected error rate of the most confident ceil(c N) samples at coverage c = 0.2, 0.4, 0.6, 0.8, 1.0; **AURC** is the mean over k = 1..N of
+   the error rate of the top k. Within a block of equal confidences the risk is the expectation
+   under random tie-breaking (the block's error rate applies to its share of the top k), so the
+   result does not depend on item order; the answered fraction is printed beside the table. The
+   secondary category is reported as a **secondary-match rate**
    (answered readable samples whose secondary equals the gold secondary, both absent counting as
    equal); it is not part of accuracy.
 5. **T3.** Each predicted reference string is resolved with `resolve_all` (or `resolve_text` for a
    bare title) on the letter date. Gold targets are the targets of the gold references whose
-   status is resolved or ambiguous. A predicted reference offers its resolved targets; an ICH code
+   status is resolved or ambiguous (an ambiguous gold reference enlarges the gold target set: any
+   candidate counts). A predicted reference offers its resolved targets; an ICH code
    that is ambiguous because the model gave no revision offers its bare code; other ambiguous
-   references offer nothing. **Hit@1 / Hit@3 (document level):** a hit when any of the first k
-   predicted references offers a target matching a gold target. **Hierarchy:** CFR section 314.50
+   references offer nothing. **Hit@1 / Hit@3 (document level):** predicted citations are ranked
+   in order, within each reference string and across strings, and the first k are taken; a hit
+   when one matches a gold target. An unresolved string contributes none, and a string packing
+   several citations uses several ranks, so Hit@3 is not "any of the three reference strings".
+   Eligible samples are all samples of items with a gold target, including UNREADABLE items;
+   abstained and failed samples are eligible misses. **Hierarchy:** CFR section 314.50
    matches gold part 314 or section 314.50 (a bare predicted part does not match a gold section);
    ICH matches at code level when either side lacks the revision and exactly otherwise; guidance
    and statute targets must match exactly. **Section-level Hit@3** is CFR only, exact section, over
@@ -585,20 +596,23 @@ headline number; the module docstring states the same rules.
    closed-book condition a non-empty `citation_ids` is a fabricated passage id (none were
    supplied) and is reported as its own count.
 6. **RQ4.** Records are grouped by RunKey minus (`trial_id`, `seed`). k is the number of trials
-   (`--trials`, else the largest group). A group is complete when `missing_runs` finds every
+   (`--trials`, else the distinct trial ids present). A group is complete when `missing_runs` finds every
    trial 0..k-1; only complete groups are scored, incomplete ones are listed and counted as
    excluded. pass@1 is the mean single-sample accuracy over readable items; pass^k is the share of
    readable items correct on all k trials, printed "n/a" for k < 2, next to the expected value
    under independence, pass@1^k (D-004: the gap is mostly arithmetic); run-to-run agreement is the
-   mean over items of the share of trial pairs with the same primary category (a failure or
-   abstention is the label "no answer"). Accuracy and ECE are also printed on the same
-   complete-group samples.
+   mean over items (UNREADABLE items included) of the share of trial pairs with the same primary
+   category (a failure or abstention is the label "no answer"). A table buckets readable items by
+   number of correct trials (0..k) with count and mean pairwise agreement per bucket (D-004).
+   Accuracy and ECE are also printed, with intervals, on the same complete-group samples.
 7. **Intervals.** Every interval is the percentile cluster-bootstrap 95% CI that resamples
    families (`agreement.cluster_bootstrap`, 2000 resamples, fixed seed), printed through the
    agreement report's `_ci`, which warns on fewer than 10 families and on more than 5% undefined
    resamples.
 
 **Open items** (known, deliberately not done in PR 5):
+- Gold-free citation validity on test-unannotated letters (D-016 item 6) is not implemented in
+  PR 5.
 - T1 prompt v3 should fix the ambiguous "end the quote before one" wording, raised in the codebook
   review (the codebook and the prompt must keep the same unit rule, D-015 item 8).
 - The stricter parts-based tier-3 IoU drops 2 of 32 window-gold matches in the `t1_match` checks

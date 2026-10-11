@@ -583,6 +583,27 @@ def test_t4_matrices_load_and_smoke_dry_run_has_no_cells_and_builds_no_provider(
     assert "pending #d: " in result.output
     assert "absent" not in result.output  # no T4 cell exists before T1 trial 0 is cached
     assert "billing" in result.output
+    assert "T4 #d cells await T1 trial 0" in result.output
+    assert "run `crl-bench run --matrix smoke-dev` first" in result.output
+
+
+def test_pending_d_bound_prices_each_task_at_its_own_budget(tmp_path: Path) -> None:
+    cfg = ModelConfig(
+        name="m", provider="openai_compatible", base_url="http://localhost:1/v1", model="m",
+        price_in_per_mtok=1.0, price_out_per_mtok=2.0, context_window=8192,
+        task_max_tokens={"T2": 1024, "T4": 2048},
+    )  # fmt: skip
+    m = RunMatrix.model_validate(_spec(tasks=["T2", "T4"]))
+    plan = _plan(m, ResponseCache(tmp_path))
+    lines = matrix_mod.dry_run_lines(m, plan, {"m": cfg}, {"m": VERSION})
+    per = 2 * 25 * 3 * 1 * 2  # letters x deficiencies x trials x conditions x calls per cell
+    want = sum(
+        matrix_mod.cost_upper_bound(cfg, t, per) or 0.0
+        for t in (Task.T2_CLASSIFICATION, Task.T4_REMEDIATION)
+    )
+    assert any(
+        f"pending #d T2+T4 upper bound: {2 * per} calls, {want:.2f} USD" in ln for ln in lines
+    )
 
 
 def test_t4_cells_per_condition_oracle_gold_only(tmp_path: Path) -> None:

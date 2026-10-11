@@ -32,23 +32,18 @@ from crl_bench.runs.contexts import (
 from crl_bench.runs.matrix import TestGateError, matrix_from_items
 from crl_bench.runs.runner import context_item, gold_items
 from crl_bench.schemas import (
-    Category,
-    CitationStatus,
     Condition,
     CorpusDoc,
     CorpusMeta,
-    GoldDeficiency,
-    GoldLetter,
-    GoldReference,
     RetrievalConfig,
 )
-from crl_bench.schemas import CharSpan as Span
+from tests.conftest import BUNDLE_QUOTE, make_gold
 
 REPO = Path(__file__).resolve().parents[2]
 EXPORT = "2026-10-05"
 D = date(2022, 6, 1)
 SHA = "a" * 64
-QUOTE = "FDA may refuse to approve an NDA lacking adequate stability data for the drug product."
+QUOTE = BUNDLE_QUOTE
 WORDS = ["stability", "approve", "refuse", "adequate", "data", "product", "drug", "NDA"]
 
 
@@ -86,19 +81,7 @@ def store() -> ChunkStore:
     return ChunkStore.from_rows(docs, chunks, RetrievalConfig().pit)
 
 
-def _gold(letter_id: str, *quotes: str) -> GoldLetter:
-    ref = GoldReference(
-        text="21 CFR 314.50", source="named_in_letter", origin="annotator_added",
-        status=CitationStatus.RESOLVED, targets=["21 CFR 314.50"],
-    )  # fmt: skip
-    defs = [
-        GoldDeficiency(
-            span=Span(start=0, end=len(q)), quote=q, primary_category=Category.PRODUCT_QUALITY,
-            unreadable=False, references=[ref],
-        )
-        for q in quotes
-    ]  # fmt: skip
-    return GoldLetter(letter_id=letter_id, text_sha256=SHA, annotator="A1", deficiencies=defs)
+_gold = make_gold
 
 
 class Env:

@@ -43,11 +43,10 @@ from crl_bench.runs.runner import (
     context_item,
     current_code_sha,
     execute_item,
-    gold_item_id,
     gold_items,
-    model_item_id,
+    gold_t4_inputs,
     model_items,
-    parse_t1,
+    model_t4_inputs,
     remediation_context_item,
     remediation_item,
 )
@@ -199,18 +198,10 @@ def _t4_inputs(
 ) -> dict[str, tuple[str, list[str]]]:
     """item id -> (deficiency quote, FDA requests) for T4: gold ``#g`` and this model's ``#d``
     (the requests of its T1 trial-0 output)."""
-    out = {
-        gold_item_id(g.letter_id, idx): (d.quote, [r.quote for r in d.fda_requests])
-        for g in golds
-        for idx, d in enumerate(g.deficiencies, 1)
-    }
+    out = gold_t4_inputs(golds)
     if "model" in m.t23_inputs:
         recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts)[model]
-        for letter_id in letters:
-            rec = recs.get((letter_id, 0))
-            parsed = None if rec is None else parse_t1(rec)
-            for idx, d in enumerate(() if parsed is None else parsed.deficiencies, 1):
-                out[model_item_id(letter_id, idx)] = (d.quote, list(d.fda_requests))
+        out.update(model_t4_inputs(letters, recs))
     return out
 
 
@@ -434,12 +425,11 @@ def write_reports(
     is_ignored: Callable[[Path], bool] | None = None,
 ) -> list[Path]:
     """One report per model. The online run and ``--offline`` both end here, so they agree."""
-    shas = {
-        "T1": load_prompt(m.prompts.T1, prompts_dir).sha256,
-        "T2_closed": load_prompt(m.prompts.T2_closed, prompts_dir).sha256,
-        "T2_rag": load_prompt(m.prompts.T2_rag, prompts_dir).sha256,
-    }
-    if "T4" in m.tasks:  # only then, so older reports keep their bytes
+    shas = {"T1": load_prompt(m.prompts.T1, prompts_dir).sha256}
+    if "T2" in m.tasks:
+        shas["T2_closed"] = load_prompt(m.prompts.T2_closed, prompts_dir).sha256
+        shas["T2_rag"] = load_prompt(m.prompts.T2_rag, prompts_dir).sha256
+    if "T4" in m.tasks:
         shas["T4_closed"] = load_prompt(m.prompts.T4_closed, prompts_dir).sha256
         shas["T4_rag"] = load_prompt(m.prompts.T4_rag, prompts_dir).sha256
     paths: list[Path] = []

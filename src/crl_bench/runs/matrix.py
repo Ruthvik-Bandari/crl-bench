@@ -43,14 +43,14 @@ from crl_bench.runs.runner import (
     _REPO_ROOT,
     _git,
     effective_max_tokens,
-    gold_item_id,
     gold_items,
     gold_remediation_items,
-    model_item_id,
+    gold_t4_inputs,
     model_items,
     model_remediation_items,
-    parse_t1,
+    model_t4_inputs,
     remediation_context_item,
+    requests_sha256,
 )
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, ContextBundle, GoldLetter, RunMatrix, RunRecord, Task
@@ -359,6 +359,12 @@ def _t4_rag_expectation(
     """(input hash, key params) a T4 RAG record of this item must carry. With the store and the
     bundle, the rendered fields' hash and the item's own key params; otherwise no hash, and the
     bundle's T2 input hash plus the request hash as params."""
+    base = have.get(item_id) if isinstance(have, Mapping) else None
+    if base is None:
+        raise MatrixError(
+            f"{item_id}: the bundle has no input_sha256, so a T4 record cannot be tied to it; "
+            "rebuild the contexts with `retrieval contexts`"
+        )
     if chunk_store is not None and bundle is not None:
         try:
             item = remediation_context_item(
@@ -368,10 +374,7 @@ def _t4_rag_expectation(
             pass  # a tampered or stale bundle: the executor refuses it; match on params here
         else:
             return fields_sha256(item.fields), tuple(sorted(item.key_params.items()))
-    extra = [("requests_sha256", sha256_text(canonical_json(list(requests))))]
-    base = have.get(item_id) if isinstance(have, Mapping) else None
-    if base is not None:
-        extra.append(("context_input_sha256", base))
+    extra = [("requests_sha256", requests_sha256(requests)), ("context_input_sha256", base)]
     return None, tuple(sorted({*need, *extra}))
 
 
@@ -484,18 +487,12 @@ def plan_matrix(
             if want_t4:
                 t4_items, _, _ = model_remediation_items(sorted(letters), t1_cached[model])
                 t4_d_in = [(i.item_id, fields_sha256(i.fields)) for i in t4_items]
-                for letter_id in sorted(letters):
-                    rec = t1_cached[model].get((letter_id, 0))
-                    out = None if rec is None else parse_t1(rec)
-                    for idx, d in enumerate(() if out is None else out.deficiencies, 1):
-                        d_requests[model_item_id(letter_id, idx)] = list(d.fda_requests)
+                d_requests = {
+                    i: r for i, (_, r) in model_t4_inputs(sorted(letters), t1_cached[model]).items()
+                }
             pending[model] = [x for x in sorted(letters) if (x, 0) not in t1_cached[model]]
         t4_g_items = gold_remediation_items(golds) if want_t4 else []
-        g_requests = {
-            gold_item_id(g.letter_id, idx): [r.quote for r in d.fda_requests]
-            for g in golds
-            for idx, d in enumerate(g.deficiencies, 1)
-        }
+        g_requests = {i: r for i, (_, r) in gold_t4_inputs(golds).items()} if want_t4 else {}
         t4_g_in = [(i.item_id, fields_sha256(i.fields)) for i in t4_g_items]
         for cond in m.conditions:
             if want_t4:
@@ -565,22 +562,26 @@ def dry_run_lines(
     n_d_conditions = len([c for c in m.conditions if c is not Condition.ORACLE])
     for model, ids in sorted(plan.pending_d.items()):
         if ids:
-            n_tasks = ("T2" in m.tasks) + ("T4" in m.tasks)
-            names = "+".join(t for t in ("T2", "T4") if t in m.tasks)
-            calls = (
-                len(ids) * ASSUMED_MAX_DEFICIENCIES * m.trials * n_d_conditions * n_tasks
-                * CALLS_PER_CELL
-            )  # fmt: skip
-            bound = cost_upper_bound(
-                cfgs[model],
-                Task.T2_CLASSIFICATION if "T2" in m.tasks else Task.T4_REMEDIATION,
-                calls,
+            tasks = [t for t in (Task.T2_CLASSIFICATION, Task.T4_REMEDIATION) if t.value in m.tasks]
+            per_task = (
+                len(ids) * ASSUMED_MAX_DEFICIENCIES * m.trials * n_d_conditions * CALLS_PER_CELL
             )
-            cost = "unbounded" if bound is None else f"{bound:.2f}"
+            calls = per_task * len(tasks)
+            bounds = [cost_upper_bound(cfgs[model], t, per_task) for t in tasks]
+            unbounded = any(b is None for b in bounds)
+            cost = "unbounded" if unbounded else f"{sum(b or 0.0 for b in bounds):.2f}"
+            names = "+".join(t.value for t in tasks)
             out.append(f"pending #d: {model}: {len(ids)} letters have no T1 trial 0 yet: {ids}")
             out.append(
                 f"  pending #d {names} upper bound: {calls} calls, {cost} USD (assumes at most "
                 f"{ASSUMED_MAX_DEFICIENCIES} deficiencies per letter; not measured)"
+            )
+    if "T4" in m.tasks and "T1" not in m.tasks and "model" in m.t23_inputs:
+        waiting = sorted({x for ids in plan.pending_d.values() for x in ids})
+        if waiting:
+            out.append(
+                f"T4 #d cells await T1 trial 0 for {len(waiting)} letters: run "
+                f"`crl-bench run --matrix {m.name.removesuffix('-t4')}` first"
             )
     for (cond, model), n in sorted(skipped.items()):
         out.append(f"skipped {n} items: {cond} {model}: {NO_BUNDLE.format(matrix=m.name)}")

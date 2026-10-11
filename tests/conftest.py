@@ -20,7 +20,15 @@ from crl_bench.references.resolve import (
     normalize_title,
 )
 from crl_bench.retrieval import ChunkStore
-from crl_bench.schemas import GuidanceRecord
+from crl_bench.schemas import (
+    Category,
+    CharSpan,
+    CitationStatus,
+    GoldDeficiency,
+    GoldLetter,
+    GoldReference,
+    GuidanceRecord,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 MANIFESTS = REPO / "data" / "manifests"
@@ -128,6 +136,22 @@ def real_catalogs() -> Catalogs:
 BUNDLE_QUOTE = (
     "FDA may refuse to approve an NDA lacking adequate stability data for the drug product."
 )
+
+
+def make_gold(letter_id: str, *quotes: str) -> GoldLetter:
+    """A gold letter with one 21 CFR 314.50-referencing deficiency per quote."""
+    ref = GoldReference(
+        text="21 CFR 314.50", source="named_in_letter", origin="annotator_added",
+        status=CitationStatus.RESOLVED, targets=["21 CFR 314.50"],
+    )  # fmt: skip
+    defs = [
+        GoldDeficiency(
+            span=CharSpan(start=0, end=len(q)), quote=q, primary_category=Category.PRODUCT_QUALITY,
+            unreadable=False, references=[ref],
+        )
+        for q in quotes
+    ]  # fmt: skip
+    return GoldLetter(letter_id=letter_id, text_sha256="a" * 64, annotator="A1", deficiencies=defs)
 
 
 @pytest.fixture(scope="module")

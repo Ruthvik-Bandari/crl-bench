@@ -1,0 +1,40 @@
+# Retrieval configuration (PR 6). Every key is validated; unknown keys are rejected.
+# The file's sha256 is recorded in the corpus and index metas.
+corpus:
+  profile: full            # "focused" is for fast local iteration and tests only (ruling R1)
+  guidance_total: 150      # focused profile only
+  distractor_seed: 20261011
+chunking:
+  max_approx_tokens: 400
+  min_approx_tokens: 40
+pit:
+  cfr_clamp: true          # ruling R3: pre-history dates use the earliest version, flagged
+bm25:
+  k1: 1.5
+  b: 0.75
+  stemmer: english
+  stopwords: en
+dense:
+  model: BAAI/bge-m3
+  revision: null           # pinned with weights_sha256 by the fetch task
+  weights_file: pytorch_model.bin
+  weights_sha256: null
+  max_seq_length: 1024
+  batch: 16
+  dtype: float32
+hybrid:
+  depth: 100
+  rrf_k: 60
+rerank:
+  enabled: false
+  model: BAAI/bge-reranker-v2-m3
+  revision: null
+  weights_sha256: null
+  depth: 50
+context:
+  k: 8
+  max_gold: 3
+m1:
+  k: 8
+  threshold: 8
+  query_seed: 20261011

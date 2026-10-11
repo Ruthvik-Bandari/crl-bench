@@ -27,6 +27,7 @@ def _check_citation_id(value: str) -> str:
 
 
 CitationId = Annotated[str, AfterValidator(_check_citation_id)]
+DocId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]*$")]  # the doc part of an id
 
 
 def parse_citation_id(value: str) -> tuple[str, str, int]:
@@ -675,3 +676,210 @@ class GoldLetter(_Model):
     annotator: AnnotatorAlias
     deficiencies: list[GoldDeficiency]  # in letter order; item ids are ``<letter_id>#d<idx>``
     abstain_note: str | None = None
+
+
+# --- Retrieval corpus and configuration (PR 6) ---------------------------------------------
+
+CorpusKind = Literal["cfr", "ich", "fda_guidance"]
+CorpusProfile = Literal["full", "focused"]
+ValidFromSource = Literal["ecfr_version", "ich_step4_page1", "ich_dates_yaml", "catalog_issue_date"]
+_VALID_FROM_SOURCES: dict[str, frozenset[str]] = {
+    "cfr": frozenset({"ecfr_version"}),
+    "ich": frozenset({"ich_step4_page1", "ich_dates_yaml"}),
+    "fda_guidance": frozenset({"catalog_issue_date"}),
+}
+
+
+class CorpusDoc(_Model):
+    """One retrievable document: a CFR section version, an ICH guideline or an FDA guidance.
+
+    Point-in-time fields: eCFR ``valid_from`` is the version date and ``valid_to`` the next
+    version's date; ICH ``valid_from`` is the Step 4 date (``None`` when undated, never
+    eligible); guidance has ``valid_from = None`` (date unknown, eligible for every letter,
+    controller ruling R2) and the catalog issue date lives in ``version``.
+    """
+
+    doc_id: DocId
+    kind: CorpusKind
+    source_id: NonEmptyStr  # "314.50" | "Q1A(R2)" | guidance_id
+    version: NonEmptyStr  # eCFR version date iso | ICH revision | issue_date iso
+    target_ids: list[NonEmptyStr]  # resolver namespace: "21 CFR 314.50", "Q1A(R2)", guidance_id
+    title: str
+    url: str
+    source_sha256: Sha256
+    valid_from: date | None
+    valid_from_source: ValidFromSource
+    valid_to: date | None = None
+    pages: int | None = Field(default=None, ge=1)
+    text_sha256: Sha256
+    chunk_count: int = Field(ge=0)
+    extractor: NonEmptyStr
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.valid_from_source not in _VALID_FROM_SOURCES[self.kind]:
+            raise ValueError(
+                f"valid_from_source {self.valid_from_source!r} invalid for {self.kind}"
+            )
+        if self.valid_from and self.valid_to and self.valid_to <= self.valid_from:
+            raise ValueError("valid_to must be after valid_from")
+        if self.kind == "fda_guidance" and (self.valid_from or self.valid_to):
+            raise ValueError("fda_guidance carries no validity dates (ruling R2)")
+        if self.kind == "ich" and self.valid_to is not None:
+            raise ValueError("ich valid_to must be null")
+        if self.kind == "cfr" and self.valid_from is None:
+            raise ValueError("cfr documents need a version date")
+        return self
+
+
+class Chunk(_Model):
+    """One chunk of a document's normalized text. Offsets index that text; no text is stored."""
+
+    chunk_id: CitationId
+    doc_id: DocId
+    section_path: NonEmptyStr
+    chunk_index: int = Field(ge=0)
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    page_start: int | None = Field(default=None, ge=1)
+    page_end: int | None = Field(default=None, ge=1)
+    cfr_paragraph: str | None = None
+    approx_tokens: int = Field(ge=0)
+    text_sha256: Sha256
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if parse_citation_id(self.chunk_id) != (self.doc_id, self.section_path, self.chunk_index):
+            raise ValueError("chunk_id must equal doc_id#section_path#chunk_index")
+        if self.end < self.start:
+            raise ValueError("end must not precede start")
+        if (self.page_start is None) != (self.page_end is None):
+            raise ValueError("page_start and page_end are set together")
+        if (
+            self.page_start is not None
+            and self.page_end is not None
+            and self.page_end < self.page_start
+        ):
+            raise ValueError("page_end must not precede page_start")
+        return self
+
+
+class CorpusMeta(_Model):
+    """Provenance of one built corpus. Committed text-free next to the manifests."""
+
+    version: NonEmptyStr
+    profile: CorpusProfile
+    inputs_sha256: dict[str, Sha256]  # guidance, ich, cfr catalogs and eCFR versions
+    config_sha256: Sha256
+    chunker_version: NonEmptyStr
+    doc_count: int = Field(ge=0)
+    chunk_count: int = Field(ge=0)
+    counts_by_kind: dict[CorpusKind, int]
+    missing: list[str] = Field(default_factory=list)
+    docs_manifest_sha256: Sha256
+    chunks_manifest_sha256: Sha256
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if sum(self.counts_by_kind.values()) != self.doc_count:
+            raise ValueError("counts_by_kind must sum to doc_count")
+        return self
+
+
+class CorpusSection(_Model):
+    profile: CorpusProfile = "full"  # ruling R1
+    guidance_total: int = Field(default=150, ge=0)  # "focused" profile only
+    distractor_seed: int = 20261011
+
+
+class ChunkingSection(_Model):
+    max_approx_tokens: int = Field(default=400, ge=1)
+    min_approx_tokens: int = Field(default=40, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.min_approx_tokens >= self.max_approx_tokens:
+            raise ValueError("min_approx_tokens must be below max_approx_tokens")
+        return self
+
+
+class PitSection(_Model):
+    cfr_clamp: bool = True  # ruling R3
+
+
+class Bm25Section(_Model):
+    k1: float = Field(default=1.5, gt=0)
+    b: float = Field(default=0.75, ge=0, le=1)
+    stemmer: Literal["english"] = "english"
+    stopwords: Literal["en"] = "en"
+
+
+def _check_pinned(revision: str | None, weights_sha256: str | None) -> None:
+    if revision is not None and weights_sha256 is None:
+        raise ValueError("a pinned revision needs weights_sha256 (never load unpinned weights)")
+
+
+class DenseSection(_Model):
+    model: NonEmptyStr = "BAAI/bge-m3"
+    revision: NonEmptyStr | None = None  # pinned at fetch time (Task 2)
+    weights_file: NonEmptyStr = "pytorch_model.bin"
+    weights_sha256: Sha256 | None = None
+    max_seq_length: int = Field(default=1024, ge=1)
+    batch: int = Field(default=16, ge=1)
+    dtype: Literal["float32"] = "float32"
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        _check_pinned(self.revision, self.weights_sha256)
+        return self
+
+
+class HybridSection(_Model):
+    depth: int = Field(default=100, ge=1)
+    rrf_k: int = Field(default=60, ge=1)
+
+
+class RerankSection(_Model):
+    enabled: bool = False
+    model: NonEmptyStr = "BAAI/bge-reranker-v2-m3"
+    revision: NonEmptyStr | None = None
+    weights_sha256: Sha256 | None = None
+    depth: int = Field(default=50, ge=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        _check_pinned(self.revision, self.weights_sha256)
+        if self.enabled and (self.revision is None or self.weights_sha256 is None):
+            raise ValueError("rerank.enabled needs revision and weights_sha256")
+        return self
+
+
+class ContextSection(_Model):
+    k: int = Field(default=8, ge=1)
+    max_gold: int = Field(default=3, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.max_gold > self.k:
+            raise ValueError("max_gold must not exceed k")
+        return self
+
+
+class M1Section(_Model):
+    k: int = Field(default=8, ge=1)
+    threshold: int = Field(default=8, ge=0)
+    query_seed: int = 20261011
+
+
+class RetrievalConfig(_Model):
+    """``configs/retrieval.yaml``: every retrieval knob and seed, validated and hashed."""
+
+    corpus: CorpusSection = CorpusSection()
+    chunking: ChunkingSection = ChunkingSection()
+    pit: PitSection = PitSection()
+    bm25: Bm25Section = Bm25Section()
+    dense: DenseSection = DenseSection()
+    hybrid: HybridSection = HybridSection()
+    rerank: RerankSection = RerankSection()
+    context: ContextSection = ContextSection()
+    m1: M1Section = M1Section()

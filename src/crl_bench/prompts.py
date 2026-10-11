@@ -8,6 +8,7 @@ file bytes, so any edit to a prompt is detectable in the provenance of every out
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from string import Template
 from typing import Final
@@ -21,7 +22,8 @@ USER_MARKER: Final = "---USER---"
 _NAME_RE = re.compile(r"^(?P<stem>.+)\.(?P<version>v\d+)$")
 # Opening or closing delimiter tags, any case. Group 1 is the "<" (plus optional "/").
 _OPEN: Final = chr(0x2039)  # single left-pointing angle quotation mark
-_TAGS: Final = ("letter", "deficiency")
+_TAGS: Final = ("letter", "deficiency", "passages", "passage")
+PASSAGES_FIELD: Final = "passages_block"
 _GAP = "[\\s\u200b-\u200d\u2060]*"
 # "<" or its fullwidth / small-form lookalikes, optional gap, optional "/", optional gap, tag name.
 _DELIMITER_RE = re.compile(
@@ -80,10 +82,42 @@ def render(template: PromptTemplate, **fields: str) -> str:
         raise PromptError(
             f"{template.name}: fields {sorted(fields)} != placeholders {sorted(expected)}"
         )
-    safe = {key: neutralize(value) for key, value in fields.items()}
+    # ``passages_block`` is built by ``passages_block`` below, which neutralizes each passage once.
+    safe = {
+        key: value if key == PASSAGES_FIELD else neutralize(value) for key, value in fields.items()
+    }
     out = Template(template.user_template).substitute(safe)
     for tag in _TAGS:
         present = f"<{tag}>" in template.user_template or f"</{tag}>" in template.user_template
         if present and (out.count(f"<{tag}>") != 1 or out.count(f"</{tag}>") != 1):
             raise PromptError(f"{template.name}: <{tag}> delimiter must appear exactly once")
+    return out
+
+
+def passages_block(passages: Sequence[tuple[str, str]]) -> str:
+    """``<passage id="ID">text</passage>`` per (id, stored text), text neutralized here, once."""
+    lines = []
+    for chunk_id, text in passages:
+        if any(ch in chunk_id for ch in '"<>&\n'):
+            raise PromptError(f"passage id {chunk_id!r} is not attribute-safe")
+        lines.append(f'<passage id="{chunk_id}">{neutralize(text)}</passage>')
+    return "\n".join(lines)
+
+
+def render_with_passages(
+    template: PromptTemplate, deficiency_text: str, passages: Sequence[tuple[str, str]]
+) -> str:
+    """The RAG user message. Checked: one ``<passages>`` block, one ``<deficiency>`` and exactly
+    ``len(passages)`` passage openers and closers (a chunk cannot forge or close a delimiter)."""
+    out = render(
+        template, deficiency_text=deficiency_text, **{PASSAGES_FIELD: passages_block(passages)}
+    )
+    openers, closers = out.count("<passage id="), out.count("</passage>")
+    if openers != len(passages) or closers != len(passages):
+        raise PromptError(
+            f"{template.name}: {openers} passage openers and {closers} closers for "
+            f"{len(passages)} passages"
+        )
+    if out.count("<passages>") != 1 or out.count("<deficiency>") != 1:
+        raise PromptError(f"{template.name}: <passages> and <deficiency> must appear exactly once")
     return out

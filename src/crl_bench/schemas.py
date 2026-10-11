@@ -903,6 +903,35 @@ class RetrievalConfig(_Model):
     m1: M1Section = M1Section()
 
 
+class PassageRef(_Model):
+    """One passage shown to the model: ids and flags only, never text."""
+
+    chunk_id: CitationId
+    is_gold: bool | None = None  # ORACLE only (None in RETRIEVAL: gold is not known there)
+    retriever_rank: int | None = Field(default=None, ge=1)  # rank in the unrestricted search
+    # Metadata for analysis, never shown to the model (rulings R2, R3).
+    anachronistic: bool = False
+    clamped: bool = False
+
+
+class ContextBundle(_Model):
+    """The passages of one RETRIEVAL or ORACLE item, in presentation order. Text-free."""
+
+    item_id: NonEmptyStr
+    condition: Condition
+    letter_date: date
+    query_sha256: Sha256
+    passages: list[PassageRef]
+    order_seed: Sha256  # sha256 of the item id; the same permutation rule in both conditions
+    corpus_version: NonEmptyStr
+    retrieval_config_sha256: Sha256
+    gold_unavailable: list[str] = Field(default_factory=list)  # gold targets with no eligible chunk
+
+    @property
+    def passage_ids(self) -> list[str]:
+        return [p.chunk_id for p in self.passages]
+
+
 class DenseIndexMeta(_Model):
     """Provenance of one dense embedding index. Committed text-free (no vectors, no text)."""
 

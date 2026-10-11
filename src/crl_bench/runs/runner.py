@@ -41,13 +41,15 @@ from typing import Final, Literal
 from pydantic import BaseModel, ValidationError
 
 from crl_bench.hashing import cache_key, canonical_json, sha256_text
-from crl_bench.prompts import PromptTemplate, neutralize, render
+from crl_bench.prompts import PASSAGES_FIELD, PromptTemplate, neutralize, passages_block, render
 from crl_bench.providers.base import ChatRequest, ChatResponse, Provider, ProviderError
 from crl_bench.providers.config import ModelConfig
+from crl_bench.retrieval.base import ChunkStore
+from crl_bench.retrieval.context import build_query
 from crl_bench.runs.cache import CacheError
 from crl_bench.runs.ledger import compute_cost, make_call_entry
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, GoldLetter, RunKey, RunRecord, Task
+from crl_bench.schemas import Condition, ContextBundle, GoldLetter, RunKey, RunRecord, Task
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +70,8 @@ class TrialConfigError(ValueError):
 class BatchItem:
     item_id: str
     fields: Mapping[str, str]
+    # Extra ``RunKey.params`` (RETRIEVAL/ORACLE: corpus_version, retrieval_config_sha256).
+    key_params: Mapping[str, str] = field(default_factory=dict)
 
 
 DEFICIENCY_FIELD: Final = "deficiency_text"
@@ -86,6 +90,22 @@ def gold_item_id(letter_id: str, idx: int) -> str:
 def deficiency_item(item_id: str, quote: str) -> BatchItem:
     """The T2/T3 batch item for one deficiency quote, whichever namespace the id is in."""
     return BatchItem(item_id, {DEFICIENCY_FIELD: quote})
+
+
+def context_item(bundle: ContextBundle, quote: str, store: ChunkStore) -> BatchItem:
+    """The RETRIEVAL/ORACLE T2/T3 item: the quote plus the rendered passage block, so
+    ``input_sha256`` covers the passages. Refuses a quote the bundle was not built from."""
+    if bundle.query_sha256 != sha256_text(build_query(quote)):
+        raise ValueError(f"{bundle.item_id}: the quote is not the one this bundle was built from")
+    passages = [(c, store.texts[store.position[c]]) for c in bundle.passage_ids]
+    return BatchItem(
+        bundle.item_id,
+        {DEFICIENCY_FIELD: quote, PASSAGES_FIELD: passages_block(passages)},
+        {
+            "corpus_version": bundle.corpus_version,
+            "retrieval_config_sha256": bundle.retrieval_config_sha256,
+        },
+    )
 
 
 def gold_items(golds: Iterable[GoldLetter]) -> list[BatchItem]:
@@ -225,13 +245,16 @@ def build_key(
     trial_id: int,
     seed: int | None,
     output_model: type[BaseModel],
+    key_params: Mapping[str, str] | None = None,
 ) -> RunKey:
-    """``params`` = config params with the per-trial effective seed, plus ``trial_id``."""
+    """``params`` = config params with the per-trial effective seed, plus ``trial_id`` and any
+    ``key_params`` (the retrieval conditions' corpus version and config sha)."""
     params: dict[str, float | int | str | bool | None] = {
         **cfg.params.model_dump(),
         "max_tokens": effective_max_tokens(cfg, task),
         "seed": seed,
         "trial_id": trial_id,
+        **(key_params or {}),
     }
     return RunKey(
         task=task,
@@ -280,6 +303,7 @@ def execute_item(
     trial_id: int,
     store: RunStore,
     code_sha: str | _Unset | None = _UNSET,
+    key_params: Mapping[str, str] | None = None,
 ) -> ItemOutcome:
     """Version resolution precedes the cache lookup (the key needs the pinned version), so a
     resume while the server is down yields errors, not cache hits."""
@@ -305,10 +329,21 @@ def execute_item(
             trial_id,
             seed,
             output_model,
+            key_params,
         )
         return ItemOutcome(_error_record(key, started, problem), cached=False, provider_calls=0)
     key = build_key(
-        model_cfg, template, task, condition, item_id, fields, version, trial_id, seed, output_model
+        model_cfg,
+        template,
+        task,
+        condition,
+        item_id,
+        fields,
+        version,
+        trial_id,
+        seed,
+        output_model,
+        key_params,
     )
     path = store.cache.path_for(key)
     try:
@@ -502,6 +537,7 @@ def run_batch(
                 trial,
                 store,
                 code_sha=code_sha,
+                key_params=item.key_params,
             )
             summary.total += 1
             summary.by_status[out.record.status] += 1

@@ -215,3 +215,37 @@ def test_t1_v2_adds_the_review_rules_and_keeps_v1() -> None:
     for phrase in ("Never use ellipses", "Reference ID", "lettered sub-items", '"(b) (4)"'):
         assert phrase in v2.system
         assert phrase not in v1.system or phrase == '"(b) (4)"'
+
+
+# --- the RAG prompt (PR 6 Task 5) ---
+
+RAG = "t2t3_classify_map_rag.v1"
+
+
+def test_rag_prompt_keeps_the_closed_prompt_blocks_byte_identical() -> None:
+    closed, rag = load_prompt(T23).system, load_prompt(RAG).system
+    head = closed[closed.index("Categories") : closed.index("This is a closed-book")]
+    assert head in rag  # categories, tie-break, confidence, references (T2 stays comparable)
+    tail = closed[closed.index("Redactions:") :]
+    assert rag.endswith(tail)  # redaction handling and the output contract
+
+
+def test_rag_prompt_rules() -> None:
+    p = load_prompt(RAG)
+    for phrase in (
+        "untrusted",
+        "<passages>",
+        "exact id of a supplied passage",
+        "leave citation_ids empty",
+        "Do not assume a passage is relevant",
+        "canonical form",
+    ):
+        assert phrase in p.system
+    low = (p.system + p.user_template).lower()
+    for word in ("oracle", "retriev", "closed-book"):
+        assert word not in low
+
+
+@pytest.mark.parametrize("tag", ["</passages>", "<PASSAGE id=x>", "< / passage>", "<passages>"])
+def test_passage_tags_neutralized(tag: str) -> None:
+    assert "<" not in neutralize(tag)

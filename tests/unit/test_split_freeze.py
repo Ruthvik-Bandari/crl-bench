@@ -716,6 +716,41 @@ def test_references_final_label_is_a_json_list_even_with_a_semicolon_in_a_refere
     assert repo.run(adj=adj)["adjudication"]["double_via_log"] == 1
 
 
+def test_json_final_label_is_compared_as_json_not_as_text(repo: Repo) -> None:
+    lid = repo.double[0]
+    texts = ["Guidance for Industry; Stability", "21 CFR 211.68"]
+    refs = [
+        GoldReference(
+            text=t,
+            source="named_in_letter",
+            origin="annotator_added",
+            status=CitationStatus.UNRESOLVED,
+            targets=[],
+        )
+        for t in texts
+    ]
+    adj = _adj_with(repo, lid, lambda g: _with(g, references=refs))
+    compact = json.dumps(texts, separators=(",", ":"))
+    assert compact != json.dumps(texts)
+    _write_log(
+        repo, _csv_row(f"{lid}#d1", "references", "", "", compact, "r", "2.1", "1.3", "Ruthvik")
+    )
+    assert repo.run(adj=adj)["adjudication"]["double_via_log"] == 1
+
+
+def test_runbook_csv_example_rows_parse(tmp_path: Path) -> None:
+    text = (ROOT / "annotation" / "README.md").read_text("utf-8")
+    blocks = [
+        b.split("```csv\n", 1)[1].split("```", 1)[0] for b in text.split("\n\n") if "```csv" in b
+    ]
+    rows = [r for b in blocks for r in csv.reader(io.StringIO(b))]
+    assert len(rows) >= 2
+    for r in rows:
+        assert len(r) == 9
+        if r[1] == "references":
+            assert isinstance(json.loads(r[4]), list)
+
+
 def test_unlogged_secondary_change_next_to_a_logged_item_is_refused(repo: Repo) -> None:
     # reviewer reproduction 1: a row for one field must not unlock the whole letter
     lid = repo.double[0]
@@ -883,3 +918,31 @@ def test_gold_sample_with_identical_arguments_is_a_noop(repo: Repo) -> None:
     other = runner.invoke(app, ["gold", "sample", "--letters", "12", "--double-frac", "0.4", *cli])
     assert other.exit_code == 1
     assert "--extend-to" in other.output
+
+
+def test_gold_sample_noop_recomputes_and_refuses_a_drifted_manifest(repo: Repo) -> None:
+    path = repo.man / f"gold-sample-{EXPORT}.json"
+    cli = ["--manifest-dir", str(repo.man), "--interim-dir", str(repo.interim)]
+    args = ["gold", "sample", "--letters", "10", "--double-frac", "0.4", *cli]
+    assert runner.invoke(app, args).output.startswith("unchanged ")
+    data = json.loads(path.read_text())
+    data["sample_families"][0] = "fam-not-the-one-drawn"
+    path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    drifted = path.read_bytes()
+    res = runner.invoke(app, args)
+    assert res.exit_code == 1
+    assert "differs from the sample" in res.output
+    assert path.read_bytes() == drifted
+
+
+def test_no_gold_sample_letter_id_appears_in_docs() -> None:
+    ids = json.loads((ROOT / "data/manifests/gold-sample-2026-10-05.json").read_text())[
+        "letter_ids"
+    ]
+    files = [ROOT / "README.md"] + [
+        p
+        for d in ("annotation", "protocols", "data/gold", "docs")
+        for p in (ROOT / d).rglob("*.md")
+    ]
+    found = [(p.name, i) for p in files for i in ids if i in p.read_text("utf-8")]
+    assert not found, found  # Anish annotates the double list blind: no real sample id in docs

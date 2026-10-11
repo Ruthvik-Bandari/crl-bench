@@ -217,6 +217,16 @@ def _fmt(field: str, d: GoldDeficiency) -> str:
     return d.note
 
 
+def _same_json_list(field: str, final: str, expected: str) -> bool:
+    """references and fda_requests labels are JSON lists: compare the values, not the spelling."""
+    if field not in ("references", "fda_requests"):
+        return False
+    try:
+        return bool(json.loads(final) == json.loads(expected))
+    except ValueError:
+        return False
+
+
 def _diff_fields(a: GoldDeficiency, b: GoldDeficiency) -> list[str]:
     """Fields that differ, ignoring ``rejected_predictions`` (an import-computed audit field)."""
     out = [f for f in _FIELDS if getattr(a, f) != getattr(b, f)]
@@ -334,7 +344,7 @@ def _check_adjudication(
             )
         else:
             expected = final
-        if final != expected:
+        if final != expected and not _same_json_list(field, final, expected):
             raise FreezeError(
                 f"adjudication log row {item}/{field}: final_label {final!r} != adjudicated "
                 f"value {expected!r}"

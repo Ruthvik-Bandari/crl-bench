@@ -1134,5 +1134,6 @@ def test_cli_missing_gold_and_prompt_name_their_producers(tmp_path: Path) -> Non
     assert "the command that makes it" not in res.output
     res = CliRunner().invoke(app, [*base, "--gold", "v9", "--t1-prompt", "nope.v9"])
     assert res.exit_code == 1
-    assert "committed, restore it with git" in res.output
+    assert "unknown prompt 'nope.v9': no prompts/nope.v9.md" in res.output
+    assert "restored with git" in res.output
     assert len(res.output.strip().splitlines()) == 1

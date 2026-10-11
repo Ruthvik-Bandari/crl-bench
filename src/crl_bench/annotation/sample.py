@@ -195,6 +195,10 @@ def build_sample(
     }
 
 
+def _dump(result: dict[str, Any]) -> str:
+    return json.dumps(result, indent=1, sort_keys=True) + "\n"
+
+
 def _draw(
     manifest_dir: Path,
     interim_dir: Path,
@@ -252,13 +256,10 @@ def write_sample(
             raise SplitError(f"--extend-to {extend_to} is not above the current {have} letters")
         letters = extend_to
     elif previous is not None and not force:
-        same = (
-            previous["seed"] == seed
-            and previous["target_letters"] == letters
-            and previous["double_frac"] == double_frac
-            and previous["split_sha256"] == sha256_file(split_path(manifest_dir, export))
+        redo = _draw(
+            manifest_dir, interim_dir, export, split, test_letters, letters, double_frac, seed
         )
-        if same:  # identical arguments over the same split: nothing to do, nothing rewritten
+        if _dump(redo) == path.read_text("utf-8"):  # byte-identical: nothing to rewrite
             return path, previous
         raise SplitError(
             f"{path} exists and differs from the sample these arguments produce; nothing was "
@@ -270,7 +271,7 @@ def write_sample(
     result = _draw(
         manifest_dir, interim_dir, export, split, test_letters, letters, double_frac, seed, previous
     )
-    atomic_write_text(path, json.dumps(result, indent=1, sort_keys=True) + "\n")
+    atomic_write_text(path, _dump(result))
     return path, result
 
 

@@ -104,12 +104,14 @@ way with `--out annotation/gold/dev.jsonl`; pass that file to the freeze as `--d
 3. Anish installs the committed labeling config (`annotation/labelstudio/config.xml`, section 2)
    and imports the tasks file.
 4. Anish annotates per `protocols/annotation.md`, then Export > JSON and returns the JSON file.
-5. Ruthvik imports it: `uv run crl-bench annotate import ls-A2.json --annotator-alias A2 --out
-   annotation/gold/A2.jsonl`.
-6. Anish must NOT open, before the freeze tag: `reports/`, `annotation/pilot-reference-audit*.csv`,
-   `runs/`, `data/gold/`, anything under `annotation/gold/`, `annotation/exports/` or
-   `annotation/adjudication/` (they hold A1's labels or the disagreement lists), A1's Label Studio
-   project or its exports, and any model output for a non-development letter.
+5. Ruthvik imports it: `uv run crl-bench annotate import annotation/exports/ls-A2.json
+   --annotator-alias A2 --out annotation/gold/A2.jsonl` (save his file there first).
+6. Until he has RETURNED his export, Anish must NOT open A1's labels or anything that holds them:
+   `annotation/gold/`, `annotation/exports/`, `annotation/adjudication/`, `data/gold/`, A1's Label
+   Studio project or its exports. After he returns it he joins adjudication by discussion (codebook
+   section 6: neither annotator sees the other's labels before submitting). Until the freeze tag he
+   must NOT open `reports/`, `annotation/pilot-reference-audit*.csv`, `runs/` or any model output
+   for a non-development letter.
 
 ### Agreement
 
@@ -130,10 +132,18 @@ section 6 step 4), and write one row per decision to `annotation/adjudication-lo
 a field that contains a comma). Example row:
 
 ```csv
-crl-nda208742-20160721#d1,primary_category,clinical_efficacy,clinical_safety,clinical_safety,E5 tie-break,E5,1.3,A1+A2
+crl-nda000000-20000101#d1,primary_category,clinical_efficacy,clinical_safety,clinical_safety,E5 tie-break,E5,1.3,A1+A2
 ```
 
-`references` and `fda_requests` take a JSON list as `final_label`.
+`references` and `fda_requests` take a JSON list as `final_label`. In CSV a field holding quotes
+or commas is wrapped in double quotes and every inner `"` is doubled, so a two-reference row
+reads (the freeze compares the JSON values, so `["a","b"]` and `["a", "b"]` are the same):
+
+```csv
+crl-nda000000-20000101#d1,references,"[""21 CFR 211.68""]","[""21 CFR 211.68"", ""ICH Q1A(R2)""]","[""21 CFR 211.68"", ""ICH Q1A(R2)""]",added ICH,E7,1.3,A1+A2
+```
+
+Spreadsheet tools and Python's `csv` module write this form for you.
 
 The `--adjudicated` file is a copy of A1's imported JSONL edited to the final labels: the same
 format (one `GoldLetter` JSON object per line), and `annotator` stays `A1`. Letters that are
@@ -143,7 +153,7 @@ log row. `#dN` is the N-th deficiency of that letter in A1's file (1-based). Exa
 
 ```bash
 cp annotation/gold/A1.jsonl annotation/gold/adjudicated.jsonl
-jq -c --arg id crl-nda208742-20160721 --arg v clinical_safety \
+jq -c --arg id crl-nda000000-20000101 --arg v clinical_safety \
     'if .letter_id == $id then .deficiencies[0].primary_category = $v else . end' \
     annotation/gold/adjudicated.jsonl > annotation/gold/adjudicated.tmp \
     && mv annotation/gold/adjudicated.tmp annotation/gold/adjudicated.jsonl

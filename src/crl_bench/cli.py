@@ -152,7 +152,11 @@ def _fail(exc: Exception, command: str) -> NoReturn:
         path = str(exc.filename)
         maker = next((cmd for frag, cmd in _PRODUCERS if frag in path), "the command that makes it")
         if maker == "COMMITTED":
-            message = f"{command}: missing input {path}; it is committed, restore it with git"
+            name = Path(path).stem
+            message = (
+                f"{command}: unknown prompt {name!r}: no prompts/{name}.md (check the name; "
+                "committed prompts are restored with git)"
+            )
         else:
             message = f"{command}: missing input {path}; produce it with {maker}"
     else:

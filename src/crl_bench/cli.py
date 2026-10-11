@@ -8,7 +8,6 @@ import json
 import shutil
 import time
 from collections import Counter
-from collections.abc import Sequence
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
@@ -108,7 +107,6 @@ from crl_bench.io import atomic_write_text, write_jsonl
 from crl_bench.pilot import (
     DEFAULT_SEED,
     T1_PROMPT,
-    NoCachedVersionError,
     OfflineIncompleteError,
     SelectionError,
     build_scored,
@@ -140,7 +138,7 @@ from crl_bench.pilot_scored import (
 from crl_bench.prompts import PromptError, load_prompt
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
-from crl_bench.providers.guard import check_billing, is_paid
+from crl_bench.providers.guard import check_billing
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
 from crl_bench.references.resolve import CatalogsMissingError, load_catalogs, resolve_text
@@ -157,18 +155,14 @@ from crl_bench.retrieval.dense import (
     load_dense_index,
 )
 from crl_bench.runs.cache import CacheError
+from crl_bench.runs.cli_support import run_matrix
 from crl_bench.runs.contexts import (
     ContextsError,
     generate_contexts,
-    load_contexts,
+    git_ignored,
 )
 from crl_bench.runs.execute import (
-    Budget,
     ExecuteError,
-    execute_matrix,
-    load_run_texts,
-    plan_from_cache,
-    write_reports,
 )
 from crl_bench.runs.matrix import (
     MatrixError,
@@ -178,13 +172,9 @@ from crl_bench.runs.matrix import (
     matrix_from_items,
     require_default_inputs,
     require_default_split_inputs,
-    resolve_letters,
-)
-from crl_bench.runs.matrix import (
-    dry_run as dry_run_report,
 )
 from crl_bench.runs.missing import missing_runs
-from crl_bench.runs.report import error_bucket
+from crl_bench.runs.report import UnignoredOutputError, require_ignored_output
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
@@ -255,6 +245,26 @@ def _fail(exc: Exception, command: str) -> NoReturn:
         message = f"{command}: {exc}"
     typer.echo(" ".join(message.split()), err=True)
     raise typer.Exit(code=1) from exc
+
+
+def _write_out(out: Path, report: str, command: str, *, test: bool) -> None:
+    """Write a report; a test-split output must be git-ignored first (C1, fail closed)."""
+    try:
+        if test:
+            require_ignored_output(out, git_ignored)
+    except _CLI_ERRORS as exc:
+        _fail(exc, command)
+    atomic_write_text(out, report)
+    typer.echo(f"wrote {out}")
+
+
+# What a PR 7 command can raise on bad input or a refused gate: one line, exit 1.
+_CLI_ERRORS: tuple[type[Exception], ...] = (
+    ScoreError, TestGateError, ContextsError, MatrixError, RetrievalEvalError,
+    RetrievalConfigError, RetrievalError, CorpusBuildError, GoldError, SplitError, TaskExportError,
+    CacheError, CatalogsMissingError, PromptError, ProviderError, OfflineIncompleteError,
+    ExecuteError, TrialConfigError, UnignoredOutputError, FileNotFoundError,
+)  # fmt: skip
 
 
 @ingest_app.command("openfda")
@@ -905,21 +915,7 @@ def retrieval_contexts(
             contexts_root=contexts_dir,
             tag_exists=git_tag_exists, device=device, model_version=model_version,
         )  # fmt: skip
-    except (
-        ContextsError,
-        MatrixError,
-        RetrievalEvalError,
-        RetrievalConfigError,
-        RetrievalError,
-        CorpusBuildError,
-        GoldError,
-        SplitError,
-        PromptError,
-        CacheError,
-        OfflineIncompleteError,
-        FileNotFoundError,
-        ValueError,
-    ) as exc:
+    except _CLI_ERRORS as exc:
         _fail(exc, "retrieval contexts")
     for r in results:
         typer.echo(f"{r.status}: {r.path} ({r.n_items} items, {r.meta.retriever}, {r.meta.inputs})")
@@ -1220,16 +1216,6 @@ def runs_missing(
     )
 
 
-def _texts_or_none(
-    manifest_dir: Path, interim_dir: Path, export: str, ids: Sequence[str]
-) -> dict[str, str] | None:
-    """Canonical letter text, or None on a clone without data/interim (inputs then unchecked)."""
-    try:
-        return load_run_texts(manifest_dir, interim_dir, export, ids)
-    except (OSError, ExecuteError):
-        return None
-
-
 @app.command("run")
 def run_matrix_cmd(
     matrix: Annotated[str, typer.Option(help="Matrix name in configs/runs.yaml.")],
@@ -1284,105 +1270,16 @@ def run_matrix_cmd(
             raise ProviderError(f"unknown model aliases {unknown} (see {models_path})")
         if dry_run and offline:
             raise MatrixError("--dry-run and --offline are exclusive")
-        if not dry_run and not offline:
-            for alias in m.models:
-                check_billing(cfgs[alias], allow_paid=allow_paid, budget_usd=budget_usd)
-        if dry_run:
-            lines = dry_run_report(
-                m, cfgs, RunStore(runs_dir), manifest_dir=manifest_dir, gold_dir=gold_dir,
-                export=export, tag_exists=git_tag_exists, model_version=model_version,
-                contexts_loader=lambda: load_contexts(
-                    m, manifest_dir=manifest_dir, contexts_root=contexts_dir
-                ),
-                texts_of=lambda ids: _texts_or_none(manifest_dir, interim_dir, export, ids),
-            )  # fmt: skip
-            for line in lines:
-                typer.echo(line)
-            for alias in m.models:
-                paid = is_paid(cfgs[alias])
-                typer.echo(f"billing {alias}: {'PAID' if paid else 'local'}")
-            return
-        store = RunStore(runs_dir)
-        resolved = resolve_letters(  # C2 gate: before any provider or letter text
-            m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export,
-            tag_exists=git_tag_exists,
+        run_matrix(
+            m, matrix_sha, cfgs, dry=dry_run, offline=offline, allow_paid=allow_paid,
+            budget_usd=budget_usd, model_version=model_version, runs_dir=runs_dir,
+            manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir,
+            interim_dir=interim_dir, corpus_dir=corpus_dir, retrieval_config=retrieval_config,
+            reports_dir=reports_dir, export=export, tag_exists=git_tag_exists,
+            provider_factory=lambda a: OpenAICompatibleProvider(cfgs[a]),
+            echo=typer.echo, echo_err=lambda t: typer.echo(t, err=True),
         )  # fmt: skip
-        loaded = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
-        t1_template = load_prompt(m.prompts.T1)
-        t1_unchecked = False
-        if offline:
-            versions: dict[str, str] = {}
-            for alias in m.models:
-                try:
-                    versions[alias] = model_version or discover_model_version(
-                        store.cache, alias, t1_template, resolved.letter_ids
-                    )
-                except NoCachedVersionError:
-                    versions[alias] = "unknown"
-            have = _texts_or_none(manifest_dir, interim_dir, export, resolved.letter_ids)
-            t1_unchecked = "T1" in m.tasks and have is None
-            plan = plan_from_cache(
-                m, resolved.letter_ids, store, versions, loaded, resolved.golds, texts=have
-            )
-            pending = sum(len(v) for v in plan.pending_d.values())
-            if "unknown" in versions.values() or plan.missing or pending:
-                raise OfflineIncompleteError(
-                    f"--offline needs a complete cache: {len(plan.missing)} of {len(plan.cells)} "
-                    f"planned cells absent or error, {pending} letters without T1 trial 0, "
-                    f"versions {sorted(set(versions.values()))}; nothing written "
-                    "(see `run --dry-run`, or run without --offline)"
-                )
-            summary_line = "offline: 0 provider calls"
-        else:
-            texts = (
-                load_run_texts(manifest_dir, interim_dir, export, resolved.letter_ids)
-                if "T1" in m.tasks
-                else {}
-            )
-            chunk_store = None
-            if set(m.conditions) != {Condition.CLOSED_BOOK}:
-                rcfg, _ = load_retrieval_config(retrieval_config)
-                chunk_store = ChunkStore.load(corpus_dir, manifest_dir, str(m.corpus), rcfg.pit)
-            result = execute_matrix(
-                m, resolved.letter_ids,
-                provider_factory=lambda a: OpenAICompatibleProvider(cfgs[a]),
-                cfgs=cfgs, store=store, texts=texts, contexts=loaded, chunk_store=chunk_store,
-                golds=resolved.golds,
-                budget=Budget(budget_usd) if budget_usd is not None else None,
-            )  # fmt: skip
-            versions, plan = result.versions, result.plan
-            for note in result.notes:
-                typer.echo(note, err=True)
-            for item_id, trial, reason in result.summary.errors[:20]:
-                typer.echo(f"error: {item_id} trial {trial}: {error_bucket(reason)}", err=True)
-            s = result.summary
-            summary_line = (
-                f"{s.total} cells run: {s.new} new, {s.cached} cached, {s.provider_calls} calls; "
-                f"{dict(sorted(s.by_status.items()))}"
-            )
-        paths = write_reports(
-            m, matrix_sha, plan, versions, cfgs, store, loaded, reports_dir=reports_dir,
-            runs_dir=runs_dir, t1_unchecked=t1_unchecked,
-        )  # fmt: skip
-        typer.echo(summary_line)
-        for path in paths:
-            typer.echo(f"wrote {path}")
-        return
-    except (
-        ContextsError,
-        MatrixError,
-        RetrievalEvalError,
-        ProviderError,
-        CacheError,
-        GoldError,
-        PromptError,
-        FileNotFoundError,
-        SplitError,
-        OfflineIncompleteError,
-        ExecuteError,
-        TaskExportError,
-        TrialConfigError,
-    ) as exc:
+    except _CLI_ERRORS as exc:
         _fail(exc, "run")
 
 
@@ -1803,22 +1700,9 @@ def score_command(
             runs_dir=runs_dir,
             export=export,
         )
-    except (
-        ScoreError,
-        TestGateError,
-        GoldError,
-        TaskExportError,
-        CacheError,
-        CatalogsMissingError,
-        ContextsError,
-        CorpusBuildError,
-        RetrievalConfigError,
-        FileNotFoundError,
-        PromptError,
-    ) as exc:
+    except _CLI_ERRORS as exc:
         _fail(exc, "score")
-    atomic_write_text(out, report)
-    typer.echo(f"wrote {out}")
+    _write_out(out, report, "score", test=split is GoldSplit.TEST)
 
 
 @score_app.command("baseline")
@@ -1865,21 +1749,9 @@ def score_baseline(
             indexes_dir=indexes_dir, retrieval_config=config, export=export, device=device,
             tag_exists=git_tag_exists,
         )  # fmt: skip
-    except (
-        ScoreError,
-        TestGateError,
-        RetrievalEvalError,
-        GoldError,
-        SplitError,
-        TaskExportError,
-        RetrievalConfigError,
-        RetrievalError,
-        CorpusBuildError,
-        FileNotFoundError,
-    ) as exc:
+    except _CLI_ERRORS as exc:
         _fail(exc, "score baseline")
-    atomic_write_text(out, report)
-    typer.echo(f"wrote {out}")
+    _write_out(out, report, "score baseline", test=split is GoldSplit.TEST)
 
 
 @score_app.command("gold-free")
@@ -1930,21 +1802,9 @@ def score_gold_free(
             runs_dir=runs_dir, contexts_dir=contexts_dir, interim_dir=interim_dir,
             tag_exists=git_tag_exists, export=export,
         )  # fmt: skip
-    except (
-        ScoreError,
-        TestGateError,
-        ContextsError,
-        GoldError,
-        SplitError,
-        TaskExportError,
-        CacheError,
-        CatalogsMissingError,
-        PromptError,
-        FileNotFoundError,
-    ) as exc:
+    except _CLI_ERRORS as exc:
         _fail(exc, "score gold-free")
-    atomic_write_text(out, report)
-    typer.echo(f"wrote {out}")
+    _write_out(out, report, "score gold-free", test=True)
 
 
 @app.command()

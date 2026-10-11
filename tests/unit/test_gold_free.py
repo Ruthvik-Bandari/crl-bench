@@ -284,3 +284,23 @@ def test_retrieval_path_uses_bundles_params_and_counts_missing_bundles(
     # per sample: cited ids d-a (in context) and d-z (out): 3 of 6 in, all 3 samples cite an out id
     assert "in-context id rate (eligible samples 3): 0.500" in text
     assert "samples citing an out-of-context id (eligible samples 3; 3 out-of-context ids" in text
+
+
+def test_test_split_outputs_of_the_score_commands_must_be_git_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import typer
+
+    import crl_bench.cli as cli
+
+    out = tmp_path / "o.md"
+    monkeypatch.setattr(cli, "git_ignored", lambda _p: False)
+    with pytest.raises(typer.Exit):
+        cli._write_out(out, "report", "score gold-free", test=True)
+    assert not out.exists()
+    cli._write_out(out, "report", "score", test=False)  # a dev output is not gated
+    assert out.read_text() == "report"
+    out.unlink()
+    monkeypatch.setattr(cli, "git_ignored", lambda _p: True)
+    cli._write_out(out, "report", "score gold-free", test=True)
+    assert out.exists()

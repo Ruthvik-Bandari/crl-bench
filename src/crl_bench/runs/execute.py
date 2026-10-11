@@ -30,7 +30,12 @@ from crl_bench.runs.contexts import (
 )
 from crl_bench.runs.ledger import LedgerEntry
 from crl_bench.runs.matrix import Cell, MatrixPlan, plan_matrix, t1_trial0_records
-from crl_bench.runs.report import render_run_report, report_path, write_report
+from crl_bench.runs.report import (
+    render_run_report,
+    report_path,
+    require_ignored_output,
+    write_report,
+)
 from crl_bench.runs.runner import (
     BatchItem,
     BatchSummary,
@@ -341,6 +346,7 @@ def write_reports(
     runs_dir: Path,
     t1_unchecked: bool = False,
     prompts_dir: Path | None = None,
+    is_ignored: Callable[[Path], bool] | None = None,
 ) -> list[Path]:
     """One report per model. The online run and ``--offline`` both end here, so they agree."""
     shas = {
@@ -356,6 +362,8 @@ def write_reports(
             prompt_shas=shas, t1_unchecked=t1_unchecked,
         )  # fmt: skip
         path = report_path(m, model, reports_dir=reports_dir, runs_dir=runs_dir)
+        if m.split == "test":
+            require_ignored_output(path, is_ignored)
         write_report(path, text)
         paths.append(path)
     return paths

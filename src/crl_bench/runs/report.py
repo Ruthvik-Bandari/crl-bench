@@ -8,7 +8,7 @@ It carries counts, rates and shas only: never a letter, a quote, a passage or a 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -22,6 +22,22 @@ from crl_bench.schemas import Condition, ContextsMeta, RunMatrix, RunRecord, Tas
 
 M3_PARSE_FAILURE_MAX: Final = 0.05
 _NAMESPACE: Final = {"letter": "letters", "g": "#g (gold)", "d": "#d (model)"}
+
+
+class UnignoredOutputError(ValueError):
+    """A test-split output would be written somewhere git does not ignore (C1: fail closed)."""
+
+
+def require_ignored_output(path: Path, is_ignored: Callable[[Path], bool] | None = None) -> None:
+    """Refuse a test-split output path that is not git-ignored. A path outside the repository
+    counts as not ignored."""
+    from crl_bench.runs.contexts import git_ignored
+
+    if not (is_ignored or git_ignored)(path):
+        raise UnignoredOutputError(
+            f"{path} is not git-ignored; test-split outputs are written only to ignored paths "
+            "(for example under runs/reports/)"
+        )
 
 
 def report_path(m: RunMatrix, model: str, *, reports_dir: Path, runs_dir: Path) -> Path:

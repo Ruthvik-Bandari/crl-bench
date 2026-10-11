@@ -503,3 +503,48 @@ def test_a_bundle_built_from_another_quote_is_no_bundle_and_never_cached(
     assert [s.reason for s in plan.skipped if s.condition is Condition.RETRIEVAL] == [
         "no bundle: quote changed since it was built: run `crl-bench retrieval contexts --matrix t`"
     ]
+
+
+def test_a_test_split_report_must_be_git_ignored_and_nothing_is_written_otherwise(
+    tmp_path: Path,
+) -> None:
+    from crl_bench.runs.report import UnignoredOutputError
+
+    m = RunMatrix.model_validate(
+        {
+            "name": "t", "split": "test", "letters": "sample", "gold": "v1", "tasks": ["T1"],
+            "t23_inputs": ["model"], "conditions": ["closed_book"], "models": ["fake"],
+            "trials": 2,
+        }
+    )  # fmt: skip
+    store = RunStore(tmp_path / "runs")
+    plan = plan_from_cache(m, LETTERS, store, {"fake": VERSION}, {})
+    args: dict[str, Any] = {
+        "reports_dir": tmp_path / "reports", "runs_dir": tmp_path / "runs",
+    }  # fmt: skip
+    common: dict[str, Any] = {**args}
+    with pytest.raises(UnignoredOutputError, match="not git-ignored"):
+        write_reports(
+            m,
+            "e" * 64,
+            plan,
+            {"fake": VERSION},
+            {"fake": _cfg()},
+            store,
+            {},
+            **common,
+            is_ignored=lambda _p: False,
+        )
+    assert not (tmp_path / "runs" / "reports").exists()
+    (path,) = write_reports(
+        m,
+        "e" * 64,
+        plan,
+        {"fake": VERSION},
+        {"fake": _cfg()},
+        store,
+        {},
+        **common,
+        is_ignored=lambda _p: True,
+    )
+    assert path.is_file()

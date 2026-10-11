@@ -1,2 +1,2 @@
-records 14 (skipped: abstained 0, not ok 10)
-pairs 7: cached 0, new 7, claims with truncated input 0
+records 21 (skipped: abstained 0, not ok 3)
+pairs 36: cached 0, new 36, claims with truncated input 0

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import time
 from collections import Counter
 from datetime import date
 from enum import StrEnum
@@ -32,6 +33,14 @@ from crl_bench.catalogs.ecfr import EcfrClient, EcfrError
 from crl_bench.catalogs.fda_guidance import ingest_fda_guidance
 from crl_bench.catalogs.ich import SEED_PATH, IchCatalogError, build_ich_catalog
 from crl_bench.codebook import CodebookError, check_codebook
+from crl_bench.corpus.config import RetrievalConfigError, load_retrieval_config
+from crl_bench.corpus.fetch import (
+    CorpusSelectionError,
+    fetch_corpus,
+    load_references,
+    select_documents,
+    select_ich,
+)
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
@@ -52,7 +61,7 @@ from crl_bench.extract.pages import (
     TesseractEngine,
     extract_all,
 )
-from crl_bench.ingest.download import DownloadError
+from crl_bench.ingest.download import DownloadError, https_open
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
 from crl_bench.ingest.snapshot import SnapshotError
@@ -113,6 +122,8 @@ catalog_app = typer.Typer(no_args_is_help=True, help="Snapshot official regulato
 app.add_typer(catalog_app, name="catalog")
 references_app = typer.Typer(no_args_is_help=True, help="Find and resolve citations in letters.")
 app.add_typer(references_app, name="references")
+corpus_app = typer.Typer(no_args_is_help=True, help="Build the retrieval corpus.")
+app.add_typer(corpus_app, name="corpus")
 
 pilot_app = typer.Typer(
     invoke_without_command=True,
@@ -313,6 +324,69 @@ def references_letters(
         + ", ".join(f"{k} {by[k]}" for k in sorted(by))
         + f"; wrote {report_path}"
     )
+
+
+@corpus_app.command("fetch")
+def corpus_fetch(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    catalog_dir: CatalogDir = Path("data/catalogs"),
+    config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    version: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+    profile: Annotated[
+        str | None, typer.Option(help="Override the config profile: full | focused.")
+    ] = None,
+) -> None:
+    """Fetch the corpus sources (sha-pinned, paced, resumable) and freeze their manifest."""
+    try:
+        cfg, _ = load_retrieval_config(config)
+        if profile is not None:
+            cfg = cfg.model_copy(
+                update={"corpus": cfg.corpus.model_copy(update={"profile": profile})}
+            )
+            cfg = type(cfg).model_validate(cfg.model_dump())
+        catalogs = load_catalogs(manifest_dir, catalog_dir)
+        selection = select_documents(catalogs, load_references(manifest_dir), cfg)
+        started = time.monotonic()
+        res = fetch_corpus(
+            selection,
+            raw_dir,
+            https_open,
+            manifest_dir=manifest_dir,
+            version=version,
+            profile=cfg.corpus.profile,
+            progress=typer.echo,
+        )
+    except (
+        CatalogsMissingError,
+        CorpusSelectionError,
+        RetrievalConfigError,
+        SnapshotError,
+        DownloadError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:
+        _fail(exc, "corpus fetch")
+    _, superseded = select_ich(catalogs.ich)
+    typer.echo(
+        f"profile {cfg.corpus.profile}: {len(selection)} documents; fetched {res.fetched}, "
+        f"reused {res.reused}, removed-versions {res.removed}, missing {len(res.missing)}; "
+        f"{res.total_bytes} bytes; {res.requests} requests; {time.monotonic() - started:.1f}s"
+    )
+    for source_id, why in res.missing:
+        typer.echo(f"missing: {source_id}: {why}")
+    for rec in superseded:
+        typer.echo(f"ICH superseded revision not ingested: {rec.code}")
+    if not res.complete:
+        typer.echo(
+            "incomplete: retryable failures remain; the manifest was NOT written. "
+            "Rerun the same command to resume.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    typer.echo(f"wrote {res.manifest_path}")
 
 
 @extract_app.command("pages")

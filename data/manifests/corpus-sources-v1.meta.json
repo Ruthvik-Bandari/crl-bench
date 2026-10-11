@@ -1,0 +1,19 @@
+{
+  "version": "v1",
+  "profile": "full",
+  "doc_count": 1709,
+  "ok_count": 1701,
+  "removed_count": 5,
+  "counts_by_kind": {
+    "cfr": 491,
+    "fda_guidance": 1133,
+    "ich": 77
+  },
+  "missing": {
+    "fdag-data-standards-catalog": "https://www.fda.gov/media/185927/download: not a PDF (body does not start with %PDF-)",
+    "fdag-diversity-action-plans-improve-enrollment-participants-underrepresented-populations-clinical-studies": "no pdf_url in the catalog",
+    "fdag-potency-assay-considerations-monoclonal-antibodies-and-other-therapeutic-proteins-targeting-viral": "https://www.fda.gov/media/165746/download: not a PDF (body does not start with %PDF-)"
+  },
+  "total_bytes": 394978207,
+  "manifest_sha256": "4144bfa012eb6b62fd2173d739f25b739bfbdcc56c850567fad74a63f44344a4"
+}

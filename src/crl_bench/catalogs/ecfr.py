@@ -17,7 +17,7 @@ import time
 import urllib.error
 import xml.etree.ElementTree as ET
 import zlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date
@@ -239,6 +239,16 @@ class EcfrHistory:
         for versions in self._by_section.values():
             versions.sort(key=lambda v: v.date)
         self.earliest: date = min(self.part_earliest.values())  # earliest across all parts
+
+    def iter_versions(self) -> Iterator[tuple[str, date, bool]]:
+        """Every (section, version date, removed) in the covered parts, sorted.
+
+        eCFR lists one row per issue of the same amendment date; they are one text, so the
+        last row per (section, date) stands, as ``exists`` reads it.
+        """
+        for section in sorted(self._by_section):
+            for when, v in {v.date: v for v in self._by_section[section]}.items():
+                yield section, when, v.removed
 
     def exists(self, section: str, on: date) -> Existence:
         part = part_of(section)

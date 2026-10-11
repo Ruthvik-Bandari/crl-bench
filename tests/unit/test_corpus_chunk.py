@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from datetime import date
 from itertools import pairwise
@@ -17,11 +18,18 @@ from crl_bench.cli import app
 from crl_bench.corpus.build import (
     CorpusBuildError,
     build_corpus,
+    chunking_sha256,
     corpus_paths,
     distribution,
     verify_corpus,
 )
-from crl_bench.corpus.chunk import approx_tokens, chunk_document
+from crl_bench.corpus.chunk import (
+    approx_tokens,
+    chunk_document,
+    chunk_document_ex,
+    index_text,
+    skip_reason,
+)
 from crl_bench.corpus.fetch import SourceRow, source_file
 from crl_bench.corpus.ich_dates import IchDate
 from crl_bench.corpus.text import (
@@ -34,7 +42,7 @@ from crl_bench.corpus.text import (
 )
 from crl_bench.hashing import sha256_bytes, sha256_text
 from crl_bench.ingest.snapshot import SnapshotError
-from crl_bench.schemas import CharSpan, ChunkingSection
+from crl_bench.schemas import CharSpan, Chunk, ChunkingSection, RetrievalConfig
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "pdfs"
 CFG = ChunkingSection(max_approx_tokens=100, min_approx_tokens=10)
@@ -105,8 +113,13 @@ def test_sentences_numbered_lists_and_lowercase_wraps_are_not_headings() -> None
 
 
 def test_margin_line_numbers_do_not_hide_a_heading() -> None:
-    made = chunks_of(f"36 II. BACKGROUND\n37\n38 {body(3)}")
-    assert paths(made) == ["ii"]
+    numbered = "\n".join(f"{n} {SENTENCE.strip()}" for n in range(37, 49))
+    made = chunks_of(f"36 II. BACKGROUND\n{numbered}\n49 III. DISCUSSION\n{numbered}")
+    assert paths(made) == ["ii", "iii"]
+    assert paths(chunks_of(f"36 2.1 Stability\n{numbered}\n49 2.2 Scope\n{numbered}", "ich")) == [
+        "2.1",
+        "2.2",
+    ]
 
 
 def test_unnumbered_all_caps_heading_gets_an_ordinal_not_text() -> None:
@@ -393,6 +406,7 @@ def test_build_writes_text_free_manifests_and_reports_gaps(world: dict[str, obje
     assert res.meta.missing == ["fdag-g-gone: no pdf_url in the catalog"]
     assert res.stats.removed == ["cfr-314.110-v20210101"]
     assert list(res.stats.no_text) == ["fdag-g-scan"]
+    assert res.stats.ocr_recovered == []
     assert res.stats.low_text_docs == {"fdag-g-scan": [1], "fdag-g-text": [1, 2]}
     assert res.stats.ocr_pages == 0
     docs = [json.loads(x) for x in res.docs_path.read_text("utf-8").splitlines()]
@@ -401,7 +415,9 @@ def test_build_writes_text_free_manifests_and_reports_gaps(world: dict[str, obje
     assert by_id["cfr-314.110-v20190129"]["target_ids"] == ["21 CFR 314.110"]
     assert by_id["fdag-g-scan"]["chunk_count"] == 0
     assert by_id["fdag-g-text"]["valid_from"] is None  # ruling R2
-    manifest = res.chunks_path.read_text("utf-8") + res.docs_path.read_text("utf-8")
+    manifest = gzip.decompress(res.chunks_path.read_bytes()).decode() + res.docs_path.read_text(
+        "utf-8"
+    )
     assert "synthetic text fixture" not in manifest
     assert "Complete response" not in manifest
     assert (
@@ -470,3 +486,211 @@ def test_distribution_summarises_token_lengths() -> None:
     assert distribution([]) == {"n": 0}
     d = distribution(list(range(1, 101)))
     assert (d["n"], d["mean"], d["median"], d["p95"], d["max"]) == (100, 50.5, 51, 95, 100)
+
+
+# ---- fix round 1: CFR levels, TOC, headings, the retrieval view, indexability, OCR, gzip ----
+
+
+def _cfr_paths(*paragraphs: str) -> tuple[list[str], dict[str, str]]:
+    xml = (
+        '<DIV8 N="201.25" TYPE="SECTION"><HEAD>\xc2\xa7 201.25 Bar code.</HEAD>'.encode()
+        + "".join(f"<P>{p}</P>" for p in paragraphs).encode()
+        + b"</DIV8>"
+    )
+    doc = cfr_document_text(parse_section(section_xml=xml, as_of=date(2016, 11, 29)))
+    made = chunk_document("cfr-201.25-v20161129", doc, "cfr", CFG)
+    return paths(made), {c.section_path: t for c, t in made}
+
+
+def test_cfr_roman_paragraph_after_an_inline_number_nests_in_its_parent() -> None:
+    order, text = _cfr_paths(
+        "(a) First.",
+        "(b) Second.",
+        "(c) Third with an inline (1) item and more words",
+        "(i) A roman sub-paragraph.",
+        "(ii) Another one.",
+        "(d) Fourth.",
+    )
+    assert order == ["body", "p-a", "p-b", "p-c", "p-d"]
+    assert "(i) A roman" in text["p-c"]
+    assert "(ii) Another" in text["p-c"]
+
+
+def test_cfr_h_then_i_is_the_next_top_level_paragraph() -> None:
+    order, _ = _cfr_paths("(g) G.", "(h) H.", "(i) I.", "(j) J.")
+    assert order == ["body", "p-g", "p-h", "p-i", "p-j"]
+
+
+def test_cfr_skipped_reserved_letter_and_double_letters_stay_top_level() -> None:
+    order, _ = _cfr_paths("(a) A.", "(c) C after a reserved (b).", "(d) D.")
+    assert order == ["body", "p-a", "p-c", "p-d"]
+    order, _ = _cfr_paths("(y) Y.", "(z) Z.", "(aa) AA.", "(bb) BB.")
+    assert order == ["body", "p-y", "p-z", "p-aa", "p-bb"]
+
+
+def test_ellipsis_bullets_and_table_rows_are_not_a_table_of_contents() -> None:
+    bullets = "\n".join(f"...the sponsor should confirm item {n} of the list" for n in range(5))
+    rows = "\n".join(f"Sample {n} ........ {n + 10}" for n in range(5))
+    prose = (
+        "Results are shown in the table. The values are described in detail in the "
+        "following paragraphs of this section of the guidance."
+    )
+    made = chunks_of(f"I. INTRODUCTION\n{bullets}\n\n{rows}\n\n{prose}")
+    joined = "\n".join(t for _, t in made)
+    assert "confirm item 4" in joined
+    assert "Sample 4 ........ 14" in joined
+    assert chunk_document_ex("d", DocText(text=bullets + "\n" + rows), "ich", CFG).toc_chars == 0
+
+
+def test_an_untitled_toc_of_heading_lines_is_still_dropped_and_counted() -> None:
+    toc = "\n".join(f"{n}. SECTION NUMBER {n} ...... {n + 3}" for n in range(1, 8))
+    res = chunk_document_ex("d", DocText(text=f"{toc}\n\n1. INTRODUCTION\n{body(4)}"), "ich", CFG)
+    assert res.toc_regions == 1
+    assert res.toc_chars >= len(toc) - 1
+    assert paths(res.chunks) == ["1"]
+
+
+def test_numbered_prose_is_not_a_heading() -> None:
+    wrapped = "820.75. Stability testing should be done\nbefore release of the lot."
+    assert paths(chunks_of(f"{body(2)}\n{wrapped}\n{body(2)}", "ich")) == ["front"]
+    inline = "820.75. Stability testing should be done."
+    assert paths(chunks_of(f"{body(2)}\n{inline}\n{body(2)}")) == ["front"]
+    question = f"1. INTRODUCTION\n{body(2)}\n\n2.1 What should I do?\n{body(2)}"
+    assert paths(chunks_of(question, "ich")) == ["1", "2.1"]
+
+
+def test_index_text_maps_ligatures_and_strips_draft_margin_numbers() -> None:
+    assert index_text("Ɵ paƟents ﬁrst ﬂow") == "ti patients first flow"
+    draft = "\n".join(f"{n} Line number {n} of the draft text." for n in range(10, 16))
+    assert index_text(draft).splitlines()[0] == "Line number 10 of the draft text."
+    plain = "The 21 CFR 314.50 text\n5 mg tablets are used\nand more words follow here"
+    assert index_text(plain) == plain
+    assert index_text("37\n38 a b\n39 c d\n40 e f") == "\na b\nc d\ne f"
+
+
+def test_skip_reasons_and_the_indexable_flag() -> None:
+    long_text = body(8)
+    assert skip_reason("iv", 1) == "numeral_only"
+    assert skip_reason("12\n13", 2) == "numeral_only"
+    assert skip_reason("23 = 2.73", 3) == "no_alpha_token"
+    assert skip_reason("t1/2: The apparent", 5) == "too_short"
+    assert skip_reason(long_text, 100) is None
+    assert skip_reason("Few words only", 60) is None  # long enough in tokens
+    made = chunks_of(f"1. INTRODUCTION\n{long_text}\n\n2. SCOPE\nIV", "ich")
+    flags = {c.section_path: (c.indexable, c.skip_reason) for c, _ in made}
+    assert flags["1"] == (True, None)
+    assert flags["2"] == (False, "too_short")
+    with pytest.raises(ValueError, match="skip_reason"):
+        Chunk(
+            chunk_id="d#a#0",
+            doc_id="d",
+            section_path="a",
+            chunk_index=0,
+            start=0,
+            end=1,
+            approx_tokens=1,
+            text_sha256="a" * 64,
+            indexable=False,
+        )
+
+
+def test_lone_roman_page_numbers_and_long_lines_as_furniture() -> None:
+    long_line = " ".join(["Repeated"] * 20)
+    pages = [f"{r}\n{long_line}\n{body(2)}" for r in ("i", "ii", "iii", "iv")]
+    doc = paged(*pages)
+    made = chunk_document("doc-a", doc, "fda_guidance", CFG)
+    joined = "\n".join(t for _, t in made)
+    assert "\niii\n" not in joined
+    assert not joined.startswith("i\n")
+    assert joined.count(long_line) == 4  # over 15 words: body text, never furniture
+
+
+def test_hard_cut_prefers_a_line_end() -> None:
+    text = "\n".join(["alpha beta gamma"] * 60)
+    made = chunks_of(text)
+    assert len(made) > 2
+    assert all(t.endswith("gamma") for _, t in made)
+
+
+def test_chunking_pin_ignores_the_rest_of_the_config() -> None:
+    base = RetrievalConfig()
+    dense = base.model_copy(update={"dense": base.dense.model_copy(update={"batch": 4})})
+    assert chunking_sha256(dense.chunking) == chunking_sha256(base.chunking)
+    other = base.chunking.model_copy(update={"max_approx_tokens": 300})
+    assert chunking_sha256(other) != chunking_sha256(base.chunking)
+
+
+class FakeOcr:
+    name = "tesseract-0.0-eng-psm3"
+
+    def image_to_text(self, image: object) -> str:
+        return "Synthetic recovered guidance text about stability studies. " * 6
+
+
+def test_a_scanned_pdf_is_recovered_by_ocr_with_the_engine_pinned_in_the_row(
+    world: dict[str, object],
+) -> None:
+    res = build_corpus(
+        world["rows"],  # type: ignore[arg-type]
+        {},
+        world["raw"],  # type: ignore[arg-type]
+        world["manifests"],  # type: ignore[arg-type]
+        world["corpus"],  # type: ignore[arg-type]
+        CFG,
+        config_sha256="a" * 64,
+        inputs_sha256={"x": "b" * 64},
+        ocr=FakeOcr(),
+    )
+    assert res.stats.ocr_recovered == ["fdag-g-scan"]
+    assert res.stats.no_text == {}
+    docs = {d["doc_id"]: d for d in map(json.loads, res.docs_path.read_text("utf-8").splitlines())}
+    assert docs["fdag-g-scan"]["extractor"] == "pypdfium2-ocr-1+tesseract-0.0-eng-psm3"
+    assert docs["fdag-g-scan"]["chunk_count"] > 0
+    assert docs["fdag-g-text"]["extractor"] == "pypdfium2-textlayer-1"
+
+
+def test_the_chunk_manifest_is_a_deterministic_gzip_without_nulls(world: dict[str, object]) -> None:
+    res = _build(world)
+    raw = res.chunks_path.read_bytes()
+    assert res.chunks_path.name == "corpus-v1.chunks.jsonl.gz"
+    assert raw[:2] == b"\x1f\x8b"
+    assert raw[4:8] == b"\x00\x00\x00\x00"  # no mtime
+    plain = gzip.decompress(raw)
+    assert sha256_bytes(plain) == res.meta.chunks_manifest_sha256
+    assert b"null" not in plain
+    assert verify_corpus(world["manifests"], world["corpus"]).mismatches == []  # type: ignore[arg-type]
+
+
+def test_a_passage_repeated_across_five_documents_is_boilerplate(tmp_path: Path) -> None:
+    raw, manifests = tmp_path / "raw", tmp_path / "m"
+    manifests.mkdir()
+    pdf = (FIXTURES / "text_two_pages.pdf").read_bytes()
+
+    def rows(n: int) -> list[SourceRow]:
+        out = []
+        for i in range(n):
+            row = _row("fda_guidance", f"g{i}", f"fdag-g{i}", "2020-01-01", sha256_bytes(pdf))
+            path = source_file(raw, row.kind, row.source_id, row.doc_id, row.version, row.url)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(pdf)
+            out.append(row)
+        return out
+
+    def run(n: int, sub: str):  # type: ignore[no-untyped-def]
+        return build_corpus(
+            rows(n),
+            {},
+            raw,
+            manifests / sub,
+            tmp_path / "c" / sub,
+            CFG,
+            config_sha256="a" * 64,
+            inputs_sha256={"x": "b" * 64},
+        )
+
+    (manifests / "four").mkdir()
+    (manifests / "five").mkdir()
+    assert run(4, "four").stats.skip_reasons.get("boilerplate", 0) == 0
+    five = run(5, "five").stats.skip_reasons
+    assert five["boilerplate"] > 0
+    assert "indexable" not in five

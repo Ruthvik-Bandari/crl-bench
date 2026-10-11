@@ -36,6 +36,7 @@ from crl_bench.codebook import CodebookError, check_codebook
 from crl_bench.corpus.build import (
     CorpusBuildError,
     build_corpus,
+    chunking_sha256,
     distribution,
     load_sources,
     verify_corpus,
@@ -49,6 +50,7 @@ from crl_bench.corpus.fetch import (
 )
 from crl_bench.corpus.ich_dates import IchDatesError, load_ich_chains, load_ich_dates
 from crl_bench.corpus.ids import guidance_doc_id, ich_doc_id
+from crl_bench.corpus.text import PinnedTesseract
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
@@ -491,7 +493,7 @@ def corpus_build(
 ) -> None:
     """Chunk the frozen sources offline (no network, no OCR) and freeze the text-free manifests."""
     try:
-        cfg, cfg_sha = load_retrieval_config(config)
+        cfg, _ = load_retrieval_config(config)
         rows, sources_meta = load_sources(manifest_dir, version)
         catalogs = load_catalogs(manifest_dir, catalog_dir)
         titles = {guidance_doc_id(g.guidance_id): g.title for g in catalogs.guidance}
@@ -512,13 +514,15 @@ def corpus_build(
             cfg.chunking,
             version=version,
             profile=cfg.corpus.profile,
-            config_sha256=cfg_sha,
+            config_sha256=chunking_sha256(cfg.chunking),
+            ocr=PinnedTesseract(),
             inputs_sha256=inputs,
             progress=typer.echo,
         )
     except (
         CatalogsMissingError,
         CorpusBuildError,
+        OcrUnavailableError,
         RetrievalConfigError,
         SnapshotError,
         FileNotFoundError,
@@ -543,6 +547,9 @@ def corpus_build(
         f"ICH date cross-check (yaml vs page-1 line): {dict(sorted(st.ich_date_check.items()))}"
     )
     typer.echo(f"documents with low-text pages: {len(st.low_text_docs)}")
+    typer.echo(f"table-of-contents regions dropped: {st.toc_regions} ({st.toc_chars} chars)")
+    typer.echo(f"chunks by indexability: {dict(sorted(st.skip_reasons.items()))}")
+    typer.echo(f"OCR: {st.ocr_pages} pages; recovered {len(st.ocr_recovered)} documents")
     for doc_id, why in sorted(st.no_text.items()):
         typer.echo(f"no text: {doc_id}: {why}")
     typer.echo(f"wrote {res.docs_path}, {res.chunks_path}, {res.meta_path}")

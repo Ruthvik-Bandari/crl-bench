@@ -13,6 +13,8 @@ against the committed manifests, which is how a collaborator proves an identical
 
 from __future__ import annotations
 
+import gzip
+import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -22,7 +24,12 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from crl_bench.catalogs.ecfr import parse_section
-from crl_bench.corpus.chunk import CHUNKER_VERSION, ChunkWithText, chunk_document
+from crl_bench.corpus.chunk import (
+    CHUNKER_VERSION,
+    ChunkWithText,
+    boilerplate_key,
+    chunk_document_ex,
+)
 from crl_bench.corpus.fetch import SourceRow, SourcesMeta, source_file, sources_paths
 from crl_bench.corpus.text import (
     DocText,
@@ -30,10 +37,12 @@ from crl_bench.corpus.text import (
     cfr_document_text,
     document_text,
     ich_step4_date,
+    ocr_document_text,
 )
+from crl_bench.extract.pages import OcrEngine
 from crl_bench.hashing import sha256_bytes, sha256_text
-from crl_bench.ingest.snapshot import SnapshotError, guard_frozen, to_jsonl, write_snapshot
-from crl_bench.io import atomic_write_text
+from crl_bench.ingest.snapshot import SnapshotError, guard_frozen, to_jsonl
+from crl_bench.io import atomic_write_bytes, atomic_write_text
 from crl_bench.schemas import (
     Chunk,
     ChunkingSection,
@@ -47,6 +56,8 @@ from crl_bench.schemas import (
 EXTRACTOR_PDF = "pypdfium2-textlayer-1"
 EXTRACTOR_CFR = "ecfr-xml-1"
 EXTRACTOR_NONE = "none-removed"
+EXTRACTOR_OCR = "pypdfium2-ocr-1"
+BOILERPLATE_DOCS = 5  # a passage repeated in this many documents is boilerplate
 EMPTY_SHA = sha256_bytes(b"")
 _VALID_FROM_SOURCE: dict[str, ValidFromSource] = {
     "cfr": "ecfr_version",
@@ -77,7 +88,11 @@ class BuildStats:
     below_min_chunks: int = 0
     ich_date_check: Counter[str] = field(default_factory=Counter)  # yaml vs page-1 line
     pages: int = 0
-    ocr_pages: int = 0  # always 0: the text layer only
+    ocr_pages: int = 0
+    ocr_recovered: list[str] = field(default_factory=list)  # empty text layer, OCR found text
+    toc_regions: int = 0
+    toc_chars: int = 0
+    skip_reasons: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +108,7 @@ def corpus_paths(manifest_dir: Path, version: str) -> tuple[Path, Path, Path]:
     stem = f"corpus-{version}"
     return (
         manifest_dir / f"{stem}.docs.jsonl",
-        manifest_dir / f"{stem}.chunks.jsonl",
+        manifest_dir / f"{stem}.chunks.jsonl.gz",
         manifest_dir / f"{stem}.meta.json",
     )
 
@@ -114,21 +129,33 @@ def load_sources(manifest_dir: Path, version: str) -> tuple[list[SourceRow], Sou
     return sorted(rows, key=lambda r: r.doc_id), meta
 
 
-def _doc_text(row: SourceRow, data: bytes) -> tuple[DocText, str | None]:
-    """Text of one source and, when no text came out, why."""
+def _doc_text(
+    row: SourceRow, data: bytes, ocr: OcrEngine | None
+) -> tuple[DocText, str | None, bool]:
+    """Text of one source, why none came out (if so), and whether OCR produced it."""
     if row.kind == "cfr":
         section = parse_section(section_xml=data, as_of=date.fromisoformat(row.version))
-        return cfr_document_text(section), None  # a reserved section still has its heading
+        return cfr_document_text(section), None, False  # a reserved section keeps its heading
     try:
         doc = document_text(data)
     except TextExtractionError as exc:
-        return DocText(text=""), f"pdf_error: {exc}"
-    if not doc.text.strip():
-        return doc, "empty text layer (scanned or image-only; OCR is not used here)"
-    return doc, None
+        return DocText(text=""), f"pdf_error: {exc}", False
+    if doc.text.strip():
+        return doc, None, False
+    if ocr is not None:
+        try:
+            scanned = ocr_document_text(data, ocr)
+        except TextExtractionError as exc:
+            return doc, f"ocr_error: {exc}", False
+        if scanned.text.strip():
+            return scanned, None, True
+        return doc, "empty text layer and OCR found no text", False
+    return doc, "empty text layer (scanned or image-only; OCR not run)", False
 
 
-def _corpus_doc(row: SourceRow, title: str, doc: DocText, chunk_count: int) -> CorpusDoc:
+def _corpus_doc(
+    row: SourceRow, title: str, doc: DocText, chunk_count: int, extractor: str
+) -> CorpusDoc:
     kind: CorpusKind = row.kind
     removed = row.status == "removed"
     targets = {"cfr": f"21 CFR {row.source_id}"}.get(kind, row.source_id)
@@ -153,7 +180,7 @@ def _corpus_doc(row: SourceRow, title: str, doc: DocText, chunk_count: int) -> C
         pages=len(doc.page_spans) or None,
         text_sha256=sha256_text(doc.text),
         chunk_count=chunk_count,
-        extractor=EXTRACTOR_NONE if removed else EXTRACTOR_CFR if kind == "cfr" else EXTRACTOR_PDF,
+        extractor=EXTRACTOR_NONE if removed else extractor,
     )
 
 
@@ -169,6 +196,7 @@ def build_corpus(
     profile: CorpusProfile = "full",
     config_sha256: str,
     inputs_sha256: Mapping[str, str],
+    ocr: OcrEngine | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> BuildResult:
     """Build every ``ok`` source into docs and chunks, then freeze (or verify) the manifests."""
@@ -177,9 +205,7 @@ def build_corpus(
     out_dir = corpus_dir / version
     stats = BuildStats()
     docs: list[CorpusDoc] = []
-    chunks: list[Chunk] = []
-    local_lines: list[str] = []
-    seen_ids: set[str] = set()
+    entries: list[tuple[Chunk, str, str]] = []  # (chunk, text, kind)
     for n, row in enumerate(sorted(rows, key=lambda r: r.doc_id), 1):
         if row.status == "missing":
             stats.missing.append(f"{row.doc_id}: {row.detail or ''}")
@@ -187,7 +213,7 @@ def build_corpus(
         title = titles.get(row.doc_id, f"21 CFR {row.source_id}" if row.kind == "cfr" else "")
         if row.status == "removed":
             stats.removed.append(row.doc_id)
-            docs.append(_corpus_doc(row, title, DocText(text=""), 0))
+            docs.append(_corpus_doc(row, title, DocText(text=""), 0, EXTRACTOR_NONE))
             stats.docs_by_kind[row.kind] += 1
             continue
         path = source_file(raw_dir, row.kind, row.source_id, row.doc_id, row.version, row.url)
@@ -197,13 +223,20 @@ def build_corpus(
             raise CorpusBuildError(f"{row.doc_id}: cannot read {path}: {exc}") from exc
         if sha256_bytes(data) != row.sha256:
             raise CorpusBuildError(f"{row.doc_id}: {path} no longer matches its pinned sha256")
-        doc, why = _doc_text(row, data)
-        made = chunk_document(row.doc_id, doc, row.kind, chunking)
+        doc, why, ocred = _doc_text(row, data, ocr)
+        result = chunk_document_ex(row.doc_id, doc, row.kind, chunking)
+        extractor = EXTRACTOR_CFR if row.kind == "cfr" else EXTRACTOR_PDF
+        if ocred and ocr is not None:
+            extractor = f"{EXTRACTOR_OCR}+{ocr.name}"
+            stats.ocr_recovered.append(row.doc_id)
+            stats.ocr_pages += len(doc.page_spans)
         if why is not None:
             stats.no_text[row.doc_id] = why
         if doc.low_text_pages:
             stats.low_text_docs[row.doc_id] = doc.low_text_pages
         stats.pages += len(doc.page_spans)
+        stats.toc_regions += result.toc_regions
+        stats.toc_chars += result.toc_chars
         if row.kind == "ich" and row.valid_from is not None and doc.page_spans:
             page1 = doc.text[doc.page_spans[0].start : doc.page_spans[0].end]
             found = ich_step4_date(page1)
@@ -214,25 +247,31 @@ def build_corpus(
                 if found is None
                 else "page1_differs"
             ] += 1
-        for chunk, text in made:
-            if chunk.chunk_id in seen_ids:
-                raise CorpusBuildError(f"chunk id collision across the corpus: {chunk.chunk_id}")
-            seen_ids.add(chunk.chunk_id)
-            chunks.append(chunk)
-            local_lines.append(ChunkWithText(**chunk.model_dump(), text=text).model_dump_json())
-            stats.tokens_by_kind.setdefault(row.kind, []).append(chunk.approx_tokens)
-            stats.below_min_chunks += chunk.approx_tokens < chunking.min_approx_tokens
+        entries += [(c, t, row.kind) for c, t in result.chunks]
         stats.docs_by_kind[row.kind] += 1
-        stats.chunks_by_kind[row.kind] += len(made)
-        docs.append(_corpus_doc(row, title, doc, len(made)))
+        docs.append(_corpus_doc(row, title, doc, len(result.chunks), extractor))
         atomic_write_text(
             out_dir / "docs" / f"{row.doc_id}.json",
             StoredDoc(doc_id=row.doc_id, **doc.model_dump()).model_dump_json() + "\n",
         )
         if progress and n % 100 == 0:
-            progress(f"{n}/{len(rows)} documents, {len(chunks)} chunks")
+            progress(f"{n}/{len(rows)} documents, {len(entries)} chunks")
 
-    docs_text, chunks_text = to_jsonl(docs), to_jsonl(chunks)
+    entries = _mark_boilerplate(entries)
+    ids = [c.chunk_id for c, _, _ in entries]
+    if len(set(ids)) != len(ids):
+        dup = sorted({i for i in ids if ids.count(i) > 1})
+        raise CorpusBuildError(f"chunk id collision across the corpus: {dup[:3]}")
+    chunks = [c for c, _, _ in entries]
+    for chunk, _, kind in entries:
+        stats.chunks_by_kind[kind] += 1
+        stats.tokens_by_kind.setdefault(kind, []).append(chunk.approx_tokens)
+        stats.below_min_chunks += chunk.approx_tokens < chunking.min_approx_tokens
+        stats.skip_reasons[chunk.skip_reason or "indexable"] += 1
+    local_lines = [ChunkWithText(**c.model_dump(), text=t).model_dump_json() for c, t, _ in entries]
+
+    docs_text = to_jsonl(docs)
+    chunks_text = "".join(c.model_dump_json(exclude_none=True) + "\n" for c in chunks)
     docs_sha, chunks_sha = sha256_text(docs_text), sha256_text(chunks_text)
     meta = CorpusMeta(
         version=version,
@@ -253,8 +292,36 @@ def build_corpus(
     )
     atomic_write_text(out_dir / "chunks.jsonl", "".join(x + "\n" for x in local_lines))
     atomic_write_text(docs_path, docs_text)
-    write_snapshot(chunks_path, chunks_text, meta_path, meta)
+    atomic_write_bytes(chunks_path, gzip_canonical(chunks_text))
+    atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
     return BuildResult(meta, stats, docs_path, chunks_path, meta_path)
+
+
+def gzip_canonical(text: str) -> bytes:
+    """Deterministic gzip: fixed level, no mtime, no file name."""
+    return gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0)
+
+
+def chunking_sha256(cfg: ChunkingSection) -> str:
+    """The config pin: sha256 of the canonical JSON of the ``chunking`` section only."""
+    return sha256_text(json.dumps(cfg.model_dump(), sort_keys=True, separators=(",", ":")))
+
+
+def _mark_boilerplate(
+    entries: list[tuple[Chunk, str, str]],
+) -> list[tuple[Chunk, str, str]]:
+    """Chunks whose normalized text appears in ``BOILERPLATE_DOCS`` or more documents."""
+    docs_of: dict[str, set[str]] = {}
+    keys = [boilerplate_key(t) if c.indexable else "" for c, t, _ in entries]
+    for (c, _, _), key in zip(entries, keys, strict=True):
+        if key:
+            docs_of.setdefault(key, set()).add(c.doc_id)
+    return [
+        (c.model_copy(update={"indexable": False, "skip_reason": "boilerplate"}), t, k)
+        if key and len(docs_of[key]) >= BOILERPLATE_DOCS
+        else (c, t, k)
+        for (c, t, k), key in zip(entries, keys, strict=True)
+    ]
 
 
 def _read_meta(path: Path) -> CorpusMeta | None:
@@ -280,16 +347,18 @@ def verify_corpus(manifest_dir: Path, corpus_dir: Path, version: str = "v1") -> 
     if meta is None:
         raise CorpusBuildError(f"{meta_path.name} not found; nothing to verify against")
     bad: list[str] = []
-    for path, want in (
-        (docs_path, meta.docs_manifest_sha256),
-        (chunks_path, meta.chunks_manifest_sha256),
+    docs_bytes = docs_path.read_bytes()
+    chunks_bytes = gzip.decompress(chunks_path.read_bytes())  # the pin is on the plain bytes
+    for name, data, want in (
+        (docs_path.name, docs_bytes, meta.docs_manifest_sha256),
+        (chunks_path.name, chunks_bytes, meta.chunks_manifest_sha256),
     ):
-        if sha256_bytes(path.read_bytes()) != want:
-            bad.append(f"{path.name}: does not match {meta_path.name}")
-    docs = [CorpusDoc.model_validate_json(x) for x in docs_path.read_text("utf-8").splitlines()]
+        if sha256_bytes(data) != want:
+            bad.append(f"{name}: does not match {meta_path.name}")
+    docs = [CorpusDoc.model_validate_json(x) for x in docs_bytes.decode("utf-8").splitlines()]
     want_chunks = {
         c.chunk_id: c
-        for c in (Chunk.model_validate_json(x) for x in chunks_path.read_text("utf-8").splitlines())
+        for c in (Chunk.model_validate_json(x) for x in chunks_bytes.decode("utf-8").splitlines())
     }
     local = corpus_dir / version
     texts: dict[str, str] = {}
@@ -317,6 +386,8 @@ def verify_corpus(manifest_dir: Path, corpus_dir: Path, version: str = "v1") -> 
         expected = want_chunks.get(row.chunk_id)
         if expected is None:
             bad.append(f"{row.chunk_id}: not in the committed manifest")
+        elif (row.indexable, row.skip_reason) != (expected.indexable, expected.skip_reason):
+            bad.append(f"{row.chunk_id}: local indexable flags differ from the manifest")
         elif sha256_text(row.text) != expected.text_sha256:
             bad.append(f"{row.chunk_id}: local text sha256 differs from the manifest")
         elif (doc := texts.get(row.doc_id)) is not None and doc[

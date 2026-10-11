@@ -12,16 +12,21 @@ version dated" regex is only a fallback (and a build-time cross-check).
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from collections.abc import Mapping
 from datetime import date, datetime
 
 import pypdfium2 as pdfium
+import pytesseract
+from PIL import Image
 from pydantic import BaseModel, ConfigDict
 
 from crl_bench.catalogs.ecfr import CfrSection
 from crl_bench.corpus.ich_dates import IchDate
 from crl_bench.extract.normalize import normalize_text
+from crl_bench.extract.pages import OCR_DPI, OcrEngine, OcrUnavailableError
 from crl_bench.schemas import CharSpan
 
 LOW_TEXT_CHARS = 200
@@ -44,8 +49,37 @@ class DocText(BaseModel):
     paragraph_spans: list[tuple[str, CharSpan]] = []  # eCFR only: (label, span) per paragraph
 
 
+class PinnedTesseract:
+    """The PR 2 Tesseract pipeline with the language and page segmentation mode spelled out.
+
+    ``name`` carries the Tesseract version, language and psm, so it is recorded in a document's
+    ``extractor`` and a different engine shows up as drift. One OpenMP thread keeps it stable.
+    """
+
+    LANG = "eng"
+    PSM = 3
+
+    def __init__(self) -> None:
+        if shutil.which("tesseract") is None:
+            raise OcrUnavailableError("Tesseract not found; install it (brew install tesseract)")
+        os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+        self.name = f"tesseract-{pytesseract.get_tesseract_version()}-{self.LANG}-psm{self.PSM}"
+
+    def image_to_text(self, image: Image.Image) -> str:
+        return str(pytesseract.image_to_string(image, lang=self.LANG, config=f"--psm {self.PSM}"))
+
+
 def document_text(pdf_bytes: bytes) -> DocText:
     """Text-layer text of a PDF; raises ``TextExtractionError`` when it cannot be read."""
+    return _read(pdf_bytes, None)
+
+
+def ocr_document_text(pdf_bytes: bytes, engine: OcrEngine) -> DocText:
+    """OCR text of every page, for a PDF whose text layer is empty (a scan)."""
+    return _read(pdf_bytes, engine)
+
+
+def _read(pdf_bytes: bytes, engine: OcrEngine | None) -> DocText:
     try:
         pdf = pdfium.PdfDocument(pdf_bytes)
     except pdfium.PdfiumError as exc:
@@ -58,11 +92,14 @@ def document_text(pdf_bytes: bytes) -> DocText:
         for i in range(len(pdf)):
             page = pdf[i]
             try:
-                textpage = page.get_textpage()
-                try:
-                    raw = textpage.get_text_range()
-                finally:
-                    textpage.close()
+                if engine is None:
+                    textpage = page.get_textpage()
+                    try:
+                        raw = textpage.get_text_range()
+                    finally:
+                        textpage.close()
+                else:
+                    raw = engine.image_to_text(page.render(scale=OCR_DPI / 72).to_pil())
             except pdfium.PdfiumError as exc:
                 raise TextExtractionError(f"cannot read page {i + 1}: {exc}") from exc
             finally:

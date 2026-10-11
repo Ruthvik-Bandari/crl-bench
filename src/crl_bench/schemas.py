@@ -735,8 +735,15 @@ class CorpusDoc(_Model):
         return self
 
 
+SkipReason = Literal["no_alpha_token", "too_short", "numeral_only", "boilerplate"]
+
+
 class Chunk(_Model):
-    """One chunk of a document's normalized text. Offsets index that text; no text is stored."""
+    """One chunk of a document's normalized text. Offsets index that text; no text is stored.
+
+    ``indexable`` is False (with a ``skip_reason``) for junk the retriever should not rank:
+    the chunk keeps its id and offsets, so citations and the frozen manifest stay stable.
+    """
 
     chunk_id: CitationId
     doc_id: DocId
@@ -749,9 +756,13 @@ class Chunk(_Model):
     cfr_paragraph: str | None = None
     approx_tokens: int = Field(ge=0)
     text_sha256: Sha256
+    indexable: bool = True
+    skip_reason: SkipReason | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if self.indexable != (self.skip_reason is None):
+            raise ValueError("skip_reason is set exactly when indexable is False")
         if parse_citation_id(self.chunk_id) != (self.doc_id, self.section_path, self.chunk_index):
             raise ValueError("chunk_id must equal doc_id#section_path#chunk_index")
         if self.end < self.start:
@@ -773,7 +784,7 @@ class CorpusMeta(_Model):
     version: NonEmptyStr
     profile: CorpusProfile
     inputs_sha256: dict[str, Sha256]  # guidance, ich, cfr catalogs and eCFR versions
-    config_sha256: Sha256
+    config_sha256: Sha256  # sha256 of the canonical JSON of the ``chunking`` config section
     chunker_version: NonEmptyStr
     doc_count: int = Field(ge=0)
     chunk_count: int = Field(ge=0)

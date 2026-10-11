@@ -33,18 +33,33 @@ from math import ceil
 from crl_bench.corpus.ids import cfr_paragraph_slug, section_slug
 from crl_bench.corpus.text import DocText
 from crl_bench.hashing import sha256_text
-from crl_bench.schemas import Chunk, ChunkingSection, CorpusKind
+from crl_bench.schemas import Chunk, ChunkingSection, CorpusKind, SkipReason
 
-CHUNKER_VERSION = "chunk-1"
+CHUNKER_VERSION = "chunk-2"
 _CHARS_PER_TOKEN = 4
 _EDGE_LINES = 3
 _MAX_HEADING_CHARS = 120
 _MAX_HEADING_WORDS = 20
 _HEADING = re.compile(r"^(?P<num>[IVXLC]+|[A-Z]|\d+(?:\.\d+)*)(?P<dot>\.?)\s+(?P<rest>[A-Z].*)$")
+_MARGIN_ANY = re.compile(r"^\d{1,4}(?:\s|$)")
 _MARGIN = re.compile(r"^\d{1,4}\s+(?P<rest>\S.*)$")
 _MAX_LIST_WORDS = 12
+_MIN_WORDS = 4
+_MIN_MARGIN_LINES = 4
+_MIN_TOKENS = 40
+_MAX_FURNITURE_WORDS = 15
+_MAX_TOC_WORDS = 12
+_MARGIN_SHARE = (
+    0.3  # a document is "line-numbered" when this share of its lines starts with a number
+)
+_PROSE_WORDS = frozenset(
+    {"should", "shall", "must", "may", "will", "is", "are", "can", "could", "would"}
+    | {"does", "do", "has", "have", "was", "were"}
+)
+_ROMAN_LONE = re.compile(r"^[ivxlc]+$")
 _MIN_CAPS_LETTERS = 5
-_TOC_LEADER = re.compile(r"\.{3,}|(?:\.\s){3,}")
+_TOC_LEADER = re.compile(r"\.{3,}|(?:\.\s){3,}")  # a heading never contains one
+_DOT_LEADER = re.compile(r"\.{4,}|(?:\.\s){4,}|(?:\.\s?){2,}\d{1,3}$")  # a TOC line's leader
 _TOC_PAGE = re.compile(r"\s\d{1,3}$")
 _TOC_TITLE = re.compile(r"^(?:table\s+of\s+)?contents\s*:?$", re.IGNORECASE)
 _SENTENCE = re.compile(r"[.!?][)\"\u201d\u2019]?(?=\s+[A-Z0-9(\u201c\"\u2018'])")
@@ -104,11 +119,16 @@ def _furniture(text: str, doc: DocText, lines: list[_Line]) -> set[int]:
     starts = [p.start for p in doc.page_spans]
     by_page: list[list[int]] = [[] for _ in range(pages)]
     for i, line in enumerate(lines):
-        if not _blank(line) and line.e - line.s <= _MAX_HEADING_CHARS:
+        if (
+            not _blank(line)
+            and line.e - line.s <= _MAX_HEADING_CHARS
+            and len(text[line.s : line.e].split()) <= _MAX_FURNITURE_WORDS
+        ):
             by_page[max(0, bisect_right(starts, line.s) - 1)].append(i)
 
     def key(i: int) -> str:
-        return re.sub(r"\d+", "#", " ".join(text[lines[i].s : lines[i].e].split())).lower()
+        flat = re.sub(r"\d+", "#", " ".join(text[lines[i].s : lines[i].e].split())).lower()
+        return "#" if _ROMAN_LONE.fullmatch(flat) else flat  # a lone roman page number
 
     edge: list[list[int]] = [sorted({*idx[:_EDGE_LINES], *idx[-_EDGE_LINES:]}) for idx in by_page]
     seen = Counter(k for idx in edge for k in {key(i) for i in idx})
@@ -125,13 +145,21 @@ class _Head:
     token: str
 
 
-def _classify(line: str) -> _Head | None:
+def _classify(line: str, *, margin: bool = False) -> _Head | None:
     """Heading kind and number of ``line``; a draft's margin line number is looked through."""
-    m = _MARGIN.match(line)
-    through = _classify_bare(m["rest"]) if m else None
-    if through is not None and through.kind in ("alpha", "caps"):
-        return through
+    if margin:
+        m = _MARGIN.match(line)
+        through = _classify_bare(m["rest"]) if m else None
+        if through is not None:
+            return through
     return _classify_bare(line)
+
+
+def _line_numbered(text: str, lines: list[_Line]) -> bool:
+    """A draft whose lines carry margin line numbers (a share of lines starts with 1-4 digits)."""
+    live = [ln for ln in lines if not _blank(ln)]
+    numbered = sum(1 for ln in live if _MARGIN_ANY.match(text[ln.s : ln.e]))
+    return len(live) >= 10 and numbered >= _MARGIN_SHARE * len(live)
 
 
 def _classify_bare(line: str) -> _Head | None:
@@ -141,7 +169,8 @@ def _classify_bare(line: str) -> _Head | None:
     if m:
         num, dot, rest = m["num"], m["dot"], m["rest"]
         words = rest.split()
-        if len(words) <= _MAX_HEADING_WORDS and rest[-1] not in ".;,:":
+        prose = rest[-1] != "?" and any(w.lower().strip(",") in _PROSE_WORDS for w in words)
+        if len(words) <= _MAX_HEADING_WORDS and rest[-1] not in ".;,:" and not prose:
             if "." in num:  # 2.1.4
                 return _Head("dec", num)
             if num.isdigit():
@@ -177,15 +206,32 @@ def _roman_value(token: str) -> int:
     return total
 
 
-def _toc_like(line: str) -> bool:
-    if _TOC_LEADER.search(line):
-        return True
+def _numbered(line: str) -> bool:
+    """A heading number with a dot ("1.", "IV.", "2.1"); a bare "25 A_1 ..." table row is not."""
     m = _HEADING.match(line)
-    return bool(m and len(line) <= _MAX_HEADING_CHARS and _TOC_PAGE.search(line))
+    return bool(m and (m["dot"] or "." in m["num"]))
+
+
+def _heading_shaped(line: str) -> bool:
+    return _numbered(line) or (line.upper() == line and any(c.isalpha() for c in line))
+
+
+def _toc_like(line: str) -> bool:
+    """A short, non-prose line with a dot leader, or a heading followed by a page number."""
+    words = line.split()
+    if not words or len(words) > _MAX_TOC_WORDS or words[0][0].islower():
+        return False
+    if _DOT_LEADER.search(line):
+        return True
+    return bool(_numbered(line) and _TOC_PAGE.search(line))
 
 
 def _toc_regions(text: str, lines: list[_Line], furniture: set[int]) -> list[tuple[int, int]]:
-    """Inclusive line ranges of table-of-contents regions (three or more TOC-like lines)."""
+    """Inclusive line ranges of table-of-contents regions.
+
+    Three or more TOC-like lines, and the region is titled ("Contents") or most of its lines
+    are heading-shaped TOC lines; ellipsis bullets and table rows never qualify.
+    """
     live = [i for i, ln in enumerate(lines) if not _blank(ln) and i not in furniture]
     like = [i for i in live if _toc_like(text[lines[i].s : lines[i].e])]
     regions: list[tuple[int, int]] = []
@@ -195,9 +241,13 @@ def _toc_regions(text: str, lines: list[_Line], furniture: set[int]) -> list[tup
         if len(run) >= 3:
             first, last = run[0], run[-1]
             before = [i for i in live if i < first]
-            if before and _TOC_TITLE.match(text[lines[before[-1]].s : lines[before[-1]].e]):
-                first = before[-1]
-            regions.append((first, last))
+            titled = bool(before) and bool(
+                _TOC_TITLE.match(text[lines[before[-1]].s : lines[before[-1]].e])
+            )
+            shaped = sum(_heading_shaped(text[lines[i].s : lines[i].e]) for i in run)
+            span = sum(1 for i in live if first <= i <= last)
+            if titled or shaped * 2 > span:
+                regions.append((before[-1] if titled else first, last))
         run.clear()
 
     pos = {i: n for n, i in enumerate(live)}
@@ -258,6 +308,7 @@ class _Paths:
 
 
 def _sections(text: str, lines: list[_Line], furniture: set[int]) -> list[_Sec]:
+    margin = _line_numbered(text, lines)
     toc = _toc_regions(text, lines, furniture)
     in_toc = {i for a, b in toc for i in range(a, b + 1)}
     paths = _Paths()
@@ -273,8 +324,8 @@ def _sections(text: str, lines: list[_Line], furniture: set[int]) -> list[_Sec]:
             continue
         ln = lines[i]
         if not _blank(ln) and i not in furniture and i not in in_toc:
-            head = _classify(text[ln.s : ln.e])
-            if head is not None and head.kind in ("int", "alpha") and _wraps(text, lines, i):
+            head = _classify(text[ln.s : ln.e], margin=margin)
+            if head is not None and head.kind != "caps" and _wraps(text, lines, i):
                 head = None
             if head is not None and paths.accepts(head):
                 marks.append((i, paths.path(head), False))
@@ -358,7 +409,9 @@ def _cut(text: str, s: int, e: int, limit: int) -> list[tuple[int, int]]:
     pieces: list[tuple[int, int]] = []
     while e - s > limit:
         window = text[s : s + limit + 1]
-        k = max(window.rfind(" "), window.rfind("\n"), window.rfind("\t"))
+        k = window.rfind("\n")
+        if k <= 0:
+            k = max(window.rfind(" "), window.rfind("\t"))
         cut = s + k if k > 0 else s + limit
         stop = cut
         while stop > s and text[stop - 1].isspace():
@@ -427,14 +480,40 @@ def _rebalance(groups: list[list[_Unit]], min_chars: int, limit: int) -> list[li
     return groups
 
 
-def _cfr_sections(doc: DocText, lines: list[_Line]) -> list[_Sec]:
+def _succ(cur: str, nxt: str) -> bool:
+    """``nxt`` follows ``cur`` as a top-level paragraph token: b after a, aa after z, 2 after 1.
+
+    One skipped letter is tolerated (a reserved paragraph) unless ``nxt`` could be a roman
+    numeral, so (c) then (i) is nested while (h) then (i) is the next paragraph.
+    """
+    if cur.isdigit() and nxt.isdigit():
+        return int(nxt) == int(cur) + 1
+    if len(cur) == 1 and len(nxt) == 1 and cur.isalpha() and nxt.isalpha():
+        gap = ord(nxt) - ord(cur)
+        return gap == 1 or (gap == 2 and nxt.lower() not in "ivx")
+    if cur.lower() == "z" and nxt.lower() in ("aa",):
+        return True
+    return (
+        len(cur) == 2
+        and len(nxt) == 2
+        and cur[0] == cur[1]
+        and nxt[0] == nxt[1]
+        and ord(nxt[0]) - ord(cur[0]) == 1
+    )
+
+
+def _cfr_sections(doc: DocText) -> list[_Sec]:
+    """One section per top-level paragraph; deeper labels and stray (i)/(1) nest in it."""
     starts: list[tuple[str | None, int]] = [(None, 0)]
     current: str | None = None
     for label, span in doc.paragraph_spans:
         match = _TOP_LABEL.match(label)
-        if match and match.group(0) != current:
-            current = match.group(0)
-            starts.append((current, span.start))
+        if match is None:
+            continue
+        token = match.group(0)[1:-1]
+        if token != current and (current is None or _succ(current, token)):
+            current = token
+            starts.append((f"({token})", span.start))
     out: list[_Sec] = []
     for n, (top, start) in enumerate(starts):
         end = starts[n + 1][1] if n + 1 < len(starts) else len(doc.text)
@@ -443,22 +522,83 @@ def _cfr_sections(doc: DocText, lines: list[_Line]) -> list[_Sec]:
     return out
 
 
-# ---- public --------------------------------------------------------------------------------
+# ---- the retrieval view and indexability --------------------------------------------------
+
+_LIGATURES = {
+    "\u019f": "ti",  # the broken "ti" glyph some PDFs emit (paƟents)
+    "\ufb00": "ff",
+    "\ufb01": "fi",
+    "\ufb02": "fl",
+    "\ufb03": "ffi",
+    "\ufb04": "ffl",
+    "\ufb05": "st",
+    "\ufb06": "st",
+}
+_LIGATURE_TABLE = str.maketrans(_LIGATURES)
+_MARGIN_STRIP = re.compile(r"^[ \t]*\d{1,4}(?:[ \t]+|$)", re.MULTILINE)
+_NUMERAL_TOKEN = re.compile(r"^(?:\d{1,4}|[ivxlcIVXLC]+|page|of)[.)]?$")
+
+
+def index_text(text: str) -> str:
+    """The retrieval/index view of chunk text; the chunk's offsets and sha stay on the original.
+
+    Maps broken ligature glyphs and, when at least half the lines start with a 1-4 digit margin
+    number (a line-numbered draft), strips those leading numbers.
+    """
+    text = text.translate(_LIGATURE_TABLE)
+    lines = text.split("\n")
+    live = [ln for ln in lines if ln.strip()]
+    numbered = sum(1 for ln in live if _MARGIN_ANY.match(ln.lstrip()))
+    if len(live) >= _MIN_MARGIN_LINES and numbered * 2 >= len(live):
+        text = "\n".join(_MARGIN_STRIP.sub("", ln) for ln in lines)
+    return text
+
+
+def skip_reason(text: str, tokens: int) -> SkipReason | None:
+    """Why a chunk is not worth ranking (``None`` when indexable); judged on ``index_text``."""
+    view = index_text(text)
+    words = view.split()
+    if all(_NUMERAL_TOKEN.fullmatch(w) for w in words):
+        return "numeral_only"
+    if not re.search(r"[A-Za-z]{3,}", view):
+        return "no_alpha_token"
+    if len(re.findall(r"[A-Za-z]+", view)) < _MIN_WORDS and tokens < _MIN_TOKENS:
+        return "too_short"
+    return None
+
+
+def boilerplate_key(text: str) -> str:
+    """Normalized text used to find a passage repeated across documents."""
+    return re.sub(r"\d+", "#", " ".join(index_text(text).split())).lower()
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkResult:
+    chunks: list[tuple[Chunk, str]]
+    toc_regions: int  # table-of-contents regions left out of the chunks
+    toc_chars: int
 
 
 def chunk_document(
     doc_id: str, doc: DocText, kind: CorpusKind, cfg: ChunkingSection
 ) -> list[tuple[Chunk, str]]:
     """Chunks of one document in text order, each with its text (``doc.text[start:end]``)."""
+    return chunk_document_ex(doc_id, doc, kind, cfg).chunks
+
+
+def chunk_document_ex(
+    doc_id: str, doc: DocText, kind: CorpusKind, cfg: ChunkingSection
+) -> ChunkResult:
+    """``chunk_document`` plus what the table-of-contents rule dropped."""
     text = doc.text
     if not text.strip():
-        return []
+        return ChunkResult([], 0, 0)
     lines = _lines(text)
     limit = cfg.max_approx_tokens * _CHARS_PER_TOKEN
     min_chars = cfg.min_approx_tokens * _CHARS_PER_TOKEN
     cfr = kind == "cfr"
     furniture: set[int] = set() if cfr else _furniture(text, doc, lines)
-    sections = _cfr_sections(doc, lines) if cfr else _sections(text, lines, furniture)
+    sections = _cfr_sections(doc) if cfr else _sections(text, lines, furniture)
     line_starts = [ln.start for ln in lines]
     page_starts = [p.start for p in doc.page_spans]
 
@@ -468,8 +608,10 @@ def chunk_document(
     used: set[str] = set()
     paths_used: set[str] = set()
     out: list[tuple[Chunk, str]] = []
+    toc_regions = toc_chars = 0
     for sec in sections:
         if sec.toc:
+            toc_regions, toc_chars = toc_regions + 1, toc_chars + (sec.end - sec.start)
             continue
         lo = bisect_right(line_starts, sec.start) - 1
         hi = bisect_right(line_starts, sec.end - 1) if sec.end > sec.start else lo
@@ -491,6 +633,7 @@ def chunk_document(
             if chunk_id in used:
                 raise ChunkingError(f"duplicate chunk id {chunk_id}")
             used.add(chunk_id)
+            reason = skip_reason(chunk_text, approx_tokens(len(chunk_text)))
             first_page = page_of(c_start) if doc.page_spans else None
             last_page = page_of(c_end - 1) if doc.page_spans else None
             out.append(
@@ -507,8 +650,12 @@ def chunk_document(
                         text_sha256=sha256_text(chunk_text),
                         page_start=first_page,
                         page_end=last_page,
+                        indexable=reason is None,
+                        skip_reason=reason,
                     ),
                     chunk_text,
                 )
             )
-    return out
+    if len({c.chunk_id for c, _ in out}) != len(out):
+        raise ChunkingError(f"{doc_id}: duplicate chunk ids")
+    return ChunkResult(out, toc_regions, toc_chars)

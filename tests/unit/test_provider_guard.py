@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import pytest
+
+from crl_bench.providers.config import ModelConfig
+from crl_bench.providers.guard import PaidProviderError, check_billing, is_local
+
+SECRET = "sk-super-secret-value-123"  # noqa: S105
+
+
+def _cfg(**over: object) -> ModelConfig:
+    base: dict[str, object] = {
+        "name": "alias-x",
+        "provider": "openai_compatible",
+        "base_url": "http://localhost:11434/v1",
+        "model": "m",
+    }
+    return ModelConfig(**{**base, **over})  # type: ignore[arg-type]
+
+
+def test_local_unpriced_model_is_allowed() -> None:
+    check_billing(_cfg(), allow_paid=False, budget_usd=None)
+    assert is_local(_cfg(base_url="http://127.0.0.1:8000/v1"))  # an ssh-tunnelled vLLM
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"base_url": "https://api.example.com/v1"},
+        {"api_key_env": "SOME_KEY"},
+        {"price_in_per_mtok": 1.0},
+        {"price_out_per_mtok": 1.0},
+    ],
+)
+def test_refuses_paid_signals_without_flag(over: dict[str, object]) -> None:
+    with pytest.raises(PaidProviderError, match="alias-x"):
+        check_billing(_cfg(**over), allow_paid=False, budget_usd=10.0)
+
+
+def test_hosted_url_is_not_local() -> None:
+    assert not is_local(_cfg(base_url="https://api.openai.com/v1"))
+    assert not is_local(_cfg(base_url="http://localhost.evil.example/v1"))
+
+
+def test_allow_paid_without_key_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PAID_KEY", raising=False)
+    cfg = _cfg(
+        base_url="https://api.example.com/v1",
+        api_key_env="PAID_KEY",
+        price_in_per_mtok=1.0,
+        price_out_per_mtok=2.0,
+    )
+    with pytest.raises(PaidProviderError, match="PAID_KEY is not set"):
+        check_billing(cfg, allow_paid=True, budget_usd=5.0)
+
+
+def test_key_and_prices_and_budget_are_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_KEY", SECRET)
+    cfg = _cfg(
+        base_url="https://api.example.com/v1",
+        api_key_env="PAID_KEY",
+        price_in_per_mtok=1.0,
+        price_out_per_mtok=2.0,
+    )
+    check_billing(cfg, allow_paid=True, budget_usd=5.0)
+    with pytest.raises(PaidProviderError, match="budget"):
+        check_billing(cfg, allow_paid=True, budget_usd=None)
+
+
+def test_remote_without_key_or_prices_is_unknown_billing() -> None:
+    cfg = _cfg(base_url="https://api.example.com/v1")
+    with pytest.raises(PaidProviderError, match="unknown billing"):
+        check_billing(cfg, allow_paid=True, budget_usd=5.0)
+
+
+def test_missing_prices_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_KEY", SECRET)
+    cfg = _cfg(base_url="https://api.example.com/v1", api_key_env="PAID_KEY")
+    with pytest.raises(PaidProviderError, match="prices"):
+        check_billing(cfg, allow_paid=True, budget_usd=5.0)
+
+
+def test_error_text_never_contains_the_env_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_KEY", SECRET)
+    cfg = _cfg(base_url="https://api.example.com/v1", api_key_env="PAID_KEY")
+    for allow, budget in ((False, None), (True, None), (True, 5.0)):
+        with pytest.raises(PaidProviderError) as info:
+            check_billing(cfg, allow_paid=allow, budget_usd=budget)
+        assert SECRET not in str(info.value)
+        assert "PAID_KEY" in str(info.value)

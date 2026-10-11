@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -981,3 +982,69 @@ class DenseIndexMeta(_Model):
     shape: tuple[int, int]
     encode_seconds: float = Field(ge=0)  # summed over every (resumed) session
     chunks_per_second: float = Field(ge=0)
+
+
+# --- Run matrix (PR 7) --------------------------------------------------------------------
+
+
+class MatrixPrompts(_Model):
+    """Prompt names (``prompts/<name>.md``) a matrix runs with."""
+
+    T1: NonEmptyStr = "t1_extraction.v2"
+    T2_closed: NonEmptyStr = "t2t3_classify_map_closed.v1"
+    T2_rag: NonEmptyStr = "t2t3_classify_map_rag.v1"
+
+
+class RunMatrix(_Model):
+    """One named experiment matrix (``configs/runs.yaml``).
+
+    ``T2`` is the single T2+T3 call (D-015). T1 is always closed-book; ``conditions`` apply to
+    T2. ORACLE runs on gold inputs only (C13). ``t23_inputs``: ``gold`` = ``<letter>#g<idx>``
+    items, ``model`` = ``<letter>#d<idx>`` items from the cached T1 output.
+    """
+
+    name: NonEmptyStr
+    split: Literal["dev", "test"]
+    letters: Literal["pilot", "gold", "all", "sample", "unannotated"]
+    gold: NonEmptyStr | None = None  # frozen gold version (test: required)
+    dev_gold: Path | None = None  # unfrozen dev annotation file (dev only)
+    allow_unannotated_dev: bool = False  # C3: lets ``letters: all`` through
+    tasks: list[Literal["T1", "T2"]] = Field(min_length=1)
+    t23_inputs: list[Literal["gold", "model"]] = Field(min_length=1)
+    conditions: list[Condition] = Field(min_length=1)
+    models: list[NonEmptyStr] = Field(min_length=1)
+    trials: int = Field(ge=1)
+    prompts: MatrixPrompts = MatrixPrompts()
+    corpus: NonEmptyStr | None = None
+    retriever: Literal["bm25", "dense", "hybrid"] = "hybrid"
+
+    @field_validator("tasks", mode="before")
+    @classmethod
+    def _no_t4(cls, v: object) -> object:
+        if isinstance(v, list) and "T4" in v:
+            raise ValueError("no T4 prompt, gold or verifier: PR 7 scope, D-018")
+        return v
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.split == "test" and self.letters in ("pilot", "gold", "all"):
+            raise ValueError(f"test split cannot use letters: {self.letters}")
+        if self.split == "dev" and self.letters in ("sample", "unannotated"):
+            raise ValueError(f"dev split cannot use letters: {self.letters}")
+        if self.letters == "all" and not self.allow_unannotated_dev:
+            raise ValueError("letters: all needs allow_unannotated_dev (C3); use pilot or gold")
+        if self.split == "test" and self.gold is None:
+            raise ValueError("a test matrix needs a frozen gold version")
+        if self.split == "test" and self.dev_gold is not None:
+            raise ValueError("dev_gold is dev only")
+        if self.letters == "gold" and (self.gold is None) == (self.dev_gold is None):
+            raise ValueError("letters: gold needs exactly one of gold and dev_gold")
+        if "gold" in self.t23_inputs and self.letters not in ("gold", "sample"):
+            raise ValueError("gold inputs need letters: gold (dev) or sample (test)")
+        if set(self.conditions) != {Condition.CLOSED_BOOK} and self.corpus is None:
+            raise ValueError("retrieval and oracle conditions need a corpus version")
+        if Condition.ORACLE in self.conditions and "gold" not in self.t23_inputs:
+            raise ValueError("oracle runs on gold inputs only (C13): add gold to t23_inputs")
+        if len(set(self.conditions)) != len(self.conditions):
+            raise ValueError("duplicate conditions")
+        return self

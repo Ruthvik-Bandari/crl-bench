@@ -137,6 +137,7 @@ from crl_bench.pilot_scored import (
 from crl_bench.prompts import PromptError, load_prompt
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
+from crl_bench.providers.guard import check_billing, is_local, is_paid
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
 from crl_bench.references.resolve import CatalogsMissingError, load_catalogs, resolve_text
@@ -153,6 +154,14 @@ from crl_bench.retrieval.dense import (
     load_dense_index,
 )
 from crl_bench.runs.cache import CacheError
+from crl_bench.runs.matrix import (
+    MatrixError,
+    git_tag_exists,
+    load_matrix,
+)
+from crl_bench.runs.matrix import (
+    dry_run as dry_run_report,
+)
 from crl_bench.runs.missing import missing_runs
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
@@ -1101,6 +1110,73 @@ def runs_missing(
         f"{model} @ {version}: expected {len(expected)} runs, missing {len(missing)} "
         f"(absent {by_reason['absent']}, error {by_reason['error']}); wrote {path}"
     )
+
+
+@app.command("run")
+def run_matrix_cmd(
+    matrix: Annotated[str, typer.Option(help="Matrix name in configs/runs.yaml.")],
+    models: Annotated[str | None, typer.Option(help="Comma list of aliases (default: matrix).")] = (
+        None
+    ),
+    models_path: Annotated[Path, typer.Option(help="Model aliases.")] = Path("configs/models.yaml"),
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Plan only: no network, no provider.")
+    ] = False,
+    model_version: Annotated[
+        str | None, typer.Option(help="Pinned version; default: discovered from the cache.")
+    ] = None,
+    allow_paid: Annotated[bool, typer.Option("--allow-paid", help="Allow billed models.")] = False,
+    budget_usd: Annotated[float | None, typer.Option(help="Spending cap for --allow-paid.")] = None,
+    allow_unannotated_dev: Annotated[
+        bool, typer.Option("--allow-unannotated-dev", help="Permit `letters: all` (C3).")
+    ] = False,
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+) -> None:
+    """Run an experiment matrix. Only `--dry-run` exists so far: it prints what would run."""
+    try:
+        m, _ = load_matrix(matrix_path, matrix, allow_unannotated_dev=allow_unannotated_dev)
+        if models is not None:
+            m = m.model_copy(update={"models": [a.strip() for a in models.split(",") if a.strip()]})
+        cfgs = load_models(models_path)
+        unknown = sorted(set(m.models) - cfgs.keys())
+        if unknown or not m.models:
+            raise ProviderError(f"unknown model aliases {unknown} (see {models_path})")
+        if not dry_run:
+            for alias in m.models:
+                check_billing(cfgs[alias], allow_paid=allow_paid, budget_usd=budget_usd)
+            raise MatrixError("only `run --dry-run` is implemented so far")
+        lines = dry_run_report(
+            m,
+            cfgs,
+            RunStore(runs_dir),
+            manifest_dir=manifest_dir,
+            gold_dir=gold_dir,
+            export=export,
+            tag_exists=git_tag_exists,
+            model_version=model_version,
+        )
+    except (
+        MatrixError,
+        RetrievalEvalError,
+        ProviderError,
+        CacheError,
+        GoldError,
+        PromptError,
+        FileNotFoundError,
+        SplitError,
+    ) as exc:
+        _fail(exc, "run")
+    for line in lines:
+        typer.echo(line)
+    for alias in m.models:
+        status = "local" if is_local(cfgs[alias]) and not is_paid(cfgs[alias]) else "PAID"
+        typer.echo(f"billing {alias}: {status}")
 
 
 codebook_app = typer.Typer(no_args_is_help=True, help="Annotation codebook checks.")

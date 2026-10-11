@@ -52,6 +52,8 @@ from crl_bench.runs.runner import (
     deficiency_item,
     effective_max_tokens,
     model_item_id,
+    model_items,
+    parse_t1,
     run_batch,
 )
 from crl_bench.runs.store import RunStore
@@ -264,12 +266,6 @@ def _seed(cfg: ModelConfig, trial: int) -> int | None:
     return None if cfg.params.seed is None else cfg.params.seed + trial
 
 
-def _parse_t1(rec: RunRecord) -> ExtractionOutput | None:
-    if rec.status != "ok" or rec.raw_response is None:
-        return None
-    return ExtractionOutput.model_validate_json(rec.raw_response)
-
-
 def _lookup_records(
     store: RunStore,
     cfg: ModelConfig,
@@ -300,26 +296,6 @@ def _lookup_records(
             if rec is not None:
                 out[(item.item_id, trial)] = rec
     return out
-
-
-def _t23_items(
-    chosen: Sequence[Candidate], t1_records: dict[tuple[str, int], RunRecord]
-) -> tuple[list[BatchItem], dict[str, str], dict[str, str]]:
-    """One ``#d`` item per deficiency of each letter's first-trial T1 output."""
-    items: list[BatchItem] = []
-    letters: dict[str, str] = {}
-    texts: dict[str, str] = {}
-    for c in chosen:
-        rec = t1_records.get((c.letter_id, 0))
-        out = None if rec is None else _parse_t1(rec)
-        if out is None:
-            continue
-        for idx, d in enumerate(out.deficiencies, 1):
-            item_id = model_item_id(c.letter_id, idx)
-            items.append(deficiency_item(item_id, d.quote))
-            letters[item_id] = c.letter_id
-            texts[item_id] = d.quote
-    return items, letters, texts
 
 
 def _ledger_for(
@@ -385,7 +361,9 @@ def run_pilot(
     t1_records = _lookup_records(
         store, cfg, t1_template, Task.T1_EXTRACTION, t1_items, trials, version, ExtractionOutput
     )
-    t23_items, deficiency_letters, deficiency_texts = _t23_items(chosen, t1_records)
+    t23_items, deficiency_letters, deficiency_texts = model_items(
+        [c.letter_id for c in chosen], t1_records
+    )
     t23_summary = run_batch(
         provider,
         cfg,
@@ -475,7 +453,7 @@ def expected_pilot_runs(
             and k.trial_id == 0
             and k.item_id not in quotes
         ):
-            out = _parse_t1(rec)
+            out = parse_t1(rec)
             if out is not None:
                 quotes[k.item_id] = [d.quote for d in out.deficiencies]
     expected = [
@@ -574,7 +552,9 @@ def run_pilot_offline(
     t1_records = _lookup_records(
         store, cfg, t1_template, Task.T1_EXTRACTION, t1_items, trials, version, ExtractionOutput
     )
-    t23_items, deficiency_letters, deficiency_texts = _t23_items(chosen, t1_records)
+    t23_items, deficiency_letters, deficiency_texts = model_items(
+        [c.letter_id for c in chosen], t1_records
+    )
     t23_records = _lookup_records(
         store,
         cfg,
@@ -674,7 +654,7 @@ def _record_row(rec: RunRecord, letter_id: str, **content: object) -> RecordRow:
 
 
 def _t1_row(run: PilotRun, letter_id: str, rec: RunRecord) -> RecordRow:
-    out = _parse_t1(rec)
+    out = parse_t1(rec)
     if out is None:
         return _record_row(rec, letter_id)
     quotes = []

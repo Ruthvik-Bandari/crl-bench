@@ -49,7 +49,15 @@ from crl_bench.retrieval.context import build_query
 from crl_bench.runs.cache import CacheError
 from crl_bench.runs.ledger import compute_cost, make_call_entry
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, ContextBundle, GoldLetter, RunKey, RunRecord, Task
+from crl_bench.schemas import (
+    Condition,
+    ContextBundle,
+    ExtractionOutput,
+    GoldLetter,
+    RunKey,
+    RunRecord,
+    Task,
+)
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +135,34 @@ def gold_items(golds: Iterable[GoldLetter]) -> list[BatchItem]:
         for g in golds
         for idx, d in enumerate(g.deficiencies, 1)
     ]
+
+
+def parse_t1(rec: RunRecord) -> ExtractionOutput | None:
+    """The T1 output of an ``ok`` record, else None."""
+    if rec.status != "ok" or rec.raw_response is None:
+        return None
+    return ExtractionOutput.model_validate_json(rec.raw_response)
+
+
+def model_items(
+    letter_ids: Sequence[str], t1_records: Mapping[tuple[str, int], RunRecord]
+) -> tuple[list[BatchItem], dict[str, str], dict[str, str]]:
+    """One ``#d`` item per deficiency of each letter's first-trial T1 output, in ``letter_ids``
+    order. Returns (items, item_id -> letter_id, item_id -> the quote the model was given)."""
+    items: list[BatchItem] = []
+    letters: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    for letter_id in letter_ids:
+        rec = t1_records.get((letter_id, 0))
+        out = None if rec is None else parse_t1(rec)
+        if out is None:
+            continue
+        for idx, d in enumerate(out.deficiencies, 1):
+            item_id = model_item_id(letter_id, idx)
+            items.append(deficiency_item(item_id, d.quote))
+            letters[item_id] = letter_id
+            texts[item_id] = d.quote
+    return items, letters, texts
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,382 @@
+"""Run matrices (``configs/runs.yaml``): load, split gating, and the plan of what a run would do.
+
+``plan_matrix`` touches no network and no provider: it reads the cache and says, per
+(task, condition, model), how many cells exist, how many are cached and how many are missing.
+Item namespaces are the runner's: T1 items are bare letter ids, ``#g`` items come from gold and
+``#d`` items from the cached first-trial T1 output of the same model.
+
+Test-split safety (C2): a test matrix resolves no letters unless frozen gold loads and the tag
+``gold-<version>`` exists. There is no override.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final, Literal
+
+import yaml
+from pydantic import ValidationError
+
+from crl_bench.annotation.freeze import GoldError, load_gold
+from crl_bench.annotation.split import load_split
+from crl_bench.evaluation.retrieval_eval import (
+    DEFAULT_EXPORT,
+    RetrievalEvalError,
+    guard_dev_letters,
+    load_dev_gold,
+    pilot_letters,
+)
+from crl_bench.hashing import sha256_bytes
+from crl_bench.pilot import OfflineIncompleteError, discover_model_version
+from crl_bench.prompts import PromptTemplate, load_prompt
+from crl_bench.providers.config import ModelConfig
+from crl_bench.runs.cache import ResponseCache
+from crl_bench.runs.ledger import compute_cost
+from crl_bench.runs.missing import ExpectedRun, missing_runs
+from crl_bench.runs.runner import (
+    _git,
+    effective_max_tokens,
+    gold_items,
+    model_items,
+)
+from crl_bench.runs.store import RunStore
+from crl_bench.schemas import Condition, GoldLetter, RunMatrix, RunRecord, Task
+
+DEFAULT_MATRIX_PATH: Final = Path("configs/runs.yaml")
+UNKNOWN_VERSION: Final = "unknown"
+CALLS_PER_CELL: Final = 2  # the primary call plus at most one repair
+NO_BUNDLE: Final = "no bundle: run `crl-bench retrieval contexts --matrix {matrix}`"
+
+Inputs = Literal["letter", "g", "d"]
+
+
+class MatrixError(ValueError):
+    """The matrix file is unreadable, lacks the named matrix, or an entry is invalid."""
+
+
+class TestGateError(RetrievalEvalError):
+    """A test-split matrix was refused: frozen gold or its tag is missing (C2)."""
+
+    __test__ = False  # not a pytest class
+
+
+def load_matrix(
+    path: Path, name: str, *, allow_unannotated_dev: bool = False
+) -> tuple[RunMatrix, str]:
+    """The named matrix and the sha256 of the file's bytes. ``allow_unannotated_dev`` is the
+    C3 flag; it is never read from the file."""
+    raw_bytes = path.read_bytes()
+    raw = yaml.safe_load(raw_bytes)
+    if not isinstance(raw, dict) or not isinstance(raw.get(name), dict):
+        known = sorted(raw) if isinstance(raw, dict) else []
+        raise MatrixError(f"{path}: no matrix {name!r}; known: {known}")
+    try:
+        matrix = RunMatrix.model_validate(
+            {**raw[name], "name": name, "allow_unannotated_dev": allow_unannotated_dev}
+        )
+    except ValidationError as exc:
+        problems = "; ".join(
+            e["msg"].removeprefix("Value error, ")
+            for e in exc.errors(include_input=False, include_url=False)
+        )
+        raise MatrixError(f"{path}: invalid matrix {name!r}: {problems}") from exc
+    return matrix, sha256_bytes(raw_bytes)
+
+
+def git_tag_exists(tag: str, cwd: Path | None = None) -> bool:
+    return bool(_git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd or Path.cwd()))
+
+
+# --- letters --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ResolvedLetters:
+    letter_ids: list[str]  # sorted
+    golds: list[GoldLetter]  # gold of those letters (empty when the matrix has none)
+
+
+def resolve_letters(
+    m: RunMatrix,
+    *,
+    manifest_dir: Path,
+    gold_dir: Path,
+    export: str = DEFAULT_EXPORT,
+    tag_exists: Callable[[str], bool],
+) -> ResolvedLetters:
+    """The letters a matrix runs on. Dev letters are checked against the split and the gold
+    sample; test letters need frozen gold and its tag (``TestGateError``)."""
+    if m.split == "test":
+        return _resolve_test(m, manifest_dir, gold_dir, export, tag_exists)
+    golds: list[GoldLetter] = []
+    if m.letters == "pilot":
+        ids = pilot_letters(manifest_dir, export)
+    elif m.letters == "gold":
+        golds = load_dev_gold(
+            gold_version=m.gold,
+            dev_gold_path=m.dev_gold,
+            manifest_dir=manifest_dir,
+            export=export,
+            gold_dir=gold_dir,
+        )
+        ids = [g.letter_id for g in golds]
+    else:  # "all", allowed only with allow_unannotated_dev (C3)
+        ids = [str(i) for i in load_split(manifest_dir, export)["letter_ids"]["dev"]]
+    guard_dev_letters(ids, manifest_dir, export, purpose="run")
+    return ResolvedLetters(sorted(ids), sorted(golds, key=lambda g: g.letter_id))
+
+
+def _resolve_test(
+    m: RunMatrix,
+    manifest_dir: Path,
+    gold_dir: Path,
+    export: str,
+    tag_exists: Callable[[str], bool],
+) -> ResolvedLetters:
+    version = str(m.gold)
+    try:
+        golds = load_gold(version, "test", gold_dir=gold_dir, manifest_dir=manifest_dir)
+    except (GoldError, OSError, KeyError, ValueError) as exc:
+        raise TestGateError(
+            f"test matrix {m.name!r} refused: frozen gold {version!r} does not load ({exc}); "
+            "no test-split operation runs before the freeze (C2)"
+        ) from exc
+    if not tag_exists(f"gold-{version}"):
+        raise TestGateError(
+            f"test matrix {m.name!r} refused: git tag gold-{version} does not exist (C2)"
+        )
+    sample = sorted(g.letter_id for g in golds)
+    if m.letters == "sample":
+        return ResolvedLetters(sample, sorted(golds, key=lambda g: g.letter_id))
+    test_ids = {str(i) for i in load_split(manifest_dir, export)["letter_ids"]["test"]}
+    return ResolvedLetters(sorted(test_ids - set(sample)), [])
+
+
+# --- the plan -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Cell:
+    item_id: str
+    task: Task
+    condition: Condition
+    model: str
+    trial: int
+    inputs: Inputs
+    model_version: str
+    prompt_sha256: str
+
+    def expected(self) -> ExpectedRun:
+        return ExpectedRun(
+            self.item_id,
+            self.task,
+            self.condition,
+            self.model,
+            self.trial,
+            self.model_version,
+            self.prompt_sha256,
+        )
+
+    @property
+    def group(self) -> tuple[str, str, str]:
+        return (self.task.value, self.condition.value, self.model)
+
+
+@dataclass(frozen=True)
+class Skipped:
+    item_id: str
+    condition: Condition
+    model: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class MatrixPlan:
+    cells: list[Cell]
+    pending_d: dict[str, list[str]]  # model -> letters with no usable T1 trial 0 (no #d items yet)
+    skipped: list[Skipped]
+    missing: dict[Cell, Literal["absent", "error"]] = field(default_factory=dict)
+
+    def cached(self, cell: Cell) -> bool:
+        return cell not in self.missing
+
+
+def _t1_trial0(
+    cache: ResponseCache, m: RunMatrix, versions: Mapping[str, str], t1_sha: str
+) -> dict[str, dict[tuple[str, int], RunRecord]]:
+    out: dict[str, dict[tuple[str, int], RunRecord]] = {a: {} for a in m.models}
+    for rec in cache.iter_records():
+        k = rec.key
+        if (
+            k.task is Task.T1_EXTRACTION
+            and k.condition is Condition.CLOSED_BOOK
+            and k.trial_id == 0
+            and rec.status == "ok"
+            and k.model in out
+            and k.model_version == versions.get(k.model, UNKNOWN_VERSION)
+            and k.prompt_sha256 == t1_sha
+        ):
+            out[k.model][(k.item_id, 0)] = rec
+    return out
+
+
+def plan_matrix(
+    m: RunMatrix,
+    letters: Sequence[str],
+    cache: ResponseCache,
+    *,
+    model_versions: Mapping[str, str],
+    bundles: Mapping[tuple[str, Condition], Collection[str]],
+    golds: Sequence[GoldLetter] = (),
+    prompts_dir: Path | None = None,
+) -> MatrixPlan:
+    """What the matrix would run, and which cells the cache already holds.
+
+    ``bundles`` maps (model alias, condition) to the item ids that have a context bundle
+    (both ``#g`` and that model's ``#d`` ids). A RETRIEVAL/ORACLE cell without one is skipped.
+    A model with no entry in ``model_versions`` counts as ``unknown``: every cell is absent.
+    """
+    t1 = load_prompt(m.prompts.T1, prompts_dir)
+    closed = load_prompt(m.prompts.T2_closed, prompts_dir)
+    rag = load_prompt(m.prompts.T2_rag, prompts_dir)
+    want_t2 = "T2" in m.tasks
+    want_d = want_t2 and "model" in m.t23_inputs
+    versions = {a: model_versions.get(a, UNKNOWN_VERSION) for a in m.models}
+    t1_cached = _t1_trial0(cache, m, versions, t1.sha256) if want_d else {}
+    cells: list[Cell] = []
+    skipped: list[Skipped] = []
+    pending: dict[str, list[str]] = {}
+
+    def add(
+        items: Sequence[str],
+        task: Task,
+        cond: Condition,
+        model: str,
+        inputs: Inputs,
+        tpl: PromptTemplate,
+    ) -> None:
+        have = bundles.get((model, cond), ()) if cond is not Condition.CLOSED_BOOK else None
+        for item_id in items:
+            if have is not None and item_id not in have:
+                skipped.append(Skipped(item_id, cond, model, NO_BUNDLE.format(matrix=m.name)))
+                continue
+            for trial in range(m.trials):
+                cells.append(
+                    Cell(item_id, task, cond, model, trial, inputs, versions[model], tpl.sha256)
+                )
+
+    gold_ids = [i.item_id for i in gold_items(golds)]
+    for model in m.models:
+        if "T1" in m.tasks:
+            add(sorted(letters), Task.T1_EXTRACTION, Condition.CLOSED_BOOK, model, "letter", t1)
+        if not want_t2:
+            continue
+        d_ids: list[str] = []
+        if want_d:
+            items, _, _ = model_items(sorted(letters), t1_cached[model])
+            d_ids = [i.item_id for i in items]
+            pending[model] = [x for x in sorted(letters) if (x, 0) not in t1_cached[model]]
+        for cond in m.conditions:
+            tpl = closed if cond is Condition.CLOSED_BOOK else rag
+            if "gold" in m.t23_inputs:
+                add(gold_ids, Task.T2_CLASSIFICATION, cond, model, "g", tpl)
+            if want_d and cond is not Condition.ORACLE:  # C13: ORACLE runs on gold only
+                add(d_ids, Task.T2_CLASSIFICATION, cond, model, "d", tpl)
+
+    absent = {
+        (r.item_id, r.task, r.condition, r.model, r.trial): r
+        for r in missing_runs([c.expected() for c in cells], cache)  # one cache scan
+    }
+    missing: dict[Cell, Literal["absent", "error"]] = {}
+    for c in cells:
+        r = absent.get((c.item_id, c.task, c.condition, c.model, c.trial))
+        if r is not None:
+            missing[c] = r.reason
+    return MatrixPlan(cells, pending, skipped, missing)
+
+
+# --- the dry-run report ---------------------------------------------------------------------
+
+
+def cost_upper_bound(cfg: ModelConfig, task: Task, calls: int) -> float | None:
+    """USD if every call used the whole context window; None when that is unbounded and the
+    model has a price. Local models cost 0.0."""
+    if cfg.price_in_per_mtok is None and cfg.price_out_per_mtok is None:
+        return 0.0
+    out = effective_max_tokens(cfg, task)
+    if cfg.context_window is None:
+        return None
+    return calls * compute_cost(cfg, max(cfg.context_window - out, 0), out)
+
+
+def dry_run_lines(
+    m: RunMatrix, plan: MatrixPlan, cfgs: Mapping[str, ModelConfig], versions: Mapping[str, str]
+) -> list[str]:
+    groups: dict[tuple[str, str, str], list[Cell]] = defaultdict(list)
+    for c in plan.cells:
+        groups[c.group].append(c)
+    skipped: dict[tuple[str, str], int] = defaultdict(int)
+    for s in plan.skipped:
+        skipped[(s.condition.value, s.model)] += 1
+    out = [f"matrix {m.name} ({m.split}, trials {m.trials}); model versions:"]
+    out += [f"  {a}: {versions.get(a, UNKNOWN_VERSION)}" for a in m.models]
+    out.append("task  condition     model  cells cached missing max_calls max_cost_usd")
+    for (task, cond, model), cs in sorted(groups.items()):
+        n_missing = sum(1 for c in cs if c in plan.missing)
+        absent = sum(1 for c in cs if plan.missing.get(c) == "absent")
+        calls = n_missing * CALLS_PER_CELL
+        bound = cost_upper_bound(cfgs[model], cs[0].task, calls)
+        cost = "unbounded" if bound is None else f"{bound:.2f}"
+        out.append(
+            f"{task:<5} {cond:<13} {model} {len(cs)} {len(cs) - n_missing} "
+            f"{n_missing} (absent {absent}, error {n_missing - absent}) {calls} {cost}"
+        )
+    for model, ids in sorted(plan.pending_d.items()):
+        if ids:
+            out.append(f"pending #d: {model}: {len(ids)} letters have no T1 trial 0 yet: {ids}")
+    for (cond, model), n in sorted(skipped.items()):
+        out.append(f"skipped {n} items: {cond} {model}: {NO_BUNDLE.format(matrix=m.name)}")
+    return out
+
+
+def dry_run(
+    m: RunMatrix,
+    cfgs: Mapping[str, ModelConfig],
+    store: RunStore,
+    *,
+    manifest_dir: Path,
+    gold_dir: Path,
+    export: str = DEFAULT_EXPORT,
+    tag_exists: Callable[[str], bool],
+    model_version: str | None = None,
+    prompts_dir: Path | None = None,
+) -> list[str]:
+    """The plan's report lines. No network, no provider: the model version is ``model_version``,
+    else the one the cache holds for the alias, else ``unknown`` (every cell absent). No
+    contexts are loaded here, so RETRIEVAL/ORACLE cells show as skipped until Task 2's bundles
+    exist."""
+    resolved = resolve_letters(
+        m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
+    )
+    t1 = load_prompt(m.prompts.T1, prompts_dir)
+    versions: dict[str, str] = {}
+    for alias in m.models:
+        try:
+            versions[alias] = model_version or discover_model_version(
+                store.cache, alias, t1, resolved.letter_ids
+            )
+        except OfflineIncompleteError:
+            versions[alias] = UNKNOWN_VERSION
+    plan = plan_matrix(
+        m,
+        resolved.letter_ids,
+        store.cache,
+        model_versions=versions,
+        bundles={},
+        golds=resolved.golds,
+        prompts_dir=prompts_dir,
+    )
+    return dry_run_lines(m, plan, cfgs, versions)

@@ -1,0 +1,403 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+import crl_bench.runs.matrix as matrix_mod
+from crl_bench.annotation.freeze import GoldError
+from crl_bench.cli import app
+from crl_bench.evaluation.retrieval_eval import RetrievalEvalError
+from crl_bench.hashing import cache_key
+from crl_bench.prompts import load_prompt
+from crl_bench.providers.config import ModelConfig
+from crl_bench.runs.cache import ResponseCache
+from crl_bench.runs.matrix import (
+    MatrixError,
+    TestGateError,
+    load_matrix,
+    plan_matrix,
+    resolve_letters,
+)
+from crl_bench.runs.runner import build_key
+from crl_bench.schemas import (
+    Category,
+    CitationStatus,
+    Condition,
+    ExtractionOutput,
+    GoldDeficiency,
+    GoldLetter,
+    GoldReference,
+    RunMatrix,
+    RunRecord,
+    Task,
+)
+from crl_bench.schemas import CharSpan as Span
+
+EXPORT = "2026-10-05"
+VERSION = "fake:1b@sha256:abc123abc123"
+REPO = Path(__file__).resolve().parents[2]
+SHA = "a" * 64
+
+
+def _spec(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "name": "t",
+        "split": "dev",
+        "letters": "pilot",
+        "tasks": ["T1", "T2"],
+        "t23_inputs": ["model"],
+        "conditions": ["closed_book"],
+        "models": ["m"],
+        "trials": 3,
+    }
+    return {**base, **over}
+
+
+def test_committed_matrices_load_and_hash_the_file() -> None:
+    import hashlib
+
+    path = REPO / "configs" / "runs.yaml"
+    for name in ("smoke-dev", "dev", "test"):
+        m, sha = load_matrix(path, name)
+        assert m.name == name
+        assert sha == hashlib.sha256(path.read_bytes()).hexdigest()
+    smoke, _ = load_matrix(path, "smoke-dev")
+    assert (smoke.letters, smoke.trials, smoke.corpus) == ("pilot", 3, "v1")
+    with pytest.raises(MatrixError, match="no matrix"):
+        load_matrix(path, "nope")
+
+
+def test_rejects_t4() -> None:
+    with pytest.raises(ValidationError, match="no T4 prompt, gold or verifier: PR 7 scope, D-018"):
+        RunMatrix.model_validate(_spec(tasks=["T1", "T4"]))
+
+
+def test_rejects_test_with_pilot_gold_or_all() -> None:
+    for letters in ("pilot", "gold", "all"):
+        with pytest.raises(ValidationError, match="test split cannot use"):
+            RunMatrix.model_validate(_spec(split="test", letters=letters, gold="v1"))
+
+
+def test_rejects_dev_with_sample_or_unannotated() -> None:
+    for letters in ("sample", "unannotated"):
+        with pytest.raises(ValidationError, match="dev split cannot use"):
+            RunMatrix.model_validate(_spec(letters=letters))
+
+
+def test_rejects_oracle_with_only_model_inputs() -> None:
+    with pytest.raises(ValidationError, match="gold inputs only"):
+        RunMatrix.model_validate(_spec(conditions=["closed_book", "oracle"], corpus="v1"))
+
+
+def test_rejects_retrieval_without_corpus_and_all_without_flag() -> None:
+    with pytest.raises(ValidationError, match="corpus"):
+        RunMatrix.model_validate(_spec(conditions=["retrieval"]))
+    with pytest.raises(ValidationError, match="allow_unannotated_dev"):
+        RunMatrix.model_validate(_spec(letters="all"))
+    RunMatrix.model_validate(_spec(letters="all", allow_unannotated_dev=True))
+
+
+# --- split gating ---------------------------------------------------------------------------
+
+
+def _manifests(tmp_path: Path) -> Path:
+    man = tmp_path / "man"
+    man.mkdir()
+    (man / f"split-{EXPORT}.json").write_text(
+        json.dumps({"letter_ids": {"dev": ["D1", "D2", "D3"], "test": ["T1", "T2", "T3"]}})
+    )
+    (man / f"gold-sample-{EXPORT}.json").write_text(json.dumps({"letter_ids": ["D3", "T1"]}))
+    (man / f"pilot-selection-{EXPORT}.json").write_text(json.dumps({"letter_ids": ["D1", "D2"]}))
+    return man
+
+
+def _gold(letter_id: str, *quotes: str) -> GoldLetter:
+    ref = GoldReference(
+        text="21 CFR 314.50",
+        source="named_in_letter",
+        origin="annotator_added",
+        status=CitationStatus.RESOLVED,
+        targets=["21 CFR 314.50"],
+    )
+    defs = [
+        GoldDeficiency(
+            span=Span(start=0, end=len(q)),
+            quote=q,
+            primary_category=Category.PRODUCT_QUALITY,
+            unreadable=False,
+            references=[ref],
+        )
+        for q in quotes
+    ]
+    return GoldLetter(letter_id=letter_id, text_sha256=SHA, annotator="A1", deficiencies=defs)
+
+
+def _resolve(m: RunMatrix, man: Path, *, tag: bool = True) -> matrix_mod.ResolvedLetters:
+    return resolve_letters(
+        m, manifest_dir=man, gold_dir=man / "gold", export=EXPORT, tag_exists=lambda _t: tag
+    )
+
+
+def _frozen(monkeypatch: pytest.MonkeyPatch, golds: list[GoldLetter] | None) -> None:
+    def fake(version: str, split: str, **kw: Any) -> list[GoldLetter]:
+        assert split == "test"
+        if golds is None:
+            raise GoldError("no frozen gold")
+        return golds
+
+    monkeypatch.setattr(matrix_mod, "load_gold", fake)
+
+
+def _test_matrix(**over: Any) -> RunMatrix:
+    return RunMatrix.model_validate(
+        _spec(split="test", letters="sample", gold="v1", t23_inputs=["gold"], **over)
+    )
+
+
+def test_test_gate_refuses_without_frozen_gold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _frozen(monkeypatch, None)
+    with pytest.raises(TestGateError, match="does not load"):
+        _resolve(_test_matrix(), _manifests(tmp_path))
+
+
+def test_test_gate_refuses_without_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _frozen(monkeypatch, [_gold("T1", "q")])
+    with pytest.raises(TestGateError, match="gold-v1"):
+        _resolve(_test_matrix(), _manifests(tmp_path), tag=False)
+
+
+def test_test_gate_passes_with_both_and_unannotated_is_disjoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    man = _manifests(tmp_path)
+    _frozen(monkeypatch, [_gold("T1", "q")])
+    sample = _resolve(_test_matrix(), man)
+    assert sample.letter_ids == ["T1"]
+    assert [g.letter_id for g in sample.golds] == ["T1"]
+    rest = _resolve(
+        RunMatrix.model_validate(
+            _spec(split="test", letters="unannotated", gold="v1", t23_inputs=["model"])
+        ),
+        man,
+    )
+    assert rest.letter_ids == ["T2", "T3"]
+    assert not set(rest.letter_ids) & set(sample.letter_ids)
+
+
+def test_dev_run_refuses_test_and_gold_sample_letters(tmp_path: Path) -> None:
+    man = _manifests(tmp_path)
+    gold_file = tmp_path / "dev.jsonl"
+    for ids, bad in ((["D1", "T2"], "T2"), (["D1", "D3"], "D3")):
+        gold_file.write_text("".join(_gold(i, "q").model_dump_json() + "\n" for i in ids))
+        m = RunMatrix.model_validate(
+            _spec(letters="gold", dev_gold=str(gold_file), t23_inputs=["gold"])
+        )
+        with pytest.raises(RetrievalEvalError, match=bad):
+            _resolve(m, man)
+
+
+def test_dev_pilot_letters_resolve(tmp_path: Path) -> None:
+    got = _resolve(RunMatrix.model_validate(_spec()), _manifests(tmp_path))
+    assert got.letter_ids == ["D1", "D2"]
+
+
+# --- plan_matrix ----------------------------------------------------------------------------
+
+
+def _cfg() -> ModelConfig:
+    return ModelConfig(
+        name="m", provider="openai_compatible", base_url="http://localhost:1/v1", model="m"
+    )
+
+
+def _put(
+    cache: ResponseCache,
+    task: Task,
+    item_id: str,
+    trial: int,
+    prompt: str,
+    raw: str = "{}",
+    version: str = VERSION,
+    status: str = "ok",
+) -> None:
+    key = build_key(
+        _cfg(),
+        load_prompt(prompt),
+        task,
+        Condition.CLOSED_BOOK,
+        item_id,
+        {"x": "y"},
+        version,
+        trial,
+        None,
+        ExtractionOutput,
+    )
+    now = datetime.now(UTC)
+    cache.put(
+        RunRecord(
+            key=key,
+            cache_key=cache_key(key),
+            status=status,  # type: ignore[arg-type]
+            raw_response=raw,
+            started_at=now,
+            finished_at=now,
+        )
+    )
+
+
+T1_RAW = ExtractionOutput.model_validate(
+    {"deficiencies": [{"quote": "q1", "summary": "s"}, {"quote": "q2", "summary": "s"}]}
+).model_dump_json()
+T1 = "t1_extraction.v2"
+
+
+def _plan(m: RunMatrix, cache: ResponseCache, **kw: Any) -> matrix_mod.MatrixPlan:
+    kw.setdefault("model_versions", {"m": VERSION})
+    kw.setdefault("bundles", {})
+    return plan_matrix(m, ["D1", "D2"], cache, **kw)
+
+
+def test_three_trials_are_three_distinct_cells(tmp_path: Path) -> None:
+    m = RunMatrix.model_validate(_spec(tasks=["T1"]))
+    plan = _plan(m, ResponseCache(tmp_path))
+    assert len(plan.cells) == 6
+    assert len({(c.item_id, c.trial) for c in plan.cells}) == 6
+    assert len(plan.missing) == 6
+
+
+def test_cached_trial_1_does_not_count_for_trial_2(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path)
+    _put(cache, Task.T1_EXTRACTION, "D1", 1, T1)
+    plan = _plan(RunMatrix.model_validate(_spec(tasks=["T1"])), cache)
+    cached = {(c.item_id, c.trial) for c in plan.cells if plan.cached(c)}
+    assert cached == {("D1", 1)}
+
+
+def test_error_record_counts_as_missing_error(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path)
+    _put(cache, Task.T1_EXTRACTION, "D1", 0, T1, status="error")
+    plan = _plan(RunMatrix.model_validate(_spec(tasks=["T1"])), cache)
+    first = next(c for c in plan.cells if (c.item_id, c.trial) == ("D1", 0))
+    assert plan.missing[first] == "error"
+
+
+def test_unknown_version_makes_every_cell_absent(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path)
+    for t in range(3):
+        for letter in ("D1", "D2"):
+            _put(cache, Task.T1_EXTRACTION, letter, t, T1)
+    m = RunMatrix.model_validate(_spec(tasks=["T1"]))
+    assert not _plan(m, cache).missing  # all cached under the right version
+    plan = _plan(m, cache, model_versions={})
+    assert len(plan.missing) == len(plan.cells) == 6
+
+
+def test_d_cells_appear_only_after_t1_trial_0(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path)
+    m = RunMatrix.model_validate(_spec())
+    plan = _plan(m, cache)
+    assert [c for c in plan.cells if c.inputs == "d"] == []
+    assert plan.pending_d == {"m": ["D1", "D2"]}
+    _put(cache, Task.T1_EXTRACTION, "D1", 1, T1, raw=T1_RAW)  # trial 1 only: still no #d
+    assert [c for c in _plan(m, cache).cells if c.inputs == "d"] == []
+    _put(cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=T1_RAW)
+    plan = _plan(m, cache)
+    d_ids = sorted({c.item_id for c in plan.cells if c.inputs == "d"})
+    assert d_ids == ["D1#d1", "D1#d2"]
+    assert plan.pending_d == {"m": ["D2"]}
+    assert len([c for c in plan.cells if c.inputs == "d"]) == 6  # 2 items x 3 trials
+
+
+def test_g_cells_come_from_gold_and_oracle_is_gold_only(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path)
+    _put(cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=T1_RAW)
+    m = RunMatrix.model_validate(
+        _spec(
+            letters="gold",
+            dev_gold="x.jsonl",
+            t23_inputs=["gold", "model"],
+            conditions=["closed_book", "retrieval", "oracle"],
+            corpus="v1",
+            trials=1,
+        )
+    )
+    golds = [_gold("D1", "a", "b"), _gold("D2", "c")]
+    bundles = {("m", Condition.RETRIEVAL): {"D1#g1"}, ("m", Condition.ORACLE): {"D1#g1", "D2#g1"}}
+    plan = _plan(m, cache, golds=golds, bundles=bundles)
+    by = {
+        (c.condition, c.inputs, c.item_id) for c in plan.cells if c.task is Task.T2_CLASSIFICATION
+    }
+    assert (Condition.CLOSED_BOOK, "g", "D1#g2") in by
+    assert (Condition.RETRIEVAL, "g", "D1#g1") in by
+    assert (Condition.RETRIEVAL, "g", "D1#g2") not in by  # no bundle: skipped
+    assert not any(c is Condition.ORACLE and i == "d" for c, i, _ in by)
+    assert (Condition.ORACLE, "g", "D2#g1") in by
+    assert {s.reason for s in plan.skipped} == {
+        "no bundle: run `crl-bench retrieval contexts --matrix t`"
+    }
+    assert Condition.RETRIEVAL in {s.condition for s in plan.skipped}
+
+
+# --- the CLI --------------------------------------------------------------------------------
+
+
+def test_dry_run_makes_no_provider_construction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import crl_bench.cli as cli
+    import crl_bench.providers.openai_compatible as oc
+
+    built: list[object] = []
+
+    def boom(*a: object, **k: object) -> None:
+        built.append(a)
+        raise AssertionError("provider constructed")
+
+    monkeypatch.setattr(oc.OpenAICompatibleProvider, "__init__", boom)
+    monkeypatch.setattr(cli, "OpenAICompatibleProvider", oc.OpenAICompatibleProvider)
+    man = _manifests(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--matrix",
+            "smoke-dev",
+            "--dry-run",
+            "--manifest-dir",
+            str(man),
+            "--export",
+            EXPORT,
+            "--runs-dir",
+            str(tmp_path / "runs"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert built == []
+    assert "unknown" in result.output  # no cache: version unknown, every cell absent
+    assert "billing ollama-crl-qwen2.5-14b-16k: local" in result.output
+
+
+def test_run_without_dry_run_checks_billing_then_stops(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        app, ["run", "--matrix", "smoke-dev", "--runs-dir", str(tmp_path / "runs")]
+    )
+    assert result.exit_code != 0
+    assert "only `run --dry-run`" in result.output
+
+
+def test_test_matrix_is_refused_by_the_cli(tmp_path: Path) -> None:
+    man = _manifests(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "test", "--dry-run", "--manifest-dir", str(man), "--export", EXPORT],
+    )
+    assert result.exit_code != 0
+    assert "refused" in result.output

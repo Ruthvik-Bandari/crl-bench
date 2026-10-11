@@ -393,3 +393,51 @@ def test_unknown_model_and_non_t4_matrix_are_refused() -> None:
                                    "--model", "ollama-crl-qwen2.5-14b-16k"])  # fmt: skip
     assert res.exit_code != 0
     assert "no T4 task" in res.output
+
+
+def test_coverage_and_specificity_lines_sit_under_the_exploratory_heading(
+    rag_sample: t4.T4Sample,
+) -> None:
+    ss = [rag_sample, _sample("L1#g1", Condition.CLOSED_BOOK, PLAN)]
+    for scores in (True, False):
+        text = t4.render_t4_report(ss, _info(scores_available=scores), n_resamples=20)
+        heading = None
+        seen = 0
+        for line in text.splitlines():
+            if line.endswith(":") and not line.startswith("-"):
+                heading = line
+            if ("coverage" in line.lower() and line.startswith("- ")) or "specificity" in line:
+                assert heading is not None
+                assert t4.EXPLORATORY in heading, (heading, line)
+                seen += 1
+        assert seen >= 3  # claimed (both groups) and the supported/specificity lines
+
+
+def test_a_two_claim_two_passage_action_scores_min_over_claims_per_pair(tmp_path: Path) -> None:
+    c1, c2 = "First claim.", "Second claim."
+    plan = _plan(_act(f"{c1} {c2}", ActionBasis.GUIDANCE_SUPPORTED, [P1, P2], []))
+    table = {(P1, c1): 0.9, (P1, c2): 0.2, (P2, c1): 0.8, (P2, c2): 0.7}
+    ss = [
+        _sample("L1#g1", Condition.RETRIEVAL, plan, support=_support(plan, table, tmp_path / "v"))
+    ]
+    # step score: claim 1 = max(0.9, 0.8), claim 2 = max(0.2, 0.7); min = 0.7 -> supported
+    assert t4.make_supported_share(0.5)(ss) == 1.0
+    # pair scores: P1 = min(0.9, 0.2) = 0.2, P2 = min(0.8, 0.7) = 0.7: one of two pairs
+    # (ALCE's joint-support clause is dropped, so P1 and P2 are not credited together)
+    assert t4.make_citation_precision(0.5)(ss) == pytest.approx(1 / 2)
+    assert t4.make_citation_precision(0.2)(ss) == 1.0
+
+
+def test_only_scores_of_the_selected_verifier_are_used_and_the_rest_counted(
+    tmp_path: Path,
+) -> None:
+    out = _plan(_act(RUN, ActionBasis.GUIDANCE_SUPPORTED, [P1], []))
+    cache = VerifierCache(tmp_path / "v")
+    a = FakeVerifier({}, default=0.9)
+    b = FakeVerifier({}, default=0.1, chunk_words=400)  # another config sha: another splitter
+    for v in (a, b):
+        score_plan(out, CTX, lambda pid: TEXTS[pid], v, cache)
+    index, other = t4.select_scores(cache, a.version, a.config_sha256)
+    assert (len(index), other) == (1, 1)
+    assert index.get(premise_of(TEXTS[P1]), RUN) is not None
+    assert index.get(premise_of(TEXTS[P1]), RUN).score == 0.9  # type: ignore[union-attr]

@@ -89,13 +89,17 @@ from crl_bench.schemas import (
     RemediationOutput,
     Task,
 )
+from crl_bench.verification.base import (
+    load_verifier_config,
+    verifier_config_sha256,
+    verifier_version,
+)
 from crl_bench.verification.support import (
     PlanSupport,
     ScoreIndex,
     VerifierCache,
     lookup_plan,
     read_index,
-    versions_in,
 )
 
 TAUS: Final = tuple(round(0.1 * i, 1) for i in range(1, 10))
@@ -178,10 +182,6 @@ def _ratio(num: float, den: float) -> float | None:
 
 
 # --- metrics (each takes samples, returns a rate or None) ----------------------------------
-
-
-def _completed(ss: Sequence[T4Sample]) -> list[T4Sample]:
-    return list(ss)  # every sample is a completed record (errors never become samples)
 
 
 def first_attempt_pass(ss: Sequence[T4Sample]) -> float | None:
@@ -452,6 +452,7 @@ class ScoreInfo:
     n_missing: int = 0
     n_stale: int = 0
     n_unscored_plans: int = 0
+    n_other_verifier: int = 0  # cached scores of another verifier version or config: ignored
     scores_available: bool = False
     notes: list[str] = field(default_factory=list)
 
@@ -539,6 +540,13 @@ def _group_lines(g: Group, ss: Sequence[T4Sample], info: ScoreInfo, n: int) -> l
     out += ["", f"Request coverage, {EXPLORATORY}:", ""]
     n_req = sum(1 for s in plans if s.n_requests)
     out.append(_line("claimed coverage", ss, claimed_coverage, n, n_req))
+    if rag and info.scores_available:
+        out += [
+            _line("supported request coverage", ss, make_supported_coverage(info.tau), n),
+            _line("unsupported specificity", ss, make_unsupported_specificity(info.tau), n),
+        ]
+    elif rag:
+        out.append(f"- supported request coverage, unsupported specificity: {NOT_EVALUATED}")
     if rag:
         out += ["", "Verifier support:", ""]
         if not info.scores_available:
@@ -556,8 +564,6 @@ def _group_lines(g: Group, ss: Sequence[T4Sample], info: ScoreInfo, n: int) -> l
                 _line("share of supported steps, cited actions only", ss,
                       make_supported_share(tau, cited_only=True), n),
                 _line("citation precision (ALCE simplified)", ss, make_citation_precision(tau), n),
-                _line("supported request coverage", ss, make_supported_coverage(tau), n),
-                _line("unsupported specificity", ss, make_unsupported_specificity(tau), n),
             ]  # fmt: skip
             for b in ActionBasis:
                 out.append(
@@ -573,7 +579,11 @@ def _h3_lines(samples: Sequence[T4Sample], info: ScoreInfo, n: int) -> list[str]
     out = ["## H3 (descriptive): ORACLE minus RETRIEVAL on #g items in both", ""]
     if not info.scores_available:
         return [*out, f"- {NOT_EVALUATED}", ""]
-    out.append(f"{len(items)} paired items; tau {info.tau}. The paired test itself is Week 7.")
+    out.append(
+        f"{len(items)} paired items; tau {info.tau}. Each rate is pooled over the actions (or "
+        "cited pairs) of all trials of the items drawn, so an item with more actions weighs "
+        "more. The paired test itself is Week 7."
+    )
     out.append("")
     clusters: dict[str, list[PairedItem]] = {}
     for it in items:
@@ -629,11 +639,13 @@ def render_t4_report(
         "",
         f"- matrix `{info.matrix}` ({info.split}); gold {info.gold_label}; model `{info.model}`, "
         f"version `{info.model_version}`",
-        f"- verifier {info.verifier_version or 'none (no cached scores)'}; tau {info.tau}"
+        f"- verifier {info.verifier_version or 'none'}"
+        + ("" if info.scores_available else " (no cached scores)")
+        + f"; tau {info.tau}"
         + (" (locked)" if info.locked else " (provisional)"),
         f"- expected cells {info.n_cells}; missing (absent or error) {info.n_missing}; "
         f"stale records excluded {info.n_stale}; plans without complete scores "
-        f"{info.n_unscored_plans}",
+        f"{info.n_unscored_plans}; other-verifier scores excluded {info.n_other_verifier}",
         *[f"- {n}" for n in info.notes],
         "",
         "Every CI is a percentile cluster-bootstrap over families. No text of any letter, quote, "
@@ -741,6 +753,13 @@ def collect_samples(
     return Collected(samples, len(cells), missing, sum(stale.values()), unscored)
 
 
+def select_scores(cache: VerifierCache, version: str, config_sha256: str) -> tuple[ScoreIndex, int]:
+    """The cached scores of exactly this verifier version and config, and how many cached
+    scores of any other version or config were ignored."""
+    index = read_index(cache, version, config_sha256)
+    return index, len(cache.iter_records()) - len(index)
+
+
 def default_out_path(split: str, matrix: str, model: str) -> Path:
     name = f"score-t4-{matrix}-{model}.md"
     return Path("runs/reports" if split == "test" else "reports") / name
@@ -760,6 +779,7 @@ def run_score_remediation(
     retrieval_config: Path,
     export: str,
     tag_exists: Callable[[str], bool],
+    verifier_path: Path = Path("configs/verifier.yaml"),
     contexts: LoadedContexts | None = None,
     chunk_store: ChunkStore | None = None,
     doc_targets: Mapping[str, tuple[str, ...]] | None = None,
@@ -819,17 +839,11 @@ def run_score_remediation(
     index: ScoreIndex | None = None
     v_version: str | None = None
     if locked is not None:
-        v_version = locked.verifier_version
-        index = read_index(vcache, locked.verifier_version, locked.config_sha256)
-    else:
-        found = versions_in(vcache)
-        if len(found) > 1:
-            raise ScoreError(
-                f"the verifier cache holds {len(found)} verifier versions; pass a lock"
-            )
-        if found:
-            v_version = found[0][0]
-            index = read_index(vcache, *found[0])
+        v_version, v_config = locked.verifier_version, locked.config_sha256
+    else:  # the configured verifier: cached scores of any other version are ignored
+        vcfg, _ = load_verifier_config(verifier_path)
+        v_version, v_config = verifier_version(vcfg), verifier_config_sha256(vcfg)
+    index, n_other = select_scores(vcache, v_version, v_config)
     if index is not None and len(index) == 0:
         index = None
     if index is not None and chunk_store is None and rag:
@@ -852,8 +866,8 @@ def run_score_remediation(
     info = ScoreInfo(
         matrix=m.name, split=m.split, model=model, model_version=version, gold_label=gold_label,
         tau=locked.tau if locked else PROVISIONAL_TAU, locked=locked is not None,
-        verifier_version=v_version if index is not None else None, n_cells=got.n_cells,
-        n_missing=got.n_missing, n_stale=got.n_stale, n_unscored_plans=got.n_unscored_plans,
+        verifier_version=v_version, n_cells=got.n_cells, n_missing=got.n_missing,
+        n_stale=got.n_stale, n_unscored_plans=got.n_unscored_plans, n_other_verifier=n_other,
         scores_available=index is not None, notes=notes,
     )  # fmt: skip
     return render_t4_report(got.samples, info, n_resamples=n_resamples), out_path, m.split

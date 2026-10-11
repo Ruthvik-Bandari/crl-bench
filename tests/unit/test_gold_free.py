@@ -147,7 +147,7 @@ def test_a_sample_letter_among_the_records_is_a_hard_error(real_catalogs: Catalo
 
 def test_refused_before_the_gate_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     w = _world(tmp_path, monkeypatch)
-    with pytest.raises(TestGateError, match="gold-v1"):
+    with pytest.raises(TestGateError, match=r"score gold-free refused.*gold-v1"):
         _run(w, None, tag_exists=lambda _t: False)  # no tag
     monkeypatch.undo()  # no patched gold either: frozen gold does not load
     with pytest.raises(TestGateError, match="does not load"):

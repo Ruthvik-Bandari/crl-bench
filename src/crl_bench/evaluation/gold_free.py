@@ -19,14 +19,12 @@ command is C2-gated like every test-split operation: frozen gold, its tag, defau
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Final
 
-from crl_bench.annotation.sample import sample_path
 from crl_bench.annotation.split import load_split
 from crl_bench.evaluation.agreement import N_RESAMPLES, cluster_bootstrap, fmt_ci, fmt_metric
 from crl_bench.evaluation.retrieval_eval import DEFAULT_EXPORT
@@ -252,19 +250,16 @@ def run_gold_free(
     }  # fmt: skip
     m = RunMatrix.model_validate({**base, "letters": "unannotated"})
     resolved = resolve_letters(
-        m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
-    )  # the C2 gate
-    # The sample: every test letter that is not unannotated (the gold letters), plus the planned
-    # sample file's letters, which are never gold-free input either.
+        m,
+        manifest_dir=manifest_dir,
+        gold_dir=gold_dir,
+        export=export,
+        tag_exists=tag_exists,
+        label="score gold-free",
+    )  # the C2 gate; the letters are the shared "unannotated" definition
+    letters = resolved.letter_ids
     test_ids = {str(i) for i in load_split(manifest_dir, export)["letter_ids"]["test"]}
-    planned = sample_path(manifest_dir, export)
-    planned_ids = (
-        {str(i) for i in json.loads(planned.read_text("utf-8"))["letter_ids"]}
-        if planned.is_file()
-        else set()
-    )
-    sample = frozenset((test_ids - set(resolved.letter_ids)) | planned_ids)
-    letters = [x for x in resolved.letter_ids if x not in planned_ids]
+    sample = frozenset(test_ids - set(letters))  # the gold letters and the planned sample file
     t1, t23 = load_prompt(t1_prompt), load_prompt(t23_prompt)
     cache = ResponseCache(runs_dir / "cache")
     try:

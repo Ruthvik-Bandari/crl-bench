@@ -1042,6 +1042,8 @@ def pilot(
         if model not in models:
             raise ProviderError(f"unknown model {model!r}; have {sorted(models)}")
         cfg = models[model]
+        if not offline:  # C8: the pilot calls a model, so it is local and unbilled only
+            check_billing(cfg, allow_paid=False, budget_usd=None)
         chosen = select_letters(load_candidates(manifest_dir, export), n, seed)
         write_selection(
             manifest_dir / f"pilot-selection-{export}.json",
@@ -1322,6 +1324,14 @@ def run_matrix_cmd(
             plan = plan_from_cache(
                 m, resolved.letter_ids, store, versions, loaded, resolved.golds, texts=have
             )
+            pending = sum(len(v) for v in plan.pending_d.values())
+            if "unknown" in versions.values() or plan.missing or pending:
+                raise OfflineIncompleteError(
+                    f"--offline needs a complete cache: {len(plan.missing)} of {len(plan.cells)} "
+                    f"planned cells absent or error, {pending} letters without T1 trial 0, "
+                    f"versions {sorted(set(versions.values()))}; nothing written "
+                    "(see `run --dry-run`, or run without --offline)"
+                )
             summary_line = "offline: 0 provider calls"
         else:
             texts = (

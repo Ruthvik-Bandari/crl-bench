@@ -388,7 +388,7 @@ def test_dry_run_makes_no_provider_construction(
     assert "billing ollama-crl-qwen2.5-14b-16k: local" in result.output
 
 
-def test_offline_makes_no_provider_construction_and_is_byte_stable(
+def test_offline_refuses_an_incomplete_cache_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import crl_bench.providers.openai_compatible as oc
@@ -402,13 +402,53 @@ def test_offline_makes_no_provider_construction_and_is_byte_stable(
         "--export", EXPORT, "--runs-dir", str(tmp_path / "runs"),
         "--reports-dir", str(tmp_path / "reports"), "--contexts-dir", str(tmp_path / "ctx"),
     ]  # fmt: skip
-    first = CliRunner().invoke(app, args)
-    assert first.exit_code == 0, first.output
-    assert "offline: 0 provider calls" in first.output
-    (report,) = (tmp_path / "reports").glob("run-smoke-dev-*.md")
-    text = report.read_bytes()
-    assert CliRunner().invoke(app, args).exit_code == 0
-    assert report.read_bytes() == text
+    res = CliRunner().invoke(app, args)
+    assert res.exit_code == 1
+    assert "--offline needs a complete cache" in res.output
+    assert len(res.output.strip().splitlines()) == 1
+    assert not (tmp_path / "reports").exists()
+
+
+def test_a_malformed_matrices_file_is_one_line(tmp_path: Path) -> None:
+    bad = tmp_path / "runs.yaml"
+    bad.write_text("smoke-dev: [unclosed\n")
+    res = CliRunner().invoke(
+        app, ["run", "--matrix", "smoke-dev", "--dry-run", "--matrix-path", str(bad)]
+    )
+    assert res.exit_code == 1
+    assert "invalid YAML" in res.output
+    assert "Traceback" not in res.output
+    assert len(res.output.strip().splitlines()) == 1
+
+
+def test_a_malformed_models_file_is_one_line(tmp_path: Path) -> None:
+    bad = tmp_path / "models.yaml"
+    bad.write_text("x: [unclosed\n")
+    res = CliRunner().invoke(
+        app, ["run", "--matrix", "smoke-dev", "--dry-run", "--models-path", str(bad)]
+    )
+    assert res.exit_code == 1
+    assert "invalid YAML" in res.output
+    assert len(res.output.strip().splitlines()) == 1
+
+
+def test_the_unchecked_line_follows_the_versions_block(tmp_path: Path) -> None:
+    res = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "smoke-dev", "--dry-run", "--manifest-dir", str(_manifests(tmp_path)),
+         "--export", EXPORT, "--runs-dir", str(tmp_path / "runs")],
+    )  # fmt: skip
+    lines = res.output.splitlines()
+    assert lines[0].startswith("matrix smoke-dev")
+    assert lines[1].lstrip().startswith("ollama-crl")  # the version entry is not split off
+    assert lines[2].startswith("T1 inputs unchecked")
+
+
+def test_unannotated_is_one_definition(tmp_path: Path) -> None:
+    from crl_bench.runs.matrix import unannotated_test_letters
+
+    man = _manifests(tmp_path)  # test letters T1, T2, T3; planned sample file holds D3 and T1
+    assert unannotated_test_letters(man, EXPORT, ["T2"]) == ["T3"]  # minus gold T2 and planned T1
 
 
 def test_dry_run_and_offline_are_exclusive(tmp_path: Path) -> None:

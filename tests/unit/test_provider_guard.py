@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from crl_bench.providers.config import ModelConfig
@@ -112,3 +114,27 @@ def test_error_text_never_contains_the_env_value(monkeypatch: pytest.MonkeyPatch
 )
 def test_is_local_fails_closed(url: str, local: bool) -> None:
     assert is_local(_cfg(base_url=url)) is local
+
+
+def test_pilot_refuses_a_hosted_model_before_any_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    import crl_bench.cli as cli
+    import crl_bench.providers.openai_compatible as oc
+
+    monkeypatch.setattr(
+        oc.OpenAICompatibleProvider, "__init__",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("provider constructed")),
+    )  # fmt: skip
+    models = tmp_path / "models.yaml"
+    models.write_text(
+        "hosted-x:\n  provider: openai_compatible\n  base_url: https://api.example.invalid/v1\n"
+        "  model: m\n  api_key_env: SOME_API_KEY\n"
+    )
+    res = CliRunner().invoke(
+        cli.app, ["pilot", "--model", "hosted-x", "--models-path", str(models)]
+    )
+    assert res.exit_code == 1
+    assert "may bill" in res.output

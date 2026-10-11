@@ -11,6 +11,7 @@ Test-split safety (C2): a test matrix resolves no letters unless frozen gold loa
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ import yaml
 from pydantic import ValidationError
 
 from crl_bench.annotation.freeze import GoldError, load_gold
+from crl_bench.annotation.sample import sample_path
 from crl_bench.annotation.split import load_split
 from crl_bench.evaluation.retrieval_eval import (
     DEFAULT_EXPORT,
@@ -81,7 +83,12 @@ def load_matrix(
     """The named matrix and the sha256 of the file's bytes. ``allow_unannotated_dev`` is the
     C3 flag; it is never read from the file."""
     raw_bytes = path.read_bytes()
-    raw = yaml.safe_load(raw_bytes)
+    try:
+        raw = yaml.safe_load(raw_bytes)
+    except yaml.YAMLError as exc:
+        raise MatrixError(
+            f"{path}: invalid YAML ({getattr(exc, 'problem', None) or 'syntax'})"
+        ) from None
     if not isinstance(raw, dict) or not isinstance(raw.get(name), dict):
         known = sorted(raw) if isinstance(raw, dict) else []
         raise MatrixError(f"{path}: no matrix {name!r}; known: {known}")
@@ -175,11 +182,12 @@ def resolve_letters(
     gold_dir: Path,
     export: str = DEFAULT_EXPORT,
     tag_exists: Callable[[str], bool],
+    label: str | None = None,
 ) -> ResolvedLetters:
     """The letters a matrix runs on. Dev letters are checked against the split and the gold
     sample; test letters need frozen gold and its tag (``TestGateError``)."""
     if m.split == "test":
-        return _resolve_test(m, manifest_dir, gold_dir, export, tag_exists)
+        return _resolve_test(m, manifest_dir, gold_dir, export, tag_exists, label)
     golds: list[GoldLetter] = []
     if m.letters == "pilot":
         ids = pilot_letters(manifest_dir, export)
@@ -198,30 +206,44 @@ def resolve_letters(
     return ResolvedLetters(sorted(ids), sorted(golds, key=lambda g: g.letter_id))
 
 
+def unannotated_test_letters(
+    manifest_dir: Path, export: str, gold_letter_ids: Collection[str]
+) -> list[str]:
+    """The one definition of "unannotated": test letters minus the gold letters and minus the
+    planned gold-sample file's letters (annotated or not yet, they stay the headline set)."""
+    test_ids = {str(i) for i in load_split(manifest_dir, export)["letter_ids"]["test"]}
+    planned = sample_path(manifest_dir, export)
+    planned_ids = (
+        {str(i) for i in json.loads(planned.read_text("utf-8"))["letter_ids"]}
+        if planned.is_file()
+        else set()
+    )
+    return sorted(test_ids - set(gold_letter_ids) - planned_ids)
+
+
 def _resolve_test(
     m: RunMatrix,
     manifest_dir: Path,
     gold_dir: Path,
     export: str,
     tag_exists: Callable[[str], bool],
+    label: str | None = None,
 ) -> ResolvedLetters:
+    who = label or f"test matrix {m.name!r}"
     version = str(m.gold)
     try:
         golds = load_gold(version, "test", gold_dir=gold_dir, manifest_dir=manifest_dir)
     except (GoldError, OSError, KeyError, ValueError) as exc:
         raise TestGateError(
-            f"test matrix {m.name!r} refused: frozen gold {version!r} does not load ({exc}); "
+            f"{who} refused: frozen gold {version!r} does not load ({exc}); "
             "no test-split operation runs before the freeze (C2)"
         ) from exc
     if not tag_exists(f"gold-{version}"):
-        raise TestGateError(
-            f"test matrix {m.name!r} refused: git tag gold-{version} does not exist (C2)"
-        )
+        raise TestGateError(f"{who} refused: git tag gold-{version} does not exist (C2)")
     sample = sorted(g.letter_id for g in golds)
     if m.letters == "sample":
         return ResolvedLetters(sample, sorted(golds, key=lambda g: g.letter_id))
-    test_ids = {str(i) for i in load_split(manifest_dir, export)["letter_ids"]["test"]}
-    return ResolvedLetters(sorted(test_ids - set(sample)), [])
+    return ResolvedLetters(unannotated_test_letters(manifest_dir, export, sample), [])
 
 
 # --- the plan -------------------------------------------------------------------------------
@@ -522,6 +544,9 @@ def dry_run(
     )
     lines = dry_run_lines(m, plan, cfgs, versions)
     if "T1" in m.tasks and texts is None:
-        lines.insert(1, "T1 inputs unchecked: no letter text here; T1 cells match on item, "
-                     "version and prompt only")  # fmt: skip
+        lines.insert(
+            1 + len(m.models),  # after the model versions block
+            "T1 inputs unchecked: no letter text here; T1 cells match on item, version and "
+            "prompt only",
+        )
     return lines

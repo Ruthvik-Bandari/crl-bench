@@ -852,7 +852,7 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    the conditions, the models, the trials and the prompts. `T2` is the one T2+T3 call (D-015). T1 is always closed-book (its call has no
    context); the conditions apply to T2. `t23_inputs`: `gold` runs the `<letter>#g<idx>` items of frozen or dev gold, `model` runs the
    `<letter>#d<idx>` items of the model's own first-trial T1 output (`runner.model_items`). ORACLE runs on `#g` only (C13); RETRIEVAL on `#g`
-   and `#d`. The validator refuses T4 ("no T4 prompt, gold or verifier: PR 7 scope, D-018"), ORACLE with model inputs only, a test split with
+   and `#d`. The validator refuses T4 ("no T4 prompt, gold or verifier: PR 7 scope, D-018"; lifted by D-019: T4 is allowed), ORACLE with model inputs only, a test split with
    `pilot`, `gold` or `all`, a dev split with `sample` or `unannotated`, RETRIEVAL or ORACLE without a corpus, and `letters: all` without
    `--allow-unannotated-dev` (C3). Three matrices exist: `smoke-dev` (10 pilot letters, T1 and T2, model inputs, closed-book and
    retrieval, the 16k model, 3 trials, corpus v1), `dev` (gold and model inputs, all three conditions, the 32k model) and `test` (sample
@@ -1004,11 +1004,15 @@ only: D-017 item 8 already implements §3.7's definition.
    abstain, `addresses_requests` indexes are `>= 0` and unique (an index beyond the request count is not a schema error; the scorer
    counts it as `invalid_request_index`); `schemas/remediation_output.schema.json` was regenerated (one `maxItems` line); no T4 record
    existed, so nothing was invalidated. **Prompt fix before any result:** the first live smoke attempt under the first v1 prompts had
-   8 of 115 T4 records as `format_failure` (7%, above the M3 threshold of 5%), every one from a schema rule the prompt never stated (4:
-   "abstain_reason is allowed only when status is abstain"; 4: "status 'X' requires at least one action") [`ledger`]. Both prompts were
+   8 of 115 T4 records as `format_failure` (7%, above the M3 threshold of 5%), every one from a schema rule the prompt never stated (4
+   "abstain_reason is allowed only when status is abstain"; 4 "status 'X' requires at least one action": 2 requires_agency_clarification, 1
+   requires_sponsor_info, 1 supported; counted from the cache's `error_reason` field) [`ledger`, "T4 failure breakdown"]. Both prompts were
    edited in place (they were unmerged and no result had been reported) to state every validator rule the model can break: abstain means
    no actions and a one-sentence reason; any other status needs 1 to 10 actions and a null reason; non-empty strings; unique request
-   indexes; `guidance_supported` needs a citation id. The golden T4 recording went from 43 ok / 11 format_failure / 0 repaired to
+   indexes; `guidance_supported` needs a citation id. Three wording details were deliberately left as written (changing them would
+   invalidate the recordings): "(not an empty string)" is stricter than the validator, which coerces a blank `abstain_reason` to None;
+   "only indexes from the numbered list" is a scorer rule (an index beyond the list is counted as `invalid_request_index`, not a schema
+   error); and the `>= 0` index rule is not stated in the prompt but is enforced by the schema. The golden T4 recording went from 43 ok / 11 format_failure / 0 repaired to
    51 ok / 3 format_failure / 1 repaired [t8, "Prompt fix"]. The records of the first attempt stay in the git-ignored `runs/cache` as stale
    (another prompt sha) and are never deleted.
 2. **T4 run keys and matching.** `build_key`, the `context_item` key params and `deficiency_item` are unchanged. A T4 item is
@@ -1076,15 +1080,19 @@ only: D-017 item 8 already implements §3.7's definition.
    refuses and `--extend-to` appends (refused once a lock exists or R1 has typed labels). Ruthvik labels all units; Anish labels a seeded
    20% overlap, **only after returning his A2 export** (a procedural gate stated in the protocol, not enforced in code). Raters see
    opaque per-rater ids `U001…` from a shuffle salted with a git-ignored secret (`annotation/verifier/salt-<devset>.txt`; its sha256 is
-   committed in the manifest), never a unit id, cache key, stratum, model, condition, trial, basis or score; both label before any dev
-   score is computed. Labels: supported, not_supported, unclear; `unclear` must carry rule V3 (`protocols/verifier-labeling.md`).
+   committed in the manifest), never a unit id, cache key, stratum, model, condition, trial, basis or score; no verifier score is
+   computed on a dev set's own units before both raters' labels are in (the order is draw → export → label → `verify run` → `verify
+   threshold`; the `smoke-dev-t4` scoring and the `v1-smoke` draw are practice artefacts, on the 16k alias rather than the `dev-t4`
+   32k alias, and never a release lock); the sheets are `annotation/verifier-dev-labels-<devset>-<rater>.csv` and the packets
+   `annotation/verifier/packet-<devset>-<rater>.md`, so labels typed for one draw never reach another. Labels: supported, not_supported, unclear; `unclear` must carry rule V3 (`protocols/verifier-labeling.md`).
    **τ\* rule (C-10):** over the grid 0.01…0.99 the τ maximising balanced accuracy of `score >= τ` against the R1 label (supported =
    positive); ties go to the τ nearest 0.5, then the lower; `unclear` units are excluded and counted; BAcc at τ\* and at 0.5 get family
    cluster-bootstrap CIs and Cohen's κ on the overlap is reported. `verify threshold` refuses unless R1 is complete and every unit has a
    verifier score, and writes the guard-frozen lock `data/manifests/verifier-threshold-<devset>.json` (one `ThresholdLock` model used by
    the writer and the scorer: τ, grid step, verifier version and config sha, the sha256 of the dev-set manifest, of the R1 sheet and of
    the R2 sheet or null, counts, BAcc and CIs, κ). **Release lock rule:** a test-split score or audit needs devset `v1`, at least 200
-   units and a manifest sha equal to the file on disk, so a smoke lock cannot unlock a test run. Until a lock exists dev reports use
+   units and a manifest sha and an R1 sheet sha equal to the files on disk, so a smoke lock cannot unlock a test run. `run` and `verify run` on a test
+   matrix need only C2; `score remediation` and `audit *` additionally need the release lock (the lock is the D-007 gate on test scores). Until a lock exists dev reports use
    τ = 0.5 under the PROVISIONAL banner.
 7. **The 60-plan audit (C-7, C-13; proposal §5.3).** `crl-bench audit sample|export|import|report`, all C2-gated, and refused unless the
    release lock exists (D-007 order: lock before audit) and every letter is a test sample letter. 60 plans from **test `#g`** records
@@ -1099,7 +1107,7 @@ only: D-017 item 8 already implements §3.7's definition.
    per-plan seeded permutation on top of the bundle order, so rank or an inserted gold passage cannot reveal the condition; the basis and
    status of an action belong to the plan and are shown; a packet may hold several plans for one deficiency, so they are kept apart
    in the order and raters rate each on its own. Ruthvik runs `audit sample` and does not open the key until both sheets are imported;
-   **rater-1 blindness is procedural** (he holds `runs/`). Export, import and report refuse a lock other than the one the draw was made under. The
+   **rater-1 blindness is procedural** (he holds `runs/`): audit ids come from the public seed over the cache keys, so anyone holding `runs/` can reconstruct the key (C-13). Export, import and report refuse a lock other than the one the draw was made under. The
    report unblinds through the key: proportions with family CIs per stratum, κ per question and flag on the double list, and the
    verifier validation (the verifier's flag at the locked τ and across τ against **R1's** `unsupported_claim` flags: balanced accuracy
    and κ); τ never changes (X1). Nothing in this PR runs a real audit (X5); a synthetic end-to-end test covers it.

@@ -42,12 +42,16 @@ T4 runs after the T2 phase of the same model, in the same order: **T2 contexts �
 1. The T4 RETRIEVAL cells reuse the frozen T2 bundles (`retrieval contexts` as above; there are no new contexts files). ORACLE is `#g` only.
    `#d` T4 cells exist only after the model's T1 trial 0 (the matrix `smoke-dev-t4` has no T1 task: run `smoke-dev` first).
 2. `uv run crl-bench run --matrix smoke-dev-t4 --dry-run`, then `run --matrix smoke-dev-t4` (local Ollama, $0; the 16k alias has
-   `task_max_tokens.T4: 2048`), then `--offline`. The matrices are `smoke-dev-t4`, `dev-t4` and `test-t4` (refused until C2 and the
-   release threshold lock). The report is `reports/run-<matrix>-<model>.md`; it prints the T4 prompt shas and, without a chunk store,
+   `task_max_tokens.T4: 2048`), then `--offline`. The matrices are `smoke-dev-t4`, `dev-t4` and `test-t4` (a test matrix needs C2: the
+   frozen gold and its tag). The report is `reports/run-<matrix>-<model>.md`; it prints the T4 prompt shas and, without a chunk store,
    "T4 RAG inputs checked by bundle and request hash".
 3. `uv run crl-bench verify run --matrix smoke-dev-t4` (needs `uv sync --extra verify`; prints counts only, never a score).
 4. `uv run crl-bench score remediation --matrix smoke-dev-t4 --model <alias>` writes `reports/score-t4-<matrix>-<model>.md` (dev; carries the
-   PROVISIONAL threshold banner until a lock exists; a test matrix goes to git-ignored `runs/reports/` and needs `--threshold-lock`).
+   PROVISIONAL threshold banner until a lock exists). On a test matrix `run` and `verify run` need C2; `score remediation` and `audit *`
+   additionally need the release threshold lock (devset `v1`, `--threshold-lock`), and a test report goes to git-ignored `runs/reports/`.
+   **For the dev matrix that feeds the verifier dev set the order differs** (no dev score before both raters have labelled): T4 run →
+   `verify devset sample` → `verify devset export` → label (R1 all, R2 the overlap) and `verify devset import` → `verify run` →
+   `verify threshold` → `score remediation` (`docs/VERIFIER.md`). The `smoke-dev-t4` steps above are a practice pipeline check.
 5. The dev set, the threshold lock and the audit: `docs/VERIFIER.md`.
 
 ## Resuming a run
@@ -148,5 +152,5 @@ without `--dry-run`.
    `CRL_BENCH_LIVE=1 uv run pytest tests/unit/test_minicheck_live.py` (it uses the synthetic README pair: 0.98059 and 0.00712).
 5. Optionally `uv sync --locked` and `make verify` again, to confirm the extra did not leak into CI.
 
-For the dev-set packet he receives only `packet-R2.md`, after returning his A2 export; for the audit, only `annotation/audit/packet-R2.md`
+For the dev-set packet he receives only `packet-<devset>-R2.md`, after returning his A2 export; for the audit, only `annotation/audit/packet-R2.md`
 (never the key), and he returns his sheets before any audit report is made.

@@ -5,7 +5,7 @@ support threshold of the verifier; they are never shown to the verifier and neve
 60-plan audit (a different sample). Rater 1 (Ruthvik) labels every unit; rater 2 (Anish) labels
 the 20% overlap list, only after he has returned his A2 export (`annotation/README.md` section
 5). Each rater works from the packet written by `crl-bench verify devset export` (git-ignored,
-never committed) and fills the sheet `annotation/verifier-dev-labels-<rater>.csv`
+never committed) and fills the sheet `annotation/verifier-dev-labels-<devset>-<rater>.csv`
 (`unit_id,label,rule`).
 
 ## What you see, and what you must not use

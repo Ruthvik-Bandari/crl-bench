@@ -45,15 +45,26 @@ current, ok, non-abstained T4 RAG records, resumes from the cache and prints cou
 
 ## Order
 
+For a practice or reporting matrix (for example `smoke-dev-t4`):
+
 1. T2 contexts exist (the T4 RAG cells reuse them), then the T4 run: `docs/RUNS.md`.
 2. `crl-bench verify run --matrix <m>`.
-3. `crl-bench score remediation --matrix <m> --model <alias> [--threshold-lock <lock>]` (dev: PROVISIONAL τ = 0.5 until a lock exists).
+3. `crl-bench score remediation --matrix <m> --model <alias> [--threshold-lock <lock>]` (dev: PROVISIONAL τ = 0.5 until a lock exists;
+   a `v1-smoke` lock prints "(practice lock: v1-smoke)").
+
+For the dev matrix whose records feed the verifier dev set, **no verifier score is computed on the dev set's own units before both
+raters' labels are in**:
+
+T4 run → `verify devset sample` → `verify devset export` → label (R1 all units, R2 the overlap) → `verify devset import` →
+`verify run` → `verify threshold` → `score remediation`.
+
+A test matrix needs C2 for `run` and `verify run`; `score remediation` and `audit *` additionally need the release lock.
 
 ## The dev set and the threshold (D-007, C-6, C-10, C-11)
 
 ```bash
 crl-bench verify devset sample --matrix <dev T4 matrix> --model <alias> --n 200     # data/manifests/verifier-devset-v1.json
-crl-bench verify devset export --devset v1 --rater R1    # git-ignored packet + text-free sheet (U001, ... ids)
+crl-bench verify devset export --devset v1 --rater R1    # git-ignored packet + text-free sheet (U001, ... ids; sheet `annotation/verifier-dev-labels-<devset>-<rater>.csv`, packet `annotation/verifier/packet-<devset>-<rater>.md`)
 crl-bench verify devset import --devset v1 --rater R1    # validate the sheet; commit it (ids and labels only)
 crl-bench verify threshold --devset v1                   # fits tau*, writes the lock and reports/verifier-threshold-v1.md
 ```

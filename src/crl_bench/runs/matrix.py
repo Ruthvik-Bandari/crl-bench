@@ -43,13 +43,20 @@ from crl_bench.runs.runner import (
     _REPO_ROOT,
     _git,
     effective_max_tokens,
+    gold_item_id,
     gold_items,
+    gold_remediation_items,
+    model_item_id,
     model_items,
+    model_remediation_items,
+    parse_t1,
+    remediation_context_item,
 )
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, GoldLetter, RunMatrix, RunRecord, Task
+from crl_bench.schemas import Condition, ContextBundle, GoldLetter, RunMatrix, RunRecord, Task
 
 if TYPE_CHECKING:
+    from crl_bench.retrieval.base import ChunkStore
     from crl_bench.runs.contexts import LoadedContexts
 
 DEFAULT_MATRIX_PATH: Final = Path("configs/runs.yaml")
@@ -338,6 +345,36 @@ def t1_trial0_records(
     return out
 
 
+def _t4_rag_expectation(
+    item_id: str,
+    quote: str,
+    requests: Sequence[str],
+    have: Collection[str] | Mapping[str, str | None],
+    need: tuple[tuple[str, str], ...],
+    *,
+    bundle: ContextBundle | None,
+    view: str | None,
+    chunk_store: ChunkStore | None,
+) -> tuple[str | None, tuple[tuple[str, str], ...]]:
+    """(input hash, key params) a T4 RAG record of this item must carry. With the store and the
+    bundle, the rendered fields' hash and the item's own key params; otherwise no hash, and the
+    bundle's T2 input hash plus the request hash as params."""
+    if chunk_store is not None and bundle is not None:
+        try:
+            item = remediation_context_item(
+                bundle, quote, requests, chunk_store, index_view_version=view
+            )
+        except ValueError:
+            pass  # a tampered or stale bundle: the executor refuses it; match on params here
+        else:
+            return fields_sha256(item.fields), tuple(sorted(item.key_params.items()))
+    extra = [("requests_sha256", sha256_text(canonical_json(list(requests))))]
+    base = have.get(item_id) if isinstance(have, Mapping) else None
+    if base is not None:
+        extra.append(("context_input_sha256", base))
+    return None, tuple(sorted({*need, *extra}))
+
+
 def plan_matrix(
     m: RunMatrix,
     letters: Sequence[str],
@@ -351,6 +388,9 @@ def plan_matrix(
     bundle_params: Mapping[tuple[str, Condition], Mapping[str, tuple[tuple[str, str], ...]]]
     | None = None,
     bundle_queries: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
+    chunk_store: ChunkStore | None = None,
+    bundle_objects: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]] | None = None,
+    bundle_views: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
@@ -360,12 +400,20 @@ def plan_matrix(
     text) T1 cells carry the expected input hash too, so a record made from other inputs reads as
     absent (a new key, never an overwrite). A model with no entry in ``model_versions`` counts as
     ``unknown``: every cell is absent.
+
+    T4 cells reuse the T2 bundles (H3 matching). A T4 RAG cell's input hash is the rendered
+    fields' when ``chunk_store`` and the bundle objects are given; otherwise it is None and the
+    cell matches through params (``context_input_sha256``, ``requests_sha256``), so another
+    bundle or other requests still reads as stale with no corpus text.
     """
     t1 = load_prompt(m.prompts.T1, prompts_dir)
     closed = load_prompt(m.prompts.T2_closed, prompts_dir)
     rag = load_prompt(m.prompts.T2_rag, prompts_dir)
+    t4_closed = load_prompt(m.prompts.T4_closed, prompts_dir)
+    t4_rag = load_prompt(m.prompts.T4_rag, prompts_dir)
     want_t2 = "T2" in m.tasks
-    want_d = want_t2 and "model" in m.t23_inputs
+    want_t4 = "T4" in m.tasks
+    want_d = (want_t2 or want_t4) and "model" in m.t23_inputs
     versions = {a: model_versions.get(a, UNKNOWN_VERSION) for a in m.models}
     t1_cached = t1_trial0_records(cache, m, versions, t1.sha256, texts) if want_d else {}
     cells: list[Cell] = []
@@ -380,6 +428,7 @@ def plan_matrix(
         model: str,
         inputs: Inputs,
         tpl: PromptTemplate,
+        requests: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         have = bundles.get((model, cond), {}) if cond is not Condition.CLOSED_BOOK else None
         for item_id, sha in items:
@@ -400,6 +449,13 @@ def plan_matrix(
             elif have is not None:
                 sha = None
             need = (bundle_params or {}).get((model, cond), {}).get(item_id, ())
+            if requests is not None and have is not None:
+                sha, need = _t4_rag_expectation(
+                    item_id, quotes[item_id], requests[item_id], have, need,
+                    bundle=(bundle_objects or {}).get((model, cond), {}).get(item_id),
+                    view=(bundle_views or {}).get((model, cond), {}).get(item_id),
+                    chunk_store=chunk_store,
+                )  # fmt: skip
             for trial in range(m.trials):
                 cells.append(
                     Cell(item_id, task, cond, model, trial, inputs, versions[model],
@@ -415,16 +471,43 @@ def plan_matrix(
                 for x in sorted(letters)
             ]
             add(t1_in, {}, Task.T1_EXTRACTION, Condition.CLOSED_BOOK, model, "letter", t1)
-        if not want_t2:
+        if not (want_t2 or want_t4):
             continue
         d_in: list[tuple[str, str | None]] = []
         d_quotes: dict[str, str] = {}
+        d_requests: dict[str, list[str]] = {}
+        t4_d_in: list[tuple[str, str | None]] = []
         if want_d:
             items, _, _ = model_items(sorted(letters), t1_cached[model])
             d_quotes = {i.item_id: i.fields["deficiency_text"] for i in items}
             d_in = [(i.item_id, fields_sha256(i.fields)) for i in items]
+            if want_t4:
+                t4_items, _, _ = model_remediation_items(sorted(letters), t1_cached[model])
+                t4_d_in = [(i.item_id, fields_sha256(i.fields)) for i in t4_items]
+                for letter_id in sorted(letters):
+                    rec = t1_cached[model].get((letter_id, 0))
+                    out = None if rec is None else parse_t1(rec)
+                    for idx, d in enumerate(() if out is None else out.deficiencies, 1):
+                        d_requests[model_item_id(letter_id, idx)] = list(d.fda_requests)
             pending[model] = [x for x in sorted(letters) if (x, 0) not in t1_cached[model]]
+        t4_g_items = gold_remediation_items(golds) if want_t4 else []
+        g_requests = {
+            gold_item_id(g.letter_id, idx): [r.quote for r in d.fda_requests]
+            for g in golds
+            for idx, d in enumerate(g.deficiencies, 1)
+        }
+        t4_g_in = [(i.item_id, fields_sha256(i.fields)) for i in t4_g_items]
         for cond in m.conditions:
+            if want_t4:
+                t4_tpl = t4_closed if cond is Condition.CLOSED_BOOK else t4_rag
+                if "gold" in m.t23_inputs:
+                    add(t4_g_in, gold_quotes, Task.T4_REMEDIATION, cond, model, "g", t4_tpl,
+                        g_requests)  # fmt: skip
+                if want_d and cond is not Condition.ORACLE:  # C13
+                    add(t4_d_in, d_quotes, Task.T4_REMEDIATION, cond, model, "d", t4_tpl,
+                        d_requests)  # fmt: skip
+            if not want_t2:
+                continue
             tpl = closed if cond is Condition.CLOSED_BOOK else rag
             if "gold" in m.t23_inputs:
                 add(gold_in, gold_quotes, Task.T2_CLASSIFICATION, cond, model, "g", tpl)
@@ -482,8 +565,16 @@ def dry_run_lines(
     n_d_conditions = len([c for c in m.conditions if c is not Condition.ORACLE])
     for model, ids in sorted(plan.pending_d.items()):
         if ids:
-            calls = len(ids) * ASSUMED_MAX_DEFICIENCIES * m.trials * n_d_conditions * CALLS_PER_CELL
-            bound = cost_upper_bound(cfgs[model], Task.T2_CLASSIFICATION, calls)
+            n_tasks = ("T2" in m.tasks) + ("T4" in m.tasks)
+            calls = (
+                len(ids) * ASSUMED_MAX_DEFICIENCIES * m.trials * n_d_conditions * n_tasks
+                * CALLS_PER_CELL
+            )  # fmt: skip
+            bound = cost_upper_bound(
+                cfgs[model],
+                Task.T2_CLASSIFICATION if "T2" in m.tasks else Task.T4_REMEDIATION,
+                calls,
+            )
             cost = "unbounded" if bound is None else f"{bound:.2f}"
             out.append(f"pending #d: {model}: {len(ids)} letters have no T1 trial 0 yet: {ids}")
             out.append(

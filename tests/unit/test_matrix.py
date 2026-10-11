@@ -544,3 +544,69 @@ def test_t1_trial0_tie_break_is_the_smallest_cache_key_in_any_order(tmp_path: Pa
         picked.append(recs["m"][("D1", 0)].cache_key)
     assert picked[0] == picked[1]
     assert picked[0] == min(r.cache_key for r in ResponseCache(tmp_path / "0").iter_records())
+
+
+def test_test_t4_matrix_is_refused_by_the_cli_gate(tmp_path: Path) -> None:
+    man = _manifests(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "test-t4", "--dry-run", "--manifest-dir", str(man),
+         "--export", EXPORT, "--runs-dir", str(tmp_path / "runs")],
+    )  # fmt: skip
+    assert result.exit_code != 0
+    assert "refused" in result.output
+
+
+def test_t4_matrices_load_and_smoke_dry_run_has_no_cells_and_builds_no_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import crl_bench.cli as cli_mod
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("a provider was constructed in a dry run")
+
+    monkeypatch.setattr(cli_mod, "OpenAICompatibleProvider", boom)
+    path = REPO / "configs" / "runs.yaml"
+    for name in ("smoke-dev-t4", "dev-t4", "test-t4"):
+        m, _ = load_matrix(path, name)
+        assert m.tasks == ["T4"]
+        assert (m.prompts.T4_closed, m.prompts.T4_rag) == (
+            "t4_remediation_closed.v1",
+            "t4_remediation_rag.v1",
+        )
+    result = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "smoke-dev-t4", "--dry-run", "--export", EXPORT,
+         "--manifest-dir", str(_manifests(tmp_path)), "--runs-dir", str(tmp_path / "runs")],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "pending #d: " in result.output
+    assert "absent" not in result.output  # no T4 cell exists before T1 trial 0 is cached
+    assert "billing" in result.output
+
+
+def test_t4_cells_per_condition_oracle_gold_only(tmp_path: Path) -> None:
+    m = RunMatrix.model_validate(
+        _spec(
+            tasks=["T4"],
+            t23_inputs=["gold", "model"],
+            letters="gold",
+            dev_gold="g.jsonl",
+            conditions=["closed_book", "oracle"],
+            corpus="v1",
+            trials=3,
+        )
+    )
+    cache = ResponseCache(tmp_path)
+    _put(cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=T1_RAW)
+    plan = _plan(
+        m, cache, golds=[_gold("D1", "q")],
+        bundles={("m", Condition.ORACLE): {"D1#g1": SHA}},
+    )  # fmt: skip
+    t4 = [c for c in plan.cells if c.task is Task.T4_REMEDIATION]
+    assert {(c.condition, c.inputs) for c in t4} == {
+        (Condition.CLOSED_BOOK, "g"),
+        (Condition.CLOSED_BOOK, "d"),
+        (Condition.ORACLE, "g"),
+    }
+    assert len({(c.item_id, c.condition, c.trial) for c in t4}) == len(t4)

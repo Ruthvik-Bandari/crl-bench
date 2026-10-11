@@ -149,6 +149,13 @@ def render_run_report(
     if t1_unchecked:
         w("- T1 inputs unchecked: no letter text was available; T1 cells match on item, version "
           "and prompt only")  # fmt: skip
+    if any(
+        c.task is Task.T4_REMEDIATION
+        and c.input_sha256 is None
+        and c.condition is not Condition.CLOSED_BOOK
+        for c in cells
+    ):
+        w("- T4 RAG inputs checked by bundle and request hash (no corpus text here)")  # fmt: skip
     w(f"- corpus {m.corpus or 'n/a'}; retriever {m.retriever}")
     views = sorted({x.index_view_version for x in contexts})
     cfg_shas = sorted({x.retrieval_config_sha256 for x in contexts})

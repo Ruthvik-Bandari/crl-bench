@@ -12,6 +12,7 @@ import pytest
 
 from crl_bench.corpus.chunk import INDEX_VIEW_VERSION
 from crl_bench.pilot import load_letter_texts
+from crl_bench.prompts import load_prompt
 from crl_bench.providers.base import ChatRequest, ChatResponse, ProviderError
 from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval import ChunkStore
@@ -26,7 +27,7 @@ from crl_bench.runs.execute import (
 )
 from crl_bench.runs.runner import context_item
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, RunMatrix
+from crl_bench.schemas import Condition, RunMatrix, Task
 from tests.unit.test_annotation_tasks import _repo
 from tests.unit.test_contexts_cli import QUOTE, _gold
 
@@ -39,6 +40,16 @@ T2_OK = json.dumps(
         "secondary_category": None,
         "confidence": 0.7,
         "references": [],
+        "abstain_reason": None,
+    }
+)
+T4_ACTION = "ZZ-ACTION-TEXT-ZZ"
+T4_OK = json.dumps(
+    {
+        "status": "supported",
+        "actions": [{"action": T4_ACTION, "basis": "model_inference", "addresses_requests": [0]}],
+        "assumptions": [],
+        "missing_information": [],
         "abstain_reason": None,
     }
 )
@@ -72,11 +83,13 @@ class Fake:
     def complete(self, req: ChatRequest) -> ChatResponse:
         if self.interrupt_at is not None and self.calls == self.interrupt_at:
             raise Interrupted
-        is_t1 = "deficiencies" in (req.json_schema or {}).get("properties", {})
+        props = (req.json_schema or {}).get("properties", {})
+        is_t1 = "deficiencies" in props
+        is_t4 = "actions" in props
         if not is_t1 and self.fail_t2:
             raise ProviderError("down")
         self.calls += 1
-        text = T1_OK if is_t1 else (self.t2.pop(0) if self.t2 else T2_OK)
+        text = T1_OK if is_t1 else T4_OK if is_t4 else (self.t2.pop(0) if self.t2 else T2_OK)
         return ChatResponse(
             text=text,
             input_tokens=max(100, len(req.user) // 3),
@@ -525,3 +538,135 @@ def test_a_test_split_report_must_be_git_ignored_and_nothing_is_written_otherwis
         is_ignored=lambda _p: True,
     )
     assert path.is_file()
+
+
+# --- T4 ----------------------------------------------------------------------------------------
+
+
+def _t4_matrix(**over: Any) -> RunMatrix:
+    return _matrix(
+        tasks=["T4"], letters="gold", dev_gold="x.jsonl", t23_inputs=["gold"],
+        conditions=["closed_book", "retrieval"], corpus="v1", trials=3, **over,
+    )  # fmt: skip
+
+
+def _gold_with_requests(*requests: str) -> Any:
+    from crl_bench.schemas import CharSpan, GoldFdaRequest
+
+    g = _gold("L1", QUOTE)
+    d = g.deficiencies[0]
+    reqs = [GoldFdaRequest(span=CharSpan(start=0, end=len(r)), quote=r) for r in requests]
+    return g.model_copy(update={"deficiencies": [d.model_copy(update={"fda_requests": reqs})]})
+
+
+def test_t4_runs_three_distinct_trials_per_condition_with_the_t4_keys(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    cs, bundle = store_and_bundle
+    store = RunStore(tmp_path / "runs")
+    golds = [_gold_with_requests(QUOTE[:10])]
+    fake = Fake()
+    res = _go(
+        _t4_matrix(), fake, store, golds=golds, chunk_store=cs, contexts=_contexts(bundle)
+    )  # fmt: skip
+    assert fake.calls == 6  # 1 gold item x 2 conditions x 3 trials
+    assert not res.plan.missing
+    recs = [r for r in store.cache.iter_records() if r.key.task is Task.T4_REMEDIATION]
+    assert len({r.cache_key for r in recs}) == 6
+    rag = [r for r in recs if r.key.condition is Condition.RETRIEVAL]
+    assert len(rag) == 3
+    for r in rag:
+        assert r.key.params["context_input_sha256"] == bundle.input_sha256
+        assert "requests_sha256" in r.key.params
+    for r in recs:
+        assert r.key.params["max_tokens"] == _cfg().params.max_tokens
+
+
+def test_t4_t1_and_t2_keys_are_unchanged_by_the_t4_token_budget() -> None:
+    from crl_bench.providers.config import load_models
+    from crl_bench.runs.runner import build_key
+    from crl_bench.schemas import ClassificationMappingOutput, ExtractionOutput
+
+    root = Path(__file__).resolve().parents[2] / "configs" / "models.yaml"
+    for alias, cfg in load_models(root).items():
+        if "T4" not in cfg.task_max_tokens:
+            continue
+        assert cfg.task_max_tokens["T4"] == 2048, alias
+        without = cfg.model_copy(
+            update={"task_max_tokens": {k: v for k, v in cfg.task_max_tokens.items() if k != "T4"}}
+        )
+        for task, model, name in (
+            (Task.T1_EXTRACTION, ExtractionOutput, "t1_extraction.v2"),
+            (Task.T2_CLASSIFICATION, ClassificationMappingOutput, "t2t3_classify_map_closed.v1"),
+        ):
+            tpl = load_prompt(name)
+            args = (task, Condition.CLOSED_BOOK, "i", {"f": "x"}, "v@sha256:a", 0, 1, model)
+            assert build_key(cfg, tpl, *args) == build_key(without, tpl, *args)
+
+
+def test_t4_rag_record_with_other_requests_is_stale_with_and_without_a_store(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    cs, bundle = store_and_bundle
+    m = _t4_matrix()
+    store = RunStore(tmp_path / "runs")
+    first = [_gold_with_requests("Submit the report.")]
+    result = _go(m, Fake(), store, golds=first, chunk_store=cs, contexts=_contexts(bundle))
+    plan = plan_from_cache(m, LETTERS, store, result.versions, _contexts(bundle), first)
+    assert not plan.missing  # without a store: matched through the params
+    other = [_gold_with_requests("Submit another report.")]
+    for chunk_store in (None, cs):
+        stale = plan_from_cache(
+            m, LETTERS, store, result.versions, _contexts(bundle), other, chunk_store=chunk_store
+        )
+        rag = {c for c in stale.missing if c.condition is Condition.RETRIEVAL}
+        assert len(rag) == 3, chunk_store  # every trial of the retrieval cell
+        # closed-book: the request list is part of its fields, so it is stale as well
+        assert {c.condition for c in stale.missing} == {Condition.RETRIEVAL, Condition.CLOSED_BOOK}
+    other_bundle = bundle.model_copy(update={"input_sha256": "9" * 64})
+    changed = plan_from_cache(m, LETTERS, store, result.versions, _contexts(other_bundle), first)
+    assert {c.condition for c in changed.missing} == {Condition.RETRIEVAL}
+
+
+def test_t4_oracle_is_gold_only_and_d_cells_wait_for_t1(tmp_path: Path) -> None:
+    m = _matrix(
+        tasks=["T4"], letters="pilot", t23_inputs=["model"], conditions=["closed_book"], trials=1
+    )
+    store = RunStore(tmp_path / "runs")
+    plan = plan_from_cache(m, LETTERS, store, {"fake": VERSION}, {})
+    assert plan.cells == []
+    assert plan.pending_d == {"fake": LETTERS}
+    result = _go(_matrix(trials=1, tasks=["T1", "T4"]), Fake(), store)
+    assert not result.plan.missing
+    assert {c.task for c in result.plan.cells} == {Task.T1_EXTRACTION, Task.T4_REMEDIATION}
+    assert len([c for c in result.plan.cells if c.task is Task.T4_REMEDIATION]) == 4  # 4 #d items
+
+
+def test_t4_report_is_deterministic_text_free_and_offline_equals_online(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    cs, bundle = store_and_bundle
+    m = _t4_matrix()
+    store = RunStore(tmp_path / "runs")
+    golds = [_gold_with_requests("Submit the report.")]
+    result = _go(m, Fake(), store, golds=golds, chunk_store=cs, contexts=_contexts(bundle))
+    online = _reports(m, store, result.plan, tmp_path / "a", result.versions)
+    plan = plan_from_cache(m, LETTERS, store, result.versions, _contexts(bundle), golds)
+    offline = _reports(m, store, plan, tmp_path / "b", result.versions)
+    assert online == offline
+    assert online == _reports(m, store, plan, tmp_path / "c", result.versions)
+    for text in (QUOTE, T4_ACTION, "Submit the report."):
+        assert text not in online
+    assert not re.search(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", online)  # no timestamps
+    assert "prompt T4_closed sha256" in online
+    assert "prompt T4_rag sha256" in online
+    assert "T4 RAG inputs checked by bundle and request hash" in online
+    assert "| T4 | retrieval | #g (gold) | 3 | 3 |" in online
+
+
+def test_t2_only_reports_have_no_t4_lines(tmp_path: Path) -> None:
+    m = _matrix(trials=1)
+    store = RunStore(tmp_path / "runs")
+    result = _go(m, Fake(), store)
+    text = _reports(m, store, result.plan, tmp_path / "out", result.versions)
+    assert "T4" not in text

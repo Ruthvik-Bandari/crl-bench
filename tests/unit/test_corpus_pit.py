@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from dataclasses import FrozenInstanceError
 from datetime import date
 from typing import Any
 
@@ -15,8 +17,15 @@ from crl_bench.corpus.ids import (
     ich_doc_id,
     section_slug,
 )
-from crl_bench.corpus.pit import eligible, eligible_mask, history_starts, pit_status
-from crl_bench.schemas import Chunk, CorpusDoc, CorpusMeta, format_citation_id, parse_citation_id
+from crl_bench.corpus.pit import PitContext, eligible, eligible_mask, pit_status
+from crl_bench.schemas import (
+    Chunk,
+    CorpusDoc,
+    CorpusMeta,
+    PitSection,
+    format_citation_id,
+    parse_citation_id,
+)
 
 SHA = "a" * 64
 
@@ -64,20 +73,27 @@ def _ich(valid_from: date | None) -> CorpusDoc:
     )
 
 
+def _ctx(
+    docs: list[CorpusDoc], on: date, *, clamp: bool = False, strict: bool | None = None
+) -> PitContext:
+    return PitContext.from_corpus(docs, PitSection(cfr_clamp=clamp), on, strict)
+
+
 def test_boundaries_valid_from_in_valid_to_out() -> None:
     d = _doc(valid_from=date(2016, 12, 29), valid_to=date(2018, 5, 1))
-    assert not eligible(d, date(2016, 12, 28))
-    assert eligible(d, date(2016, 12, 29))
-    assert eligible(d, date(2018, 4, 30))
-    assert not eligible(d, date(2018, 5, 1))
+    assert not eligible(d, _ctx([d], date(2016, 12, 28)))
+    assert eligible(d, _ctx([d], date(2016, 12, 29)))
+    assert eligible(d, _ctx([d], date(2018, 4, 30)))
+    assert not eligible(d, _ctx([d], date(2018, 5, 1)))
 
 
 def test_null_valid_to_is_open_ended() -> None:
-    assert eligible(_doc(), date(2099, 1, 1))
+    assert eligible(_doc(), _ctx([_doc()], date(2099, 1, 1)))
 
 
 def test_null_valid_from_never_eligible_for_cfr_and_ich() -> None:
-    assert not eligible(_ich(None), date(2030, 1, 1))
+    d = _ich(None)
+    assert not eligible(d, _ctx([d], date(2030, 1, 1)))
     # CFR cannot even be built without a version date.
     with pytest.raises(ValidationError):
         _doc(valid_from=None)
@@ -85,26 +101,35 @@ def test_null_valid_from_never_eligible_for_cfr_and_ich() -> None:
 
 def test_ich_eligible_iff_step4_on_or_before_date() -> None:
     d = _ich(date(2003, 2, 6))
-    assert not eligible(d, date(2003, 2, 5))
-    assert eligible(d, date(2003, 2, 6))
-    assert eligible(d, date(2025, 1, 1))
+    assert not eligible(d, _ctx([d], date(2003, 2, 5)))
+    assert eligible(d, _ctx([d], date(2003, 2, 6)))
+    assert eligible(d, _ctx([d], date(2025, 1, 1)))
 
 
 def test_guidance_eligible_every_date_with_anachronistic_flag() -> None:
     g = _guidance("2020-01-01")
     on = date(2019, 12, 31)
-    status = pit_status(g, on)
+    status = pit_status(g, _ctx([g], on))
     assert status.eligible
     assert status.anachronistic
-    assert not pit_status(g, date(2020, 1, 1)).anachronistic
-    # issued the day after D: anachronistic, still eligible by default, excluded when strict
-    assert eligible(g, on)
-    assert not eligible(g, on, strict_guidance=True)
-    assert eligible(g, date(2020, 1, 1), strict_guidance=True)
+    assert not pit_status(g, _ctx([g], date(2020, 1, 1))).anachronistic
+    # issued the day after D: still eligible by default, excluded when strict
+    assert eligible(g, _ctx([g], on))
+    assert not eligible(g, _ctx([g], on, strict=True))
+    assert eligible(g, _ctx([g], date(2020, 1, 1), strict=True))
+
+
+def test_strict_guidance_comes_from_config_unless_overridden() -> None:
+    g = _guidance("2020-01-01")
+    on = date(2019, 1, 1)
+    strict_cfg = PitSection(strict_guidance=True)
+    assert not eligible(g, PitContext.from_corpus([g], strict_cfg, on))
+    assert eligible(g, PitContext.from_corpus([g], strict_cfg, on, strict_guidance=False))
 
 
 def test_guidance_with_unparseable_issue_date_is_not_anachronistic() -> None:
-    status = pit_status(_guidance(None), date(2001, 1, 1))
+    g = _guidance(None)
+    status = pit_status(g, _ctx([g], date(2001, 1, 1)))
     assert status.eligible
     assert not status.anachronistic
 
@@ -125,26 +150,31 @@ def _history() -> list[CorpusDoc]:
     return docs
 
 
-@given(st.dates(min_value=date(2017, 4, 1), max_value=date(2030, 1, 1)))
-def test_versions_mutually_exclusive_inside_history(on: date) -> None:
-    assert sum(eligible(d, on) for d in _history()) == 1
+@given(st.dates(min_value=date(2000, 1, 1), max_value=date(2030, 1, 1)), st.booleans())
+def test_exactly_one_version_eligible_property(on: date, clamp: bool) -> None:
+    docs = _history()
+    ctx = _ctx(docs, on, clamp=clamp)
+    count = sum(eligible(d, ctx) for d in docs)
+    inside = on >= date(2017, 4, 1)
+    assert count == (1 if inside or clamp else 0)
+    clamped = [pit_status(d, ctx).clamped for d in docs]
+    assert sum(clamped) == (1 if clamp and not inside else 0)
 
 
 def test_pre_history_none_without_clamp() -> None:
-    mask = eligible_mask(_history(), date(2010, 1, 1))
-    assert not mask.any()
+    docs = _history()
+    assert not eligible_mask([0, 1, 2], docs, _ctx(docs, date(2010, 1, 1))).any()
 
 
 def test_pre_history_earliest_version_clamped_with_clamp() -> None:
     docs = _history()
     on = date(2010, 1, 1)
-    mask = eligible_mask(docs, on, cfr_clamp=True)
-    assert mask.tolist() == [True, False, False]
-    starts = history_starts(docs)
-    assert pit_status(docs[0], on, starts=starts) == (True, False, True)
-    assert pit_status(docs[1], on, starts=starts).eligible is False
+    ctx = _ctx(docs, on, clamp=True)
+    assert eligible_mask([0, 1, 2], docs, ctx).tolist() == [True, False, False]
+    assert pit_status(docs[0], ctx) == (True, False, True)
+    assert pit_status(docs[1], ctx).eligible is False
     # inside history nothing is clamped
-    assert pit_status(docs[1], date(2018, 6, 1), starts=starts) == (True, False, False)
+    assert pit_status(docs[1], _ctx(docs, date(2018, 6, 1), clamp=True)) == (True, False, False)
 
 
 def test_clamp_is_per_part() -> None:
@@ -156,19 +186,39 @@ def test_clamp_is_per_part() -> None:
     )
     docs = [*_history(), other]
     # 2018-06-01 precedes part 601's start: clamped to 2020-01-01, where 601.2 exists
-    mask = eligible_mask(docs, date(2018, 6, 1), cfr_clamp=True)
+    mask = eligible_mask([0, 1, 2, 3], docs, _ctx(docs, date(2018, 6, 1), clamp=True))
     assert mask.tolist() == [False, True, False, True]
 
 
-def test_mask_is_aligned_and_mixed_kinds() -> None:
+def test_subset_mask_equals_slice_of_full_mask() -> None:
+    """History starts come from the full corpus, never from the docs being masked."""
+    full = [*_history()]
+    on = date(2017, 1, 1)  # before the part's history: clamp applies
+    ctx = _ctx(full, on, clamp=True)
+    full_mask = eligible_mask(list(range(len(full))), full, ctx)
+    # the 2018 version alone, evaluated with the full-corpus context: not eligible
+    sub = eligible_mask([0], [full[1]], ctx)
+    assert sub.tolist() == [False]
+    assert sub.tolist() == full_mask[[1]].tolist()
+    on2 = date(2018, 3, 1)
+    ctx2 = _ctx(full, on2, clamp=True)
+    assert eligible_mask([0], [full[1]], ctx2).tolist() == [False]
+    assert eligible_mask([0], [full[0]], ctx2).tolist() == [True]
+
+
+def test_mask_indexes_chunks_by_doc() -> None:
     docs = [_doc(), _ich(date(2003, 2, 6)), _guidance("2030-01-01")]
-    assert eligible_mask(docs, date(2020, 1, 1)).tolist() == [True, True, True]
-    assert eligible_mask(docs, date(2020, 1, 1), strict_guidance=True).tolist() == [
-        True,
-        True,
-        False,
-    ]
-    assert eligible_mask([], date(2020, 1, 1)).shape == (0,)
+    ctx = _ctx(docs, date(2020, 1, 1))
+    assert eligible_mask([0, 0, 1, 2, 2, 2], docs, ctx).tolist() == [True] * 6
+    strict = _ctx(docs, date(2020, 1, 1), strict=True)
+    assert eligible_mask([2, 0, 2, 1], docs, strict).tolist() == [False, True, False, True]
+    assert eligible_mask([], docs, ctx).shape == (0,)
+
+
+def test_context_is_frozen() -> None:
+    ctx = _ctx([_doc()], date(2020, 1, 1))
+    with pytest.raises(FrozenInstanceError):
+        ctx.clamp = True  # type: ignore[misc]
 
 
 def test_corpus_doc_validators() -> None:
@@ -187,15 +237,33 @@ def test_corpus_doc_validators() -> None:
 
 def test_doc_id_examples() -> None:
     assert cfr_doc_id("314.50", date(2016, 12, 29)) == "cfr-314.50-v20161229"
+    assert cfr_doc_id("601.2a", date(2016, 12, 29)) == "cfr-601.2a-v20161229"
+    assert cfr_doc_id("211.84", date(2020, 1, 2)) == "cfr-211.84-v20200102"
     assert ich_doc_id("Q1A(R2)") == "ich-q1a-r2"
-    assert guidance_doc_id("Formal Meetings Between FDA") == "fdag-formal-meetings-between-fda"
+    assert guidance_doc_id("formal-meetings") == "fdag-formal-meetings"
     assert section_slug("2.1.4") == "2.1.4"
     assert section_slug("IV.A") == "iv.a"
     assert cfr_paragraph_slug("(b)(1)") == "p-b-1"
+    assert cfr_paragraph_slug("(d)(1)(ii)") == "p-d-1-ii"
+
+
+def test_lossy_slugs_get_hash_suffix_and_stay_distinct() -> None:
+    slugs = {
+        cfr_paragraph_slug(p)
+        for p in ("(b)(1)", "(b-1)", "(b)(1) ", "(i)", "(I)", "(b)[1]", "(b)(1")
+    }
+    assert len(slugs) == 7
+    assert cfr_paragraph_slug("(i)") == "p-i"
+    assert re.fullmatch(r"p-i-[0-9a-f]{8}", cfr_paragraph_slug("(I)"))
+    assert re.fullmatch(r"p-b-1-[0-9a-f]{8}", cfr_paragraph_slug("(b-1)"))
+    assert guidance_doc_id("Formal Meetings") != guidance_doc_id("formal meetings")
+    assert guidance_doc_id("a/b") != guidance_doc_id("a-b")
+    assert re.fullmatch(r"[0-9a-f]{8}", section_slug("§§"))  # nothing survives: bare hash
+    assert section_slug("§§") != section_slug("¶¶")
 
 
 def test_long_guidance_slug_is_cut_with_hash() -> None:
-    long_id = "a-very-long-title " * 20
+    long_id = "a-very-long-title-" * 20
     doc_id = guidance_doc_id(long_id)
     assert len(doc_id) <= len("fdag-") + 120 + 9
     assert doc_id == guidance_doc_id(long_id)  # stable

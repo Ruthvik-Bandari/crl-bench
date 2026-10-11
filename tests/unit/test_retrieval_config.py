@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -9,8 +10,9 @@ import yaml
 from crl_bench.corpus.config import RetrievalConfigError, load_retrieval_config
 from crl_bench.hashing import sha256_file
 
-REAL = Path("configs/retrieval.yaml")
+REAL = Path(__file__).resolve().parents[2] / "configs" / "retrieval.yaml"
 SHA = "b" * 64
+REV = "c" * 40
 
 
 def _write(tmp_path: Path, data: Any) -> Path:
@@ -46,35 +48,48 @@ def test_model_defaults_equal_file() -> None:
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("data", "key"),
     [
-        {"corpus": {"profile": "full", "bogus": 1}},
-        {"bogus": {}},
-        {"corpus": {"profile": "huge"}},
-        {"dense": {"revision": "abc123"}},
-        {"rerank": {"revision": "abc123"}},
-        {"rerank": {"enabled": True}},
-        {"chunking": {"min_approx_tokens": 400, "max_approx_tokens": 400}},
-        {"context": {"k": 2, "max_gold": 3}},
-        {"bm25": {"b": 2}},
+        ({"corpus": {"profile": "full", "bogus": 1}}, "corpus.bogus"),
+        ({"bogus": {}}, "bogus"),
+        ({"corpus": {"profile": "huge"}}, "corpus.profile"),
+        ({"dense": {"revision": REV}}, "dense"),
+        ({"dense": {"revision": "main", "weights_sha256": SHA}}, "dense.revision"),
+        ({"rerank": {"revision": REV}}, "rerank"),
+        ({"rerank": {"enabled": True}}, "rerank"),
+        ({"chunking": {"min_approx_tokens": 400, "max_approx_tokens": 400}}, "chunking"),
+        ({"context": {"k": 2, "max_gold": 3}}, "context"),
+        ({"bm25": {"b": 2}}, "bm25.b"),
     ],
 )
-def test_invalid_configs_rejected(tmp_path: Path, data: dict[str, Any]) -> None:
-    with pytest.raises(RetrievalConfigError):
+def test_invalid_configs_rejected(tmp_path: Path, data: dict[str, Any], key: str) -> None:
+    with pytest.raises(RetrievalConfigError, match=key.replace(".", r"\.")):
         load_retrieval_config(_write(tmp_path, data))
 
 
 def test_revision_with_weights_sha_accepted(tmp_path: Path) -> None:
     cfg, _ = load_retrieval_config(
-        _write(tmp_path, {"dense": {"revision": "abc123", "weights_sha256": SHA}})
+        _write(tmp_path, {"dense": {"revision": REV, "weights_sha256": SHA}})
     )
-    assert cfg.dense.revision == "abc123"
+    assert cfg.dense.revision == REV
 
 
-def test_error_does_not_echo_input(tmp_path: Path) -> None:
+def test_error_does_not_echo_input_anywhere(tmp_path: Path) -> None:
+    secret = "sk-" + "secret-value"  # keep the literal out of this frame's source line
+    path = _write(tmp_path, {"corpus": {"profile": secret}})
     with pytest.raises(RetrievalConfigError) as err:
-        load_retrieval_config(_write(tmp_path, {"corpus": {"profile": "sk-secret-value"}}))
-    assert "sk-secret-value" not in str(err.value)
+        load_retrieval_config(path)
+    assert err.value.__cause__ is None
+    assert err.value.__suppress_context__
+    rendered = "".join(traceback.format_exception(err.value))
+    assert secret not in rendered
+
+
+def test_duplicate_keys_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "dup.yaml"
+    path.write_text("hybrid:\n  depth: 100\n  depth: 5\n", encoding="utf-8")
+    with pytest.raises(RetrievalConfigError, match="duplicate key"):
+        load_retrieval_config(path)
 
 
 def test_non_mapping_and_bad_yaml_rejected(tmp_path: Path) -> None:

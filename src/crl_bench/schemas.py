@@ -15,6 +15,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
+GitSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]  # a pinned commit
 
 # Chunk IDs look like ``ich-q1a-r2#2.1.4#0``: document, section path, chunk index.
 _CITATION_RE = re.compile(r"^(?P<doc>[a-z0-9][a-z0-9._-]*)#(?P<section>[^#\s]+)#(?P<chunk>\d+)$")
@@ -805,6 +806,7 @@ class ChunkingSection(_Model):
 
 class PitSection(_Model):
     cfr_clamp: bool = True  # ruling R3
+    strict_guidance: bool = False  # True: exclude anachronistic guidance (R2 sensitivity)
 
 
 class Bm25Section(_Model):
@@ -821,7 +823,7 @@ def _check_pinned(revision: str | None, weights_sha256: str | None) -> None:
 
 class DenseSection(_Model):
     model: NonEmptyStr = "BAAI/bge-m3"
-    revision: NonEmptyStr | None = None  # pinned at fetch time (Task 2)
+    revision: GitSha | None = None  # pinned at fetch time (Task 2)
     weights_file: NonEmptyStr = "pytorch_model.bin"
     weights_sha256: Sha256 | None = None
     max_seq_length: int = Field(default=1024, ge=1)
@@ -842,7 +844,7 @@ class HybridSection(_Model):
 class RerankSection(_Model):
     enabled: bool = False
     model: NonEmptyStr = "BAAI/bge-reranker-v2-m3"
-    revision: NonEmptyStr | None = None
+    revision: GitSha | None = None
     weights_sha256: Sha256 | None = None
     depth: int = Field(default=50, ge=1)
 

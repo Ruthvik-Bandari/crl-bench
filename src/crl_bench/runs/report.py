@@ -95,9 +95,17 @@ def render_run_report(
     recs, stale = _records_of(store, cells)
     entries = defaultdict(list)
     attempts: Counter[tuple[str, str, str, str, int]] = Counter()  # calls per cell slot
+    # Calls whose key has a cached record completed (or belong to another version, prompt or
+    # input); only the rest are attempts that ended without a record.
+    cached_keys = {r.cache_key for r in store.cache.iter_records()}
     for e in store.ledger.entries():
         entries[e.cache_key].append(e)
-        if e.item_id is not None and e.condition is not None and e.trial_id is not None:
+        if (
+            e.cache_key not in cached_keys
+            and e.item_id is not None
+            and e.condition is not None
+            and e.trial_id is not None
+        ):
             attempts[(e.task, e.condition, e.item_id, e.model, e.trial_id)] += 1
     lines: list[str] = []
     w = lines.append

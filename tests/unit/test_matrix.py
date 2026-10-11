@@ -229,6 +229,7 @@ def _put(
     raw: str = "{}",
     version: str = VERSION,
     status: str = "ok",
+    fields: dict[str, str] | None = None,
 ) -> None:
     key = build_key(
         _cfg(),
@@ -236,7 +237,7 @@ def _put(
         task,
         Condition.CLOSED_BOOK,
         item_id,
-        {"x": "y"},
+        fields or {"x": "y"},
         version,
         trial,
         None,
@@ -477,3 +478,19 @@ def test_test_matrix_refuses_redirected_inputs(tmp_path: Path) -> None:
     matrix_mod.require_default_inputs(
         m, manifest_dir=Path("data/manifests"), gold_dir=Path("data/gold"), export=EXPORT
     )
+
+
+def test_t1_trial0_tie_break_is_the_smallest_cache_key_in_any_order(tmp_path: Path) -> None:
+    other = ExtractionOutput.model_validate(
+        {"deficiencies": [{"quote": "only", "summary": "s"}]}
+    ).model_dump_json()
+    picked = []
+    for n, order in enumerate(((("a", T1_RAW), ("b", other)), (("b", other), ("a", T1_RAW)))):
+        cache = ResponseCache(tmp_path / str(n))
+        for tag, raw in order:
+            _put(cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=raw, fields={"x": tag})
+        m = RunMatrix.model_validate(_spec())
+        recs = matrix_mod.t1_trial0_records(cache, m, {"m": VERSION}, load_prompt(T1).sha256)
+        picked.append(recs["m"][("D1", 0)].cache_key)
+    assert picked[0] == picked[1]
+    assert picked[0] == min(r.cache_key for r in ResponseCache(tmp_path / "0").iter_records())

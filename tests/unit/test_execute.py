@@ -451,3 +451,16 @@ def test_t1_cells_carry_the_letter_text_hash_and_a_changed_text_is_stale(
     assert [c.item_id for c in plan.missing] == ["L1"]
     plan_unchecked = plan_from_cache(m, LETTERS, store, result.versions, {})
     assert not plan_unchecked.missing  # no text: inputs unchecked
+
+
+def test_attempts_do_not_count_calls_that_completed_under_another_version(tmp_path: Path) -> None:
+    m = _matrix(tasks=["T2"], letters="gold", dev_gold="x.jsonl", t23_inputs=["gold"], trials=1)
+    store = RunStore(tmp_path / "runs")
+    result = _go(m, Fake(), store, golds=[_gold("L1", QUOTE)])
+    assert not result.plan.missing  # one completed record, one ledger line
+    other = {"fake": "other:1b@sha256:ffff"}
+    plan = plan_from_cache(m, LETTERS, store, other, {}, [_gold("L1", QUOTE)])
+    assert len(plan.missing) == 1
+    text = _reports(m, store, plan, tmp_path / "out", other)
+    assert "attempted" not in text
+    assert "| absent |" in text

@@ -273,7 +273,8 @@ def t1_trial0_records(
     """Usable T1 trial-0 records per model; with ``texts``, only those made from the current
     letter text (a record of an older text is stale and does not feed ``#d`` items)."""
     out: dict[str, dict[tuple[str, int], RunRecord]] = {a: {} for a in m.models}
-    for rec in cache.iter_records():
+    # Several records can share a slot (other letter text); the smallest cache key wins.
+    for rec in sorted(cache.iter_records(), key=lambda r: r.cache_key):
         k = rec.key
         if (
             k.task is Task.T1_EXTRACTION
@@ -289,7 +290,7 @@ def t1_trial0_records(
                 or k.input_sha256 == fields_sha256({"letter_text": texts[k.item_id]})
             )
         ):
-            out[k.model][(k.item_id, 0)] = rec
+            out[k.model].setdefault((k.item_id, 0), rec)
     return out
 
 

@@ -31,7 +31,15 @@ uv run crl-bench catalog cfr           # eCFR point-in-time existence of the cit
 uv run crl-bench catalog ich           # verified ICH guideline catalog (metadata and hashes only)
 uv run crl-bench references letters    # resolve every citation in every letter; write the inventory and report
 uv run crl-bench pilot --model ollama-crl-qwen2.5-14b-16k   # Week-1 pilot (needs Ollama; see below)
+uv run crl-bench corpus fetch          # retrieval corpus sources, sha-pinned (about 38 min, 399 MB)
+uv run crl-bench corpus build          # chunk offline (about 35 s) and freeze the manifests
+uv run crl-bench corpus verify         # re-hash local chunk text against the committed manifest
+uv run --extra dense crl-bench retrieval index   # BGE-M3 embeddings (about 38 min on Apple-silicon MPS)
+uv run crl-bench retrieval eval --retrievers bm25 --letters pilot --out reports/retrieval-m1-v1.md
 ```
+
+The retrieval corpus, indexes and the Anish runbook are in [`docs/RETRIEVAL.md`](docs/RETRIEVAL.md);
+the decisions are D-017 in [`protocols/decisions.md`](protocols/decisions.md).
 
 ## Reproducibility
 `make verify` and the citation resolver (`load_catalogs` + `resolve_all`, with a `resolve_text`
@@ -51,7 +59,25 @@ The git-ignored `data/raw/` and `data/interim/` are rebuilt from upstream. Like 
 | `catalog cfr` | needs network | yes (eCFR; reuses `data/raw/ecfr` if cached) | yes |
 | `pilot` | no (needs Ollama, the same model digest and PR 2 `data/interim`); `make verify` works on a clean clone | no (local Ollama only) | yes |
 
-A pilot re-run is not byte-reproducible across Ollama/llama.cpp builds or hardware, even with the
+### Retrieval corpus and indexes (PR 6)
+
+Corpus text, chunk text, embeddings and the raw downloads are git-ignored; a clean clone rebuilds
+them from upstream. Committed: text-free manifests, `data/manifests/corpus-v1.meta.json`, the dense
+index meta, and (the one text exception, US-Government public domain) the OCR text of 23 scanned FDA
+guidance PDFs in `data/corpus-inputs/`.
+
+| command | clean clone | needs network | needs extra | cost on an M4 Pro (measured) |
+| --- | --- | --- | --- | --- |
+| `corpus fetch` | no | yes (www.fda.gov, www.ecfr.gov; ICH reused from `data/raw` if its sha matches) | no | about 38 min, 399 MB, 1,580 requests; a rerun makes 0 |
+| `corpus build`, `corpus verify` | after fetch | no | no (no Tesseract: OCR text is committed) | build about 35 s, verify about 2 s |
+| `retrieval index` | after build | first run only (2.3 GB model, pinned revision and sha) | `[dense]` | about 38 min on MPS; CPU-only not measured (expect 1 to 2 h); HPC GPU not measured |
+| `retrieval index --check-sample N` | after build + embeddings | model on first use | `[dense]` | not timed |
+| `retrieval eval --retrievers bm25` | after build + dev gold | no | no | BM25 built at load, about 5 s |
+| `retrieval eval` (dense, hybrid) | after index or published embeddings | no | `[dense]` (query encoding) | not timed |
+
+`retrieval eval` without dev gold prints `M1: NOT EVALUATED` and exits 0. There is no
+`retrieval contexts` command yet (the full-runs PR adds it, D-017 open items). Install the extra with
+`uv sync --locked --extra dense`; `make verify` and CI run without it. A pilot re-run is not byte-reproducible across Ollama/llama.cpp builds or hardware, even with the
 same model digest and seed; each run record stores the full digest, the server version and the
 code commit so a difference can be traced. A warm-cache re-render is byte-identical.
 
@@ -157,7 +183,8 @@ entry in `protocols/decisions.md`.
 
 ## Data and licensing
 FDA documents are U.S. government works. ICH guidelines are **not** redistributed: this
-repo ships download scripts and hashes only.
+repo ships download scripts and hashes only. The one text exception is the OCR text of 23 scanned FDA
+guidance PDFs under `data/corpus-inputs/` (public domain, 17 U.S.C. §105; D-017 item 2).
 
 Code is licensed under [Apache-2.0](LICENSE).
 

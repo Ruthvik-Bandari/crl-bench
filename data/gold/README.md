@@ -27,3 +27,13 @@ Load with `load_gold("v1", "test")` or `load_gold("v1", "dev")`; there is no com
 The freeze commit force-adds the files: `git add -f data/gold/v1/`. Then tag it: `git tag gold-v1` (the
 command prints this; it never tags itself). After the tag, nothing here changes without a
 decision-log entry in `protocols/decisions.md`. A version is never overwritten.
+
+## Corpus v2 at the freeze (retrieval)
+
+The retrieval corpus v1 (`data/manifests/corpus-v1.*`, D-017) is built before any gold exists. Under the `full` profile it already
+holds every CDER/CBER guidance with a PDF plus the letter-cited guidance from other centers. At the freeze, a guidance
+target that dev or test gold references and that v1 lacks (for example another center's guidance that no letter cites) must be added as
+corpus v2. `select_documents(..., gold_targets=)` supports this in library code, but `corpus fetch` has no option that passes gold targets
+yet: wiring it is a step of the freeze, followed by `corpus fetch --version v2`, `corpus build --version v2`, `retrieval index --version v2`, and a decision-log
+entry with the new corpus sha. Corpus building never reads `data/gold/`. An ORACLE bundle for test items may be built only from
+frozen gold (`load_gold(v, "test")`) and stays git-ignored until the freeze commit (D-017 open items).

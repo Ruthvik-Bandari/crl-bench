@@ -42,7 +42,7 @@ Annotate atomic FDA requests from each letter. Score **coverage**, **support**, 
 - Python 3.12, `uv`, a single package (no workspace)
 - Pydantic v2 = single source of truth. Every LLM JSON schema is generated from these models.
 - PyMuPDF + OCRmyPDF. Keep **page coordinates, raw text, normalized text, redaction spans**. Offsets must survive cleaning.
-- `bm25s`, BGE-M3 (`FlagEmbedding`), `bge-reranker-v2-m3`
+- `bm25s`, BGE-M3 (sentence-transformers; FlagEmbedding not used, D-017), `bge-reranker-v2-m3`
 - Providers: a thin in-house `Provider` protocol over the official SDKs + vLLM's OpenAI-compatible endpoint. Keeps provider-specific usage, errors, metadata. No LiteLLM.
 - Inspect AI: **1-day spike in Week 3**, adopted only if it saves work
 - Typer CLI first. A thin FastAPI only after the pipeline is stable (Week 7+).

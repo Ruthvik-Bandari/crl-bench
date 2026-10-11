@@ -76,6 +76,12 @@ git-ignored (`annotation/exports/`); do not commit them.
 - Nobody picks letters for annotation or double annotation; use `crl-bench gold sample` (the
   gold sample, ~80 letters) and its double list (20% of the sample).
 - If a rule seems wrong, write a note (rule id E1 to E9) rather than improvising.
+- PR 6 (retrieval) adds `reports/retrieval-m1-v1.md` and `reports/retrieval-silver-v1.md`. Both sit under
+  `reports/`, so Anish must NOT open them before the freeze tag, even though the silver report holds only
+  model-free, letter-cited references of the development pilot letters. He may run `make verify` and, after
+  `corpus fetch` and `corpus build`, `crl-bench corpus verify` (committed manifests and public sources only;
+  see `docs/RETRIEVAL.md`). He does not run `crl-bench retrieval eval` before the freeze: it reads dev gold
+  and letter text and writes into `reports/`.
 
 ## 6. Main round → agreement → adjudication → freeze → score
 

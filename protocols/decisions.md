@@ -632,3 +632,171 @@ headline number; the module docstring states the same rules.
   matched.
 - The ICH catalog has no publication dates, so there is no `post_dated` check; the flag stays
   "not checkable".
+
+### D-017 · 2026-10-11 · adopted: Retrieval corpus, indexes, point-in-time rule, condition contexts, M1 gate
+PR 6 (retrieval). Sources of every number are named in brackets: `corpus-v1.meta` =
+`data/manifests/corpus-v1.meta.json`, `sources.meta` = `data/manifests/corpus-sources-v1.meta.json`,
+`index.meta` = `data/manifests/index-dense-v1-5617a9f6.meta.json`, `tN` =
+`.superpowers/sdd/2026-10-11-pr6-retrieval/task-N-report.md`. Counts of chunks, tokens and skip
+reasons were recomputed from the committed `corpus-v1.docs.jsonl` and `corpus-v1.chunks.jsonl.gz`.
+The runbook is `docs/RETRIEVAL.md`.
+
+1. **Corpus profile and counts (ruling R1).** The default profile is `full`: every eCFR version in
+   the 10 covered parts, the 84 verified ICH guidelines, all 1,134 CDER/CBER guidance with a PDF,
+   and any letter-cited or gold-cited guidance from other centers. `focused` (cited + gold +
+   seeded distractors, `guidance_total` 150) stays in the config for tests and fast iteration; reports
+   always print the profile and headline/M1 numbers use `full`. Reason: a corpus built around the
+   cited documents (27 of 150 guidance are letter targets) would inflate retrieval recall and make
+   H1/H3 non-generalizable. Real counts, corpus v1 [`corpus-v1.meta`, `sources.meta`]:
+   - 1,716 source rows (`sources.meta`: 1,708 ok, 5 removed eCFR versions, 3 missing; 398,928,481
+     bytes) give **1,713 documents**: 496 CFR (491 with text, 5 removed `[Reserved]`/deleted versions
+     with no text), 84 ICH, 1,133 guidance.
+   - **63,760 chunks**: CFR 3,003, ICH 6,682, guidance 54,075. **62,476 are indexable**; the other
+     1,284 stay in the manifest (ids and offsets frozen) with a `skip_reason`: too_short 675,
+     boilerplate 360, numeral_only 145, no_alpha_token 104. Approximate tokens (ceil(chars/4)):
+     mean 219.3, median 220, p95 392, max 400 (CFR mean 176.5, ICH 205.7, guidance 223.3).
+   - 3 missing sources: `data-standards-catalog` and `potency-assay-considerations-…` (the URL
+     serves a non-PDF body) and `diversity-action-plans-…` (no `pdf_url` in the catalog). A
+     frozen gap is not requested again.
+   - 23 guidance PDFs have no text layer (scanned); see item 2 for OCR.
+   - Residual coverage gap against the letter-cited references: **8 references in 7 letters**
+     (7 ICH references predate every catalog revision, plus Diversity Action Plans, which has no PDF)
+     [progress.md, Task 2 re-review].
+   - ICH: all 84 verified revisions are kept (ruling R5). `valid_from` comes from the committed
+     `data/catalogs/ich-dates.yaml` (step-4 or adoption date, each with its source and PDF page;
+     month-only dates use the last day of the month; Step 2 drafts are eligible from their Step 2
+     date); `valid_to` of an older revision is the next revision's date in `data/catalogs/ich-chains.yaml`
+     (E6(R2)→E6(R3), M7(R1)→M7(R2), Q2(R1)→Q2(R2), Q3C(R8)→Q3C(R9), Q3D(R1)→Q3D(R2), Q5A(R1)→Q5A(R2));
+     addenda E9(R1) and E11(R1) supersede nothing. Exactly one revision per chain is eligible on any date.
+2. **Licensing and what is committed (PI may revisit).** FDA guidance and eCFR text are US-Government
+   works (17 U.S.C. §105, public domain). ICH PDFs carry the notice that they may be reproduced and
+   adapted under a public license provided ICH's copyright is acknowledged (34 of the 84 print it in
+   the first 3 pages) [plan, Context]. Committed: text-free manifests (document and chunk ids, kinds, source ids,
+   URLs, dates, shas, offsets, pages, token counts; no text, no headings), `corpus-v1.meta.json`, the index
+   meta, `ich-dates.yaml`, `ich-chains.yaml`, `configs/retrieval.yaml`. **Not committed:** PDFs, eCFR
+   XML, document and chunk text, embeddings, BM25 state (git-ignored `data/raw/`, `data/corpus/`, `data/indexes/`).
+   **Exception to the text-free rule: committed OCR text** (`data/corpus-inputs/ocr-v1/<pdf sha256>.txt.gz`, 428 KB)
+   for the 23 scanned FDA guidance PDFs (582 pages) [t3 round 2]. They are US-Government public domain
+   (17 U.S.C. §105). `ocr-v1.meta.json` records the engine fingerprint (tesseract 5.5.3, eng, psm 3,
+   300 dpi, traineddata sha, pypdfium2 5.14.0, Pillow 12.3.0, pytesseract 0.3.13, leptonica 1.87.0,
+   pdfium 8076, OMP_THREAD_LIMIT 1) and the sha of every text file. `corpus build` reads this text and needs no
+   Tesseract; `corpus ocr --refresh` regenerates it deliberately. The PI may revisit this exception.
+   A release may publish embeddings plus manifests only (the vectors are derived from public-domain
+   and ICH-acknowledged text); whether to publish is the PI's decision and nothing is published yet.
+3. **Point-in-time rule (PIT; PI may revisit the strict CFR clamp).** Retrieval ranks only the chunks
+   eligible on the letter date D: PIT is a pre-filter, never a post-filter, so top-k always holds k
+   eligible chunks.
+   - eCFR: `valid_from` is the version date, `valid_to` the next version's date (or the removal date);
+     eligible iff `valid_from ≤ D < valid_to`. Exactly one version of a section is eligible.
+   - **CFR clamp (ruling R3; `pit.cfr_clamp: true`):** a letter dated before a part's eCFR history start
+     (2016-11-29 for 201, 208, 210, 211, 600, 601, 610; 2016-12-23 for 312, 314, 320) uses that part's
+     earliest version, flagged `clamped`. This is consistent with the PR 3 resolver (D-014). The
+     strict alternative (no CFR before history) affects about 60 of 448 letters (pre-2017) and none of the 10
+     pilot letters [plan, Decision 3].
+   - ICH: eligible iff its `valid_from` ≤ D and D is before `valid_to`; undated ICH is never eligible.
+   - **Guidance (ruling R2): no date filter.** The catalog holds only the current version's `issue_date`
+     (first issuance is unknown), and strict filtering would remove **349 of 427 (82%)** of the resolved guidance
+     references (all 327 "Formal Meetings … PDUFA Products" references, current version 2026-08-12; 15 of
+     25 BsUFA; 3 of 40 biosimilar labeling) [plan, Context]. A guidance is eligible for every letter; its chunk
+     metadata carries `anachronistic = issue_date > D` (never shown to the model). `retrieval eval` adds a
+     strict-PIT sensitivity row that excludes anachronistic guidance. **Known limitation:** the text
+     retrieved may be a later version than the one that existed on D. Historical guidance versions
+     (Wayback, FDA archive) are future work. Withdrawn guidance is absent from the current-only catalog: a recall gap, not leakage.
+4. **Chunker (`chunker_version` chunk-2).** Text comes from the pypdfium2 text layer (pages with fewer than
+   200 non-space characters are `low_text_pages`) or the pinned OCR text, normalized with the D-013 rules; pages
+   are joined by a blank line. Sections start at numbered, roman or lettered headings and all-caps lines;
+   titled or page-numbered table-of-contents regions are not chunked. Whole paragraphs are packed greedily to at most
+   400 approximate tokens (ceil(chars/4)); a longer paragraph splits at sentences, then by hard cut; no overlap; a
+   short tail borrows units from the previous chunk of the section so none exceeds 400 (5,090 chunks under 40
+   tokens remained after round 2, 8%) [t3]. CFR: one chunk per top-level paragraph with its sub-paragraphs,
+   sequence-aware so `(c)`→`(i)` and `(h)`→`(i)` are labelled correctly (0 mislabelled sections in the recount of round 2).
+   Running headers and footers (a line repeated on at least 50% of pages) stay in the text but out of chunks. Ids are
+   `doc#section#chunk` with a deterministic `-2` suffix on collisions and a final uniqueness assertion. Every chunk is a
+   verbatim slice: `sha256(text[start:end]) == text_sha256`. `corpus verify` re-hashes the local text against the
+   committed manifest (clean on this machine: 1,713 documents, 63,760 chunks; 1.9 s). Changing the chunker bumps
+   `chunker_version` and the corpus version. **Index view:** `index_text` strips draft margin line numbers only in documents
+   flagged `line_numbered` (278 documents; at least 45% of lines start with a number, plus a step-ratio test) and applies NFKC; chunk text and offsets
+   are untouched. **Known limitation:** a partially line-numbered document is not flagged at document level, so some margin numbers
+   stay in its index text. Chunks are non-indexable when they are too short, boilerplate (identical text in at least 5 document families;
+   CFR is never boilerplate), numeral-only or have no alphabetic token of 3 letters.
+5. **BM25 (bm25s 0.3.11, k1 1.5, b 0.75).** In-house tokenizer: NFKC, lowercase, regex
+   `\d+(?:\.\d+)+[a-z]?|[a-z]+\d*[a-z\d]*|\d+`, the bm25s English stopwords, then the PyStemmer English stemmer. So
+   `314.50` and `q1a` stay single tokens, **`Q3C(R8)` splits into `q3c` and `r8`, and the stopwords drop "not" and
+   "no"** (accepted). The index is built at load from the index text (nothing persisted, nothing unpickled). **IDF and
+   avgdl are computed over the full indexable corpus, not the PIT-eligible subset** (accepted; PIT masks scores only).
+   Identical index texts collapse only when the documents cite the same targets: key = (document `target_ids`, sha of
+   `index_text`), applied after eligibility, keeping the lowest chunk id: 62,476 indexable chunks form 61,433 such groups
+   (60,638 by text alone, which hid 738 eligible chunks on 2022-06-01 against 137 after the fix) [t4 fix round 1]. BM25 drops
+   zero-score chunks, so it can return fewer than k hits.
+6. **Dense encoder.** `BAAI/bge-m3` through sentence-transformers 6.1.0 (FlagEmbedding is not used: it pulls datasets,
+   accelerate, peft, ir-datasets and sentencepiece; BUILD_PLAN §1 is amended). Dense head only, CLS pooling, L2-normalized, 1024-d,
+   `max_seq_length` 1024, fp32, batch 16, no query instruction. Revision `5617a9f61b028005a4858fdac845db406aefb181`; the weight file
+   `pytorch_model.bin` (2,271 MB; the repo ships no safetensors) is checked against sha256
+   `b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38` before it is loaded, and loaded with torch `weights_only`
+   loading (ruling R4; torch ≥ 2.6 is asserted). `retrieval index` writes `embeddings.npy`
+   (62,476 × 1024 float32, 255,901,824 bytes, sha256 `39da7ac9046c22c24264ec55ff8eb2c3adc779755ac56d06feba7acef0213114`) and the
+   committed index meta. `load_dense_index` refuses a mismatch of chunk manifest sha, chunk-id sha, model, revision, weights sha, max_seq_length,
+   dtype or shape; a library-version difference only warns [`index.meta`, t4]. Ranking is exact cosine over the same PIT mask.
+7. **Hybrid and rerank (PI may revisit after M1).** Reciprocal rank fusion of the BM25 top-100 and dense top-100: `sum 1/(60 + rank)`,
+   `hybrid.depth` 100, `rrf_k` 60, ties by chunk id. **Rerank is off** (`rerank.enabled: false`;
+   `BAAI/bge-reranker-v2-m3`, Apache-2.0, is not downloaded and its revision and weight sha are unset in the config).
+8. **K, token budget and the ORACLE matching rule (refines D-005; PI may revisit K and the budget; ruling R6).** K = 8
+   passages, each a whole chunk of at most 400 approximate tokens, so at most 3,200 approximate tokens; `max_gold` 3.
+   RETRIEVAL is the hybrid top-8 eligible chunks. **ORACLE starts from the RETRIEVAL list.** For each selected gold target
+   (at most 3; a target already covered by a retrieved passage uses no slot, an ambiguous reference counts as one) that has no chunk in the
+   list, its best chunk is inserted: the first gold-matching hit of the deep unrestricted list, else the best of the restricted search. It replaces
+   the lowest-ranked non-gold passage; a gold-matching passage is never displaced. So ORACLE always contains RETRIEVAL's gold
+   chunks, always has exactly K passages, and is identical to RETRIEVAL (same bundle, same prompt) when retrieval already
+   covers every selected target. Both conditions order the final list by retriever rank and then apply the same seeded
+   permutation (seed = sha256 of the item id), so position carries no signal. One RAG prompt (`t2t3_classify_map_rag.v1`)
+   serves both; its category, tie-break, confidence, reference and redaction text is byte-identical to the closed-book prompt;
+   it never says "oracle" or "retrieved". The passage block is a typed, neutralized block (a chunk containing a delimiter tag cannot
+   break the frame). `retrieval_config_sha256` in the run key covers the context-relevant config sections only.
+9. **Query rule (PI may revisit).** The query is the deficiency quote (the gold quote for `#g` items, the model quote for `#d`
+   items) with page furniture, FOIA redaction markers and `Reference ID: N` footers removed and whitespace collapsed. No LLM
+   query rewriting. **Queries keep literal citations** ("21 CFR 211.166"), and chunk ids reveal document identity, so BM25 retrieves
+   a named regulation trivially: **M1 and H3 must be, and are, reported separately for `named_in_letter` and `annotator_chosen` gold.**
+10. **M1 gold passage and query set.** A retrieved chunk is a gold passage when one of its document's `target_ids` matches a gold target of the
+    deficiency under `score.targets_match` (D-016 item 5 hierarchy: a section matches a gold part; ICH at code level when either side lacks the revision;
+    a guidance target needs the exact document; statute targets are not in the corpus and are ignored; only resolved or ambiguous gold references count).
+    M1 queries: one deficiency per pilot dev letter (10 letters, 10 families), a seeded pick (seed 20261011) among the letter's readable dev-gold deficiencies
+    with at least one gold target eligible on D. A letter with none is a **miss** with its reason, never substituted. Gate: hybrid hits@8 ≥ 8 of 10.
+    Recall@{1,3,8,20} and MRR@20 over all eligible dev-gold deficiencies per retriever, with family-bootstrap CIs, by source, by kind, and a strict-PIT row.
+    `retrieval eval` has no split option, loads dev gold only, and refuses any letter outside the split manifest's dev list or inside the gold sample.
+11. **Dependency licenses** (PyPI and Hugging Face metadata, 2026-10-11) [plan, Context]:
+
+    | package / model | pinned | license | where |
+    |---|---|---|---|
+    | `bm25s` | 0.3.11 | MIT | core |
+    | `PyStemmer` | 3.1.0 | MIT and BSD | core |
+    | `scipy`, `numpy` | lock-resolved | BSD-3-Clause (numpy: BSD and other permissive) | core |
+    | `sentence-transformers` | 6.1.0 | Apache-2.0 | `[dense]` |
+    | `transformers` | 5.17.0 | Apache-2.0 | `[dense]` |
+    | `torch` | 2.14.0 | BSD-3-Clause / permissive mix | `[dense]` |
+    | `huggingface-hub` | lock-resolved | Apache-2.0 | `[dense]` |
+    | `BAAI/bge-m3` | revision `5617a9f6…` | MIT | weights |
+    | `BAAI/bge-reranker-v2-m3` | revision `953dc6f6…` (not enabled) | Apache-2.0 | optional |
+
+    The `nvidia-*` packages that torch pulls on Linux CUDA carry proprietary NVIDIA licenses and arrive only through the `dense` extra on
+    that platform. No dependency is AGPL. `make verify` and CI run without the extra.
+12. **Measured costs** (Apple M4 Pro, 24 GB, macOS) [t2, t3, t4, `index.meta`]:
+    - `corpus fetch`: 37 min 41 s wall, 1,580 requests, 395 MB fetched on that run (398,928,481 bytes on disk after the ICH refreeze), 123 files reused; the rerun makes 0 requests.
+    - `corpus build`: 34.5 s with Tesseract absent from PATH (offline).
+    - BM25: store load and verify 3.2 s, index build 4.4 s, about 5 to 7 ms per query; about 1.45 GB peak RSS with the store.
+    - **Dense embedding of 62,476 chunks: 2,290.9 s (38.2 min) on MPS, 27.27 chunks/s**, fp32. Check sample of 358 chunks:
+      min cosine 1.000000, top-8 overlap 8.00 of 8 on 20 probe queries (same machine). CPU-only and HPC-GPU times were not measured.
+13. **M1 result: NOT EVALUATED (no dev gold for the 10 pilot letters)** [`reports/retrieval-m1-v1.md`]. No dev gold exists on disk, so no gate figure is
+    reported; this blocks the Week 2 gate, not the merge. A separate **silver diagnostic** (`--silver`, `reports/retrieval-silver-v1.md`: queries are the
+    pre-segmenter regions of the pilot letters, "gold" is the resolved letter-cited references inside them; 4 eligible queries, 3 families) exists to exercise the
+    pipeline. It is labelled, has no gate line, uses no human labels, and is never M1.
+14. **PI may revisit** (decision-log numbering of the plan): (1) the `full` profile and its cost; (2) the licensing and release policy, including the committed OCR text;
+    (3) the strict CFR clamp, which is currently a clamp (R3), and the guidance no-filter rule (R2); (5) hybrid fusion and enabling the reranker after M1; (6) K = 8 and
+    the 400-token budget; (7) the query rule.
+
+**Open items** (known, deliberately not done in PR 6):
+- `crl-bench retrieval contexts` (writing RETRIEVAL/ORACLE bundles to `data/manifests/contexts-*.jsonl`) is not implemented; `write_contexts` and the context builders exist
+  as library code. It belongs to the full-runs PR (with `crl-bench run`).
+- The guard that an ORACLE bundle for test items is built only from frozen gold (`load_gold(v, "test")`) and written git-ignored until the freeze commit belongs to the full-runs PR.
+- Corpus v2 at the gold freeze adds every guidance target referenced by dev or test gold: `select_documents(..., gold_targets=)` exists, but `corpus fetch` has no option that passes them yet (see `data/gold/README.md`).
+- Partially line-numbered documents, and the current-version-only guidance (item 3), are known limitations.
+- The published-embeddings release (item 2) and its `--check-sample` acceptance are not done; `--check-sample` prints min cosine and top-8 overlap and does not itself enforce a threshold.

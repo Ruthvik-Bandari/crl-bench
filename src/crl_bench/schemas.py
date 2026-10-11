@@ -954,6 +954,9 @@ class ContextBundle(_Model):
     displaced: list[str] = Field(default_factory=list)
     cut_targets: list[CutTarget] = Field(default_factory=list)
     passage_tokens: int = Field(default=0, ge=0)
+    # sha256 of the canonical JSON of the item's rendered input fields (the quote and the passage
+    # block), i.e. what the run key's ``input_sha256`` will be; None for a hand-made bundle.
+    input_sha256: Sha256 | None = None
 
     @property
     def passage_ids(self) -> list[str]:
@@ -1048,3 +1051,24 @@ class RunMatrix(_Model):
         if len(set(self.conditions)) != len(self.conditions):
             raise ValueError("duplicate conditions")
         return self
+
+
+class ContextsMeta(_Model):
+    """Provenance of one frozen contexts file (``contexts-*.meta.json``). Text-free, no clock."""
+
+    corpus_version: NonEmptyStr
+    corpus_meta_sha256: Sha256
+    chunk_manifest_sha256: Sha256
+    docs_manifest_sha256: Sha256
+    index_meta_sha256: Sha256 | None  # the dense index meta; None for BM25-only
+    index_view_version: NonEmptyStr
+    retriever: Literal["bm25", "dense", "hybrid"]
+    retrieval_config_sha256: Sha256  # the context-relevant sections (as in each bundle)
+    retrieval_config_file_sha256: Sha256  # the whole configs/retrieval.yaml bytes
+    condition: Condition
+    split: Literal["dev", "test"]
+    inputs: Literal["g", "d"]
+    model: NonEmptyStr | None  # the model whose T1 output made the #d items; None for #g
+    items_source: NonEmptyStr  # e.g. "dev-gold:<file>", "gold:v1:test", "t1-cache:<model>@<ver>"
+    n_items: int = Field(ge=0)
+    bundles_sha256: Sha256  # sha256 of the bundles file bytes

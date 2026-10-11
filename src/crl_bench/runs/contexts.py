@@ -1,0 +1,372 @@
+"""Frozen condition contexts for a run matrix: build, write once, discover.
+
+One bundles file per (corpus, condition, split, inputs[, model]) with a ``.meta.json`` sidecar
+that records everything the bundles depend on (corpus, index, view version, config). Rules:
+
+- C1, locations. Only dev RETRIEVAL ``#d`` bundles are committed, under
+  ``data/manifests/contexts/``. Every other file (all ``#g`` bundles, every test bundle) goes under
+  the git-ignored ``data/contexts/``, and ``contexts_path`` asserts through ``git check-ignore``
+  that it is ignored before anything is written there.
+- C13: ORACLE is built on ``#g`` items only; RETRIEVAL on ``#g`` and ``#d``.
+- C2: test letters pass through ``resolve_letters`` (frozen gold and the tag), no override.
+- A file is frozen once its meta exists: identical bytes are a no-op, different bytes refuse.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Literal
+
+from pydantic import ValidationError
+
+from crl_bench.corpus.build import corpus_paths
+from crl_bench.corpus.chunk import INDEX_VIEW_VERSION
+from crl_bench.corpus.config import load_retrieval_config
+from crl_bench.evaluation.retrieval_eval import build_retrievers, load_letter_meta
+from crl_bench.hashing import canonical_json, sha256_bytes, sha256_file, sha256_text
+from crl_bench.io import atomic_write_text
+from crl_bench.pilot import discover_model_version
+from crl_bench.prompts import load_prompt
+from crl_bench.retrieval.base import ChunkStore, Encoder, Retriever
+from crl_bench.retrieval.context import config_sha256, oracle_context, retrieval_context
+from crl_bench.retrieval.dense import SentenceTransformerEncoder, index_meta_path
+from crl_bench.runs.cache import ResponseCache
+from crl_bench.runs.matrix import (
+    ResolvedLetters,
+    resolve_letters,
+    t1_trial0_records,
+)
+from crl_bench.runs.runner import (
+    _REPO_ROOT,
+    BatchItem,
+    context_item,
+    gold_item_id,
+    gold_items,
+    model_items,
+)
+from crl_bench.schemas import (
+    Condition,
+    ContextBundle,
+    ContextsMeta,
+    CorpusMeta,
+    GoldDeficiency,
+    GoldLetter,
+    RetrievalConfig,
+    RunMatrix,
+)
+
+_SAFE: Final = re.compile(r"^[A-Za-z0-9._-]+$")
+Inputs = Literal["g", "d"]
+
+
+class ContextsError(ValueError):
+    """Contexts cannot be built, located, or read."""
+
+
+class ContextsFrozenError(ContextsError):
+    """The file is frozen and the new bytes differ."""
+
+
+# --- locations (C1) -------------------------------------------------------------------------
+
+
+def git_ignored(path: Path) -> bool:
+    """Whether git ignores ``path`` (False outside the repo)."""
+    try:
+        res = subprocess.run(  # noqa: S603
+            ["git", "-C", str(_REPO_ROOT), "check-ignore", "-q", str(path.resolve())],  # noqa: S607
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0
+
+
+def contexts_path(
+    corpus: str,
+    condition: Condition,
+    split: Literal["dev", "test"],
+    inputs: Inputs,
+    model: str | None,
+    *,
+    manifest_dir: Path,
+    contexts_root: Path,
+    is_ignored: Callable[[Path], bool] = git_ignored,
+) -> tuple[Path, Path]:
+    """(bundles path, meta path). Dev RETRIEVAL ``#d`` is committed next to the manifests;
+    everything else must be git-ignored (``ContextsError`` otherwise)."""
+    if (inputs == "d") != (model is not None):
+        raise ContextsError("#d contexts are per model and #g contexts have no model")
+    for part in (corpus, model or ""):
+        if part and not _SAFE.match(part):
+            raise ContextsError(f"unsafe name in a contexts path: {part!r}")
+    if inputs == "d" and condition is Condition.ORACLE:
+        raise ContextsError("oracle runs on gold inputs only (C13): no #d contexts")
+    stem = f"contexts-{corpus}-{condition.value}-{split}-{inputs}" + (f"-{model}" if model else "")
+    committed = split == "dev" and inputs == "d" and condition is Condition.RETRIEVAL
+    root = manifest_dir / "contexts" if committed else contexts_root
+    path, meta = root / f"{stem}.jsonl", root / f"{stem}.meta.json"
+    if not committed:
+        for p in (path, meta):
+            if not is_ignored(p):
+                raise ContextsError(
+                    f"{p} is not git-ignored; refusing to write contexts there (C1)"
+                )
+    return path, meta
+
+
+# --- building -------------------------------------------------------------------------------
+
+
+def build_bundles(
+    items: Sequence[BatchItem],
+    condition: Condition,
+    *,
+    golds: Sequence[GoldLetter],
+    retriever: Retriever,
+    store: ChunkStore,
+    cfg: RetrievalConfig,
+    corpus_version: str,
+    letter_meta: Mapping[str, object],
+) -> list[ContextBundle]:
+    """One bundle per item, with ``input_sha256`` = the hash of the run item's rendered fields.
+    ``letter_meta`` maps letter id to an object with ``.on`` (the letter date)."""
+    if condition is Condition.CLOSED_BOOK:
+        raise ContextsError("closed-book runs have no contexts")
+    gold_of: dict[str, GoldDeficiency] = {
+        gold_item_id(g.letter_id, i): d for g in golds for i, d in enumerate(g.deficiencies, 1)
+    }
+    out: list[ContextBundle] = []
+    for item in items:
+        letter_id = item.item_id.rsplit("#", 1)[0]
+        meta = letter_meta.get(letter_id)
+        on = getattr(meta, "on", None)
+        if on is None:
+            raise ContextsError(f"{item.item_id}: letter {letter_id} is undated; no PIT date")
+        quote = item.fields["deficiency_text"]
+        if condition is Condition.ORACLE:
+            gold = gold_of.get(item.item_id)
+            if gold is None:
+                raise ContextsError(f"{item.item_id}: oracle runs on gold inputs only (C13)")
+            bundle = oracle_context(
+                item.item_id, quote, on, gold, retriever, store, cfg, corpus_version=corpus_version
+            )
+        else:
+            bundle = retrieval_context(
+                item.item_id, quote, on, retriever, store, cfg, corpus_version=corpus_version
+            )
+        rendered = dict(context_item(bundle, quote, store).fields)
+        out.append(
+            bundle.model_copy(update={"input_sha256": sha256_text(canonical_json(rendered))})
+        )
+    return sorted(out, key=lambda b: b.item_id)
+
+
+def render_bundles(bundles: Sequence[ContextBundle]) -> bytes:
+    rows = sorted(bundles, key=lambda b: b.item_id)
+    return "".join(b.model_dump_json() + "\n" for b in rows).encode("utf-8")
+
+
+def write_bundles(
+    path: Path, meta_path: Path, bundles: Sequence[ContextBundle], meta: ContextsMeta
+) -> Literal["wrote", "unchanged"]:
+    """Frozen write: the meta's existence freezes the file. Same bytes: no-op. Different bytes:
+    refuse. The bundles go first, so a crash leaves no meta and the next run just redoes it."""
+    data = render_bundles(bundles)
+    if meta.bundles_sha256 != sha256_bytes(data):
+        raise ContextsError("the meta's bundles_sha256 is not the sha of these bundles")
+    meta_text = meta.model_dump_json(indent=2) + "\n"
+    if meta_path.exists():
+        same = (
+            path.is_file()
+            and path.read_bytes() == data
+            and meta_path.read_text("utf-8") == meta_text
+        )
+        if same:
+            return "unchanged"
+        raise ContextsFrozenError(
+            f"{meta_path.name} exists and the new contexts differ (other config, corpus, index "
+            f"or inputs); nothing was written; delete the meta to re-freeze deliberately"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, data.decode("utf-8"))
+    atomic_write_text(meta_path, meta_text)
+    return "wrote"
+
+
+def read_bundles(path: Path, meta_path: Path) -> tuple[list[ContextBundle], ContextsMeta]:
+    """The bundles of a frozen file, checked against the meta's sha."""
+    try:
+        meta = ContextsMeta.model_validate_json(meta_path.read_text("utf-8"))
+        data = path.read_bytes()
+        if sha256_bytes(data) != meta.bundles_sha256:
+            raise ContextsError(f"{path.name} does not match its meta")
+        return [
+            ContextBundle.model_validate_json(line) for line in data.decode("utf-8").splitlines()
+        ], meta
+    except (OSError, ValidationError) as exc:
+        raise ContextsError(f"{path.name}: unreadable contexts ({type(exc).__name__})") from exc
+
+
+def discover_bundles(
+    m: RunMatrix, *, manifest_dir: Path, contexts_root: Path
+) -> dict[tuple[str, Condition], frozenset[str]]:
+    """Item ids with a frozen bundle, per (model alias, condition), for ``plan_matrix``. A
+    missing file is simply absent; a file that fails its meta check raises."""
+    out: dict[tuple[str, Condition], frozenset[str]] = {}
+    for cond in m.conditions:
+        if cond is Condition.CLOSED_BOOK or m.corpus is None:
+            continue
+        for model in m.models:
+            ids: set[str] = set()
+            kinds: list[tuple[Inputs, str | None]] = [("g", None), ("d", model)]
+            for inputs, who in kinds:
+                if inputs == "d" and cond is Condition.ORACLE:
+                    continue
+                path, meta = contexts_path(
+                    m.corpus, cond, m.split, inputs, who,
+                    manifest_dir=manifest_dir, contexts_root=contexts_root,
+                    is_ignored=lambda _p: True,  # reading only: nothing is written
+                )  # fmt: skip
+                if meta.is_file():
+                    ids |= {b.item_id for b in read_bundles(path, meta)[0]}
+            out[(model, cond)] = frozenset(ids)
+    return out
+
+
+# --- the command ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ContextsResult:
+    path: Path
+    meta_path: Path
+    status: Literal["wrote", "unchanged"]
+    n_items: int
+    meta: ContextsMeta
+
+
+def generate_contexts(
+    m: RunMatrix,
+    condition: Condition,
+    *,
+    models: Sequence[str] | None,
+    runs_dir: Path,
+    manifest_dir: Path,
+    corpus_dir: Path,
+    indexes_dir: Path,
+    gold_dir: Path,
+    export: str,
+    config_path: Path,
+    contexts_root: Path,
+    tag_exists: Callable[[str], bool],
+    is_ignored: Callable[[Path], bool] = git_ignored,
+    device: str = "auto",
+    model_version: str | None = None,
+    encoder_factory: Callable[[RetrievalConfig, str], Encoder] = SentenceTransformerEncoder,
+) -> list[ContextsResult]:
+    """Build and freeze the contexts the matrix needs for ``condition``: ``#g`` when it has gold
+    inputs, ``#d`` per model when it has model inputs (RETRIEVAL only, C13)."""
+    if condition is Condition.CLOSED_BOOK or m.corpus is None:
+        raise ContextsError("contexts need a retrieval or oracle condition and a corpus version")
+    if condition not in m.conditions:
+        raise ContextsError(f"matrix {m.name!r} does not run the {condition.value} condition")
+    want_g = "gold" in m.t23_inputs and not models
+    want_d = "model" in m.t23_inputs and condition is Condition.RETRIEVAL
+    if condition is Condition.ORACLE:
+        if models:
+            raise ContextsError("oracle runs on gold inputs only (C13): --model is not allowed")
+        if "gold" not in m.t23_inputs:
+            raise ContextsError("oracle runs on gold inputs only (C13): the matrix has none")
+    if models and not want_d:
+        raise ContextsError("--model asks for #d contexts but the matrix has no model inputs")
+    if not (want_g or want_d):
+        raise ContextsError("nothing to build for this matrix and condition")
+    chosen = list(models) if models else list(m.models)
+    unknown = sorted(set(chosen) - set(m.models))
+    if unknown:
+        raise ContextsError(f"models {unknown} are not in matrix {m.name!r}")
+
+    resolved: ResolvedLetters = resolve_letters(
+        m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
+    )
+    # Every destination is checked before any corpus or index work.
+    plan: list[tuple[Inputs, str | None, Path, Path]] = []
+    if want_g:
+        plan.append(("g", None, *contexts_path(
+            m.corpus, condition, m.split, "g", None,
+            manifest_dir=manifest_dir, contexts_root=contexts_root, is_ignored=is_ignored,
+        )))  # fmt: skip
+    if want_d:
+        for name in chosen:
+            plan.append(("d", name, *contexts_path(
+                m.corpus, condition, m.split, "d", name,
+                manifest_dir=manifest_dir, contexts_root=contexts_root, is_ignored=is_ignored,
+            )))  # fmt: skip
+
+    cfg, cfg_file_sha = load_retrieval_config(config_path)
+    store = ChunkStore.load(corpus_dir, manifest_dir, m.corpus, cfg.pit)
+    built = build_retrievers(
+        [m.retriever], store, cfg, version=m.corpus, manifest_dir=manifest_dir,
+        indexes_dir=indexes_dir, device=device, encoder_factory=encoder_factory,
+    )  # fmt: skip
+    retriever = built.ready.get(m.retriever)
+    if retriever is None:
+        why = built.skipped.get(m.retriever, "unavailable")
+        hint = "; run `uv sync --extra dense`" if "extra not installed" in why else ""
+        raise ContextsError(f"retriever {m.retriever}: {why}{hint}")
+    letter_meta = load_letter_meta(manifest_dir, export)
+    _, _, corpus_meta_path = corpus_paths(manifest_dir, m.corpus)
+    corpus_meta = CorpusMeta.model_validate_json(corpus_meta_path.read_text("utf-8"))
+    index_sha = (
+        sha256_file(index_meta_path(manifest_dir, m.corpus, str(cfg.dense.revision)))
+        if m.retriever in ("dense", "hybrid")
+        else None
+    )
+    cache = ResponseCache(runs_dir / "cache")
+    t1 = load_prompt(m.prompts.T1)
+    results: list[ContextsResult] = []
+    for inputs, alias, path, meta_path in plan:
+        if inputs == "g":
+            items = gold_items(resolved.golds)
+            source = f"dev-gold:{m.dev_gold.name}" if m.dev_gold else f"gold:{m.gold}:{m.split}"
+        else:
+            if alias is None:
+                raise ContextsError("a #d context needs a model")
+            version = model_version or discover_model_version(cache, alias, t1, resolved.letter_ids)
+            records = t1_trial0_records(cache, m, {alias: version}, t1.sha256)[alias]
+            items, _, _ = model_items(resolved.letter_ids, records)
+            source = f"t1-cache:{alias}@{version}"
+        if not items:
+            raise ContextsError(f"no {inputs} items for {alias or 'gold'}: nothing to build")
+        bundles = build_bundles(
+            items, condition, golds=resolved.golds, retriever=retriever, store=store, cfg=cfg,
+            corpus_version=m.corpus, letter_meta=letter_meta,
+        )  # fmt: skip
+        meta = ContextsMeta(
+            corpus_version=m.corpus,
+            corpus_meta_sha256=sha256_file(corpus_meta_path),
+            chunk_manifest_sha256=store.chunk_manifest_sha256 or corpus_meta.chunks_manifest_sha256,
+            docs_manifest_sha256=corpus_meta.docs_manifest_sha256,
+            index_meta_sha256=index_sha,
+            index_view_version=INDEX_VIEW_VERSION,
+            retriever=m.retriever,
+            retrieval_config_sha256=config_sha256(cfg),
+            retrieval_config_file_sha256=cfg_file_sha,
+            condition=condition,
+            split=m.split,
+            inputs=inputs,
+            model=alias,
+            items_source=source,
+            n_items=len(bundles),
+            bundles_sha256=sha256_bytes(render_bundles(bundles)),
+        )
+        status = write_bundles(path, meta_path, bundles, meta)
+        results.append(ContextsResult(path, meta_path, status, len(bundles), meta))
+    return results

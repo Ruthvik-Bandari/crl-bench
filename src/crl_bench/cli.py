@@ -154,10 +154,12 @@ from crl_bench.retrieval.dense import (
     load_dense_index,
 )
 from crl_bench.runs.cache import CacheError
+from crl_bench.runs.contexts import ContextsError, discover_bundles, generate_contexts
 from crl_bench.runs.matrix import (
     MatrixError,
     git_tag_exists,
     load_matrix,
+    matrix_from_items,
     require_default_inputs,
 )
 from crl_bench.runs.matrix import (
@@ -821,6 +823,88 @@ def retrieval_eval(
     typer.echo(f"wrote {target}")
 
 
+@retrieval_app.command("contexts")
+def retrieval_contexts(
+    matrix: Annotated[str | None, typer.Option(help="Matrix name in configs/runs.yaml.")] = None,
+    items: Annotated[
+        str | None,
+        typer.Option(help="Instead of a matrix: `gold:<version>:<split>` or `dev-gold:<path>`."),
+    ] = None,
+    condition: Annotated[str, typer.Option(help="retrieval or oracle.")] = "retrieval",
+    model: Annotated[
+        str | None, typer.Option(help="Only the #d contexts of this model (RETRIEVAL).")
+    ] = None,
+    corpus: Annotated[str, typer.Option(help="Corpus version (with --items).")] = "v1",
+    retriever: Annotated[str, typer.Option(help="bm25, dense or hybrid (with --items).")] = (
+        "hybrid"
+    ),
+    model_version: Annotated[
+        str | None, typer.Option(help="Pinned version of the T1 cache; default: discovered.")
+    ] = None,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    indexes_dir: Annotated[Path, typer.Option(help="Embeddings (never committed).")] = Path(
+        "data/indexes"
+    ),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+    device: Annotated[str, typer.Option(help="auto, cpu, mps or cuda.")] = "auto",
+) -> None:
+    """Build and freeze the condition contexts (text-free) with provenance.
+
+    Dev RETRIEVAL #d bundles go to data/manifests/contexts/ (committed); every #g and every test
+    bundle goes to git-ignored data/contexts/. Test needs frozen gold and its tag (C2). ORACLE
+    uses #g items only (C13). A frozen file is never overwritten.
+    """
+    started = time.monotonic()
+    try:
+        if (matrix is None) == (items is None):
+            raise MatrixError("give exactly one of --matrix and --items")
+        cond = Condition(condition) if condition in ("retrieval", "oracle") else None
+        if cond is None:
+            raise MatrixError("--condition must be retrieval or oracle")
+        if matrix is not None:
+            m, _ = load_matrix(matrix_path, matrix)
+        else:
+            m = matrix_from_items(str(items), cond, corpus, retriever)
+        require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
+        results = generate_contexts(
+            m, cond, models=[model] if model else None, runs_dir=runs_dir,
+            manifest_dir=manifest_dir, corpus_dir=corpus_dir, indexes_dir=indexes_dir,
+            gold_dir=gold_dir, export=export, config_path=config, contexts_root=contexts_dir,
+            tag_exists=git_tag_exists, device=device, model_version=model_version,
+        )  # fmt: skip
+    except (
+        ContextsError,
+        MatrixError,
+        RetrievalEvalError,
+        RetrievalConfigError,
+        RetrievalError,
+        CorpusBuildError,
+        GoldError,
+        SplitError,
+        PromptError,
+        CacheError,
+        OfflineIncompleteError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:
+        _fail(exc, "retrieval contexts")
+    for r in results:
+        typer.echo(f"{r.status}: {r.path} ({r.n_items} items, {r.meta.retriever}, {r.meta.inputs})")
+    typer.echo(f"wall time {time.monotonic() - started:.1f}s")
+
+
 @corpus_app.command("ocr")
 def corpus_ocr(
     raw_dir: RawDir = Path("data/raw"),
@@ -1136,6 +1220,9 @@ def run_matrix_cmd(
         bool, typer.Option("--allow-unannotated-dev", help="Permit `letters: all` (C3).")
     ] = False,
     manifest_dir: ManifestDir = Path("data/manifests"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
+        "data/contexts"
+    ),
     gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
 ) -> None:
@@ -1162,8 +1249,10 @@ def run_matrix_cmd(
             export=export,
             tag_exists=git_tag_exists,
             model_version=model_version,
+            bundles=discover_bundles(m, manifest_dir=manifest_dir, contexts_root=contexts_dir),
         )
     except (
+        ContextsError,
         MatrixError,
         RetrievalEvalError,
         ProviderError,

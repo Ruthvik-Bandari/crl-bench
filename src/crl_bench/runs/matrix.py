@@ -90,6 +90,36 @@ def load_matrix(
     return matrix, sha256_bytes(raw_bytes)
 
 
+def matrix_from_items(spec: str, condition: Condition, corpus: str, retriever: str) -> RunMatrix:
+    """A one-off gold-input matrix for ``retrieval contexts --items``: ``gold:<version>:<split>``
+    (frozen gold; test goes through the C2 gate) or ``dev-gold:<path>`` (an unfrozen dev file)."""
+    kind, _, rest = spec.partition(":")
+    base: dict[str, object] = {
+        "name": "items",
+        "tasks": ["T2"],
+        "t23_inputs": ["gold"],
+        "conditions": [condition.value],
+        "models": ["items"],
+        "trials": 1,
+        "corpus": corpus,
+        "retriever": retriever,
+    }
+    try:
+        if kind == "dev-gold" and rest:
+            return RunMatrix.model_validate(
+                {**base, "split": "dev", "letters": "gold", "dev_gold": rest}
+            )
+        version, _, split = rest.partition(":")
+        if kind == "gold" and version and split in ("dev", "test"):
+            letters = "gold" if split == "dev" else "sample"
+            return RunMatrix.model_validate(
+                {**base, "split": split, "letters": letters, "gold": version}
+            )
+    except ValidationError as exc:
+        raise MatrixError("invalid --items: " + "; ".join(e["msg"] for e in exc.errors())) from exc
+    raise MatrixError("--items must be gold:<version>:<dev|test> or dev-gold:<path>")
+
+
 def git_tag_exists(tag: str) -> bool:
     """Whether the repo this code lives in has the tag (not the process cwd's repo)."""
     return bool(_git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}"], _REPO_ROOT))
@@ -224,7 +254,7 @@ class MatrixPlan:
         return cell not in self.missing
 
 
-def _t1_trial0(
+def t1_trial0_records(
     cache: ResponseCache, m: RunMatrix, versions: Mapping[str, str], t1_sha: str
 ) -> dict[str, dict[tuple[str, int], RunRecord]]:
     out: dict[str, dict[tuple[str, int], RunRecord]] = {a: {} for a in m.models}
@@ -265,7 +295,7 @@ def plan_matrix(
     want_t2 = "T2" in m.tasks
     want_d = want_t2 and "model" in m.t23_inputs
     versions = {a: model_versions.get(a, UNKNOWN_VERSION) for a in m.models}
-    t1_cached = _t1_trial0(cache, m, versions, t1.sha256) if want_d else {}
+    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256) if want_d else {}
     cells: list[Cell] = []
     skipped: list[Skipped] = []
     pending: dict[str, list[str]] = {}
@@ -381,11 +411,12 @@ def dry_run(
     tag_exists: Callable[[str], bool],
     model_version: str | None = None,
     prompts_dir: Path | None = None,
+    bundles: Mapping[tuple[str, Condition], Collection[str]] | None = None,
 ) -> list[str]:
     """The plan's report lines. No network, no provider: the model version is ``model_version``,
     else the one the cache holds for the alias, else ``unknown`` (every cell absent). No
-    contexts are loaded here, so RETRIEVAL/ORACLE cells show as skipped until Task 2's bundles
-    exist."""
+    contexts are read here: ``bundles`` (from ``discover_bundles``) says which items have one,
+    and a RETRIEVAL/ORACLE cell without one shows as skipped."""
     resolved = resolve_letters(
         m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
     )
@@ -403,7 +434,7 @@ def dry_run(
         resolved.letter_ids,
         store.cache,
         model_versions=versions,
-        bundles={},
+        bundles=bundles or {},
         golds=resolved.golds,
         prompts_dir=prompts_dir,
     )

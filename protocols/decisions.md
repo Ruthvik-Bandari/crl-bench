@@ -964,8 +964,163 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    - T1 prompt v3 (C10) must fix the ambiguous quote-end wording before the freeze (D-016 open items; D-015 item 8).
    - Corpus v2 at the gold freeze (C12): the `test` matrix stays refused until it exists and the freeze is tagged.
    - A T3-only `max_tokens` budget: T2 and T3 share one call and one `task_max_tokens["T2"]`.
-   - The verifier and citation support (C7): no number says whether a cited passage supports the answer.
-   - T4: schema only; no prompt, gold, scorer or verifier.
+   - **Resolved in PR 8 (D-019).** The verifier and citation support (C7): MiniCheck scores each cited passage against each claim (D-019 items 3 to 5).
+   - **Resolved in PR 8 (D-019).** T4: prompts, T4 items, planner and executor, the scorer, the verifier, the dev set and the audit tooling now exist (the validator's "no T4" refusal is lifted); no real T4 result, dev-set label or audit exists yet (D-019 item 9).
    - `ASSUMED_MAX_DEFICIENCIES = 25` is an assumption to measure on the full dev set (the pilot maximum is 12).
    - Multi-target documents: corpus v1 has none, so a baseline's document-level Hit@k equals its citation-level one; revisit if corpus v2 adds any.
    - The test split has no real run, score, baseline or gold-free report yet (nothing runs before C2 holds).
+
+
+### D-019 · 2026-10-11 · adopted: T4 remediation plans, the support verifier, the verifier dev set and the 60-plan audit
+PR 8. Sources of every number: `plan` = `docs/plans/2026-10-11-pr8-remediation.md` (rulings at its end), `ledger` =
+`.superpowers/sdd/2026-10-11-pr8-remediation/progress.md`, `tN` = `.superpowers/sdd/2026-10-11-pr8-remediation/task-N-report.md`,
+`pin` = `configs/verifier.yaml`. The runbooks are `docs/RUNS.md` (the T4 order) and `docs/VERIFIER.md`; the rater protocols are
+`protocols/verifier-labeling.md` and `protocols/audit.md`.
+
+**Conflicts with existing decisions (flagged by the plan, ruled by the controller; verbatim from `plan`, "Conflicts with existing decisions")**
+- **X1, how the threshold is set.** Proposal §3.6 and §5.3 set the threshold from the 60-plan audit. D-007 and BUILD_PLAN §1 require a dev set disjoint from that audit. This plan follows D-007: the audit only *validates* a threshold locked beforehand. D-019 must record that this amends §5.3.
+- **X2, closed-book T4.** The brief asks for it; proposal §3.7 and Table 3 have none. See C-1.
+- **X3, step count.** Table 3 says "three to seven steps"; D-002 removed the fixed count. This plan keeps D-002 and only adds an upper bound (C-3).
+- **X4, the headline's status.** BUILD_PLAN calls the request-omission hypothesis the "headline", D-010 says it is *exploratory*, and the proposal does not contain it. This plan reports its metrics labelled "exploratory (D-010)" and makes no paired test on them.
+- **X5, when the audit happens.** Table 7 puts it in Week 7, BUILD_PLAN in Week 6 (Anish). Either way it needs test T4 runs, so frozen gold and C2. Nothing in this PR can produce the real audit. The PR ships the tooling and a synthetic end-to-end test.
+
+Rulings on them (`plan`, "Controller rulings"): **X1** D-007 is followed; this **amends proposal §5.3** (the PI may revisit): τ is
+locked on the disjoint dev set and the audit only validates it. **X2 / C-1** closed-book T4 is a **reference condition outside H3**; its
+`citation_ids` count as fabricated, the verifier never runs on it and it is not audited. **X3** D-002 stands: no fixed step count;
+`max_length=10` is a bound, not a target. **X4** the request-coverage metrics are labelled "exploratory (D-010)", with no paired test.
+**X5** this PR ships the audit tooling and a synthetic end-to-end test only; the real audit waits for C2. X6 (oracle content) is noted
+only: D-017 item 8 already implements §3.7's definition.
+
+1. **T4 prompts and the schema rules (C-1, C-2, C-3).** Two prompts, `t4_remediation_closed.v1` (sha256
+   `1e562b3a0183ef16315634260ae4618ea09d212d75ce4e3cc5ae575588c147b3`) and `t4_remediation_rag.v1` (sha256
+   `b2df6b072d5ca081b8b73d25c6d1678cdc30569122bf9b99351d7cbec01c1dfa`), shaped like the T2 prompts: the T2 redaction and passage
+   paragraphs are copied byte-identically (a test asserts it), the RAG prompt never says "oracle", "retrieved" or "closed-book" (one
+   prompt serves RETRIEVAL and ORACLE, D-017 item 8), and the closed prompt says "No passages are supplied: leave citation_ids empty
+   and do not use guidance_supported". The user message shows `<deficiency>`, `<fda_requests>` (numbered from 0; "(none stated)" when
+   there are none) and, for RAG, `<passages>`; `fda_requests` joined the neutralized delimiter tags. **C-2:** the request list is shown
+   neutrally and the prompt does **not** tell the model to cover every request, so measured request omission is a lower bound; the
+   checklist intervention (BUILD_PLAN §1) is a later prompt on a frozen subset (open items). **C-3, schema revision** (`RemediationOutput`,
+   `PlanAction`): `actions` has `max_length=10`, a blank `abstain_reason` becomes None, `abstain_reason` is allowed only when `status` is
+   abstain, `addresses_requests` indexes are `>= 0` and unique (an index beyond the request count is not a schema error; the scorer
+   counts it as `invalid_request_index`); `schemas/remediation_output.schema.json` was regenerated (one `maxItems` line); no T4 record
+   existed, so nothing was invalidated. **Prompt fix before any result:** the first live smoke attempt under the first v1 prompts had
+   8 of 115 T4 records as `format_failure` (7%, above the M3 threshold of 5%), every one from a schema rule the prompt never stated (4:
+   "abstain_reason is allowed only when status is abstain"; 4: "status 'X' requires at least one action") [`ledger`]. Both prompts were
+   edited in place (they were unmerged and no result had been reported) to state every validator rule the model can break: abstain means
+   no actions and a one-sentence reason; any other status needs 1 to 10 actions and a null reason; non-empty strings; unique request
+   indexes; `guidance_supported` needs a citation id. The golden T4 recording went from 43 ok / 11 format_failure / 0 repaired to
+   51 ok / 3 format_failure / 1 repaired [t8, "Prompt fix"]. The records of the first attempt stay in the git-ignored `runs/cache` as stale
+   (another prompt sha) and are never deleted.
+2. **T4 run keys and matching.** `build_key`, the `context_item` key params and `deficiency_item` are unchanged. A T4 item is
+   `<letter>#g<idx>` (gold requests) or `<letter>#d<idx>` (the model's own T1 trial-0 requests); closed-book T4 covers both, RETRIEVAL
+   reuses the **same frozen T2 bundles** (H3 matching, no new contexts files), ORACLE is `#g` only (C13). `remediation_context_item` calls
+   `context_item` first and adds two key params: `context_input_sha256` (the bundle's `input_sha256`, which covers the deficiency and the
+   passage block) and `requests_sha256` (the sha256 of the **rendered** request text, so a change to the list or to its rendering makes
+   a record stale). The planner matches a T4 RAG record on the rendered fields' hash when a chunk store is given, otherwise on those two
+   params, so another bundle or other requests still reads as absent on a clean clone; a bundle without an `input_sha256` is refused
+   for T4. `task_max_tokens.T4` is 2048 (C-9) and is part of T4's run key only: the T1 and T2 keys are unchanged (a test asserts it).
+   `RunMatrix` now accepts T4; three matrices were added (`smoke-dev-t4`, `dev-t4`, `test-t4`).
+3. **The verifier (C-4, C-12) and its pin.** `lytang/MiniCheck-Flan-T5-Large`, revision `96eafd01cee2d16cf81aaa2fb226b14f422a37b3`, MIT
+   licence, fine-tuned from `google/flan-t5-large`; weights `pytorch_model.bin`, 3,132,786,242 bytes, sha256
+   `41291881e13c6235ed47149cec903bee9493e45d9d7325587a9fa2e266c526c0` (no safetensors, so the `weights_only` rule of D-017 applies); the
+   fast tokenizer loads without sentencepiece (not a dependency). Input format `minicheck-ft5-v1`: `"predict: " + chunk + eos + claim`,
+   truncated to 2,048 tokens (truncation is reported per pair and reaches `SupportScoreRecord.truncated`); one decoder step from start id
+   0; support = `softmax(logits[[3, 209]])[1]`; fp32. It is reimplemented in-house (`verification/minicheck.py`, 139 lines, torch and
+   transformers imported lazily): the `minicheck` package is not on PyPI and pulls nltk and vLLM. The weights are downloaded at the
+   pinned revision and their sha256 is verified **before** any torch load (`fetch_verified`); the download took **31.5 s** on this
+   machine [t4]. **Parity** with the reference README pair: 0.9805923700332642 and 0.007121321279555559 against the README's
+   0.9805923700332642 and 0.007121307775378227 (tolerance 1e-3), and a premise of more than 500 words (3 chunks) scores the max over
+   its chunks [t4, live test]. Throughput **78.9 pairs/s** on MPS for 200 pairs (72.5 on an earlier run) [t4]. The `[verify]` extra has the same
+   pins as `[dense]` without sentence-transformers (`torch==2.14.0`, `transformers==5.17.0`); CI never installs it, and the CLI imports
+   it lazily (a test imports the CLI with torch blocked). **Cache and keys:** a score is keyed on the sha256 of {verifier version
+   `<hf id>@<revision>#<weights sha12>+<splitter version>`, the scoring-config sha, `sha256(premise)`, `sha256(claim)`}; the config sha
+   covers model, revision, weights sha, input format, max length, chunk words, dtype and `SENTENCE_SPLITTER_VERSION`; a scorer change
+   bumps `input_format`. The cache never overwrites (identical bytes are a no-op, other bytes raise) and holds shas and numbers only; its
+   writes go through `mkstemp` and `os.link`, equivalent to `atomic_write_text` (which cannot refuse an existing file).
+   **Deviation, chunking:** MiniCheck's own code (`minicheck_web/inference.py` at the pinned revision) does not use fixed 500-word
+   windows: it splits the premise into sentences with nltk punkt, packs whole sentences up to 500 words, joins with spaces, and takes the
+   max over chunks. This PR matches the packing rule but uses a **rule-based sentence splitter** (`SENTENCE_SPLITTER_VERSION =
+   "rule-v1"`, hashed into every cache key) instead of nltk, which would need an unpinned data download. Against punkt on four synthetic
+   paragraphs it split identically on 2 of 4 (punkt also splits after "et al.", "e.g.", "Fig."); on a 7,680-word synthetic premise both
+   give 16 chunks with different edges. A premise of at most 500 words is one chunk in both, and only 3 of the 62,476 corpus chunks
+   exceed 500 words (maximum 594) [t4]. Switching to punkt later changes the chunks of premises above 500 words, so it needs a new splitter version.
+4. **Claim and premise rule (C-5).** A claim is one sentence of `PlanAction.action` from the rule-based `split_claims` (a piece with no
+   letter is merged into its neighbour, so joining the claims reproduces the normalized action; abbreviations such as "e.g.", "U.S.",
+   "No.", "et al.", decimals, CFR numbers and "(b) (4)" never split). The premise is each cited passage **on its own**, exactly as the
+   model saw it: `neutralize(stored text)`, the body `passages_block` renders (a test compares them). A claim's score is the max over
+   its in-context cited passages (MiniCheck's max over chunks, applied per passage); a step's score is the min over its claims.
+   Uncited actions, and cited ids outside the context, get no score and are flagged unsupported (§3.6). An action citing an
+   out-of-context id besides in-context ones keeps its score from the in-context ones; its out-of-context ids count as imprecise in citation
+   precision, and such mixed actions are counted separately. A truncated pair keeps its score and is counted.
+5. **Metric definitions** (`crl-bench score remediation`; `evaluation/t4.py`; per condition and `#g`/`#d`, each with a family
+   cluster-bootstrap CI and its eligible count; scores are read from the verifier cache, never computed there): schema health (failures
+   count as wrong, D-015 item 4); status and abstention (`#g` only: abstention precision and recall on UNREADABLE gold); structure
+   (actions per plan, basis distribution, uncited share, `invalid_request_index`); citation validity (closed-book: any citation id is a
+   fabricated passage id; RAG: in-context id rate, share of actions citing an out-of-context id, the gold-passage rate on `#g`, the
+   inserted-gold rate for ORACLE); request coverage (claimed, supported, unsupported specificity), **exploratory (D-010)**, over ok,
+   non-abstained plans of items with at least one request; verifier metrics at τ (RAG only): the **share of supported steps** (an
+   action is supported when it cites at least one in-context id and its step score is at least τ), the same over cited actions only,
+   by basis, and **citation precision** = (action, cited passage) pairs whose own score (the min over the action's claims) is at least
+   τ over all cited pairs, with out-of-context ids counted imprecise. **ALCE simplification:** ALCE also credits a citation that is
+   needed for the *joint* support of a statement; this metric does not, so a multi-claim action supported jointly by several passages
+   is under-credited (a test shows the arithmetic). H3 is descriptive only: ORACLE minus RETRIEVAL on `#g` items present in both,
+   pooled over actions and trials (items with more actions weigh more), with a family cluster-bootstrap CI; the paired test is Week 7.
+   A threshold-sensitivity table (τ 0.1 to 0.9 and the locked τ) shows whether H3 depends on τ. Without verifier scores or corpus text the
+   verifier sections read `NOT EVALUATED (run crl-bench verify run)`; without a lock the report carries `PROVISIONAL threshold 0.5 (not
+   locked, D-007)`; without `--threshold-lock` a test score refuses. Reports are text-free and deterministic.
+6. **The verifier dev set and τ (C-6, C-10, C-11; D-007).** `crl-bench verify devset sample` draws from **dev-split** T4 RAG records only
+   (trials 0 and 1, ok, not abstained; it refuses a test or gold-sample letter through `guard_dev_letters`): a unit is one claim of an
+   action with at least one in-context citation, unit id `<cache_key>:a<i>:c<j>`; at most 2 claims per (condition, item) (the plan says
+   "per item"; this reading is ruled and earlier draws count toward the cap on extension); strata condition x basis by largest
+   remainder; seeded (20261012); 200 units for `v1`; fewer is labelled `v1-smoke` and the manifest records the shortfall; a second draw
+   refuses and `--extend-to` appends (refused once a lock exists or R1 has typed labels). Ruthvik labels all units; Anish labels a seeded
+   20% overlap, **only after returning his A2 export** (a procedural gate stated in the protocol, not enforced in code). Raters see
+   opaque per-rater ids `U001…` from a shuffle salted with a git-ignored secret (`annotation/verifier/salt-<devset>.txt`; its sha256 is
+   committed in the manifest), never a unit id, cache key, stratum, model, condition, trial, basis or score; both label before any dev
+   score is computed. Labels: supported, not_supported, unclear; `unclear` must carry rule V3 (`protocols/verifier-labeling.md`).
+   **τ\* rule (C-10):** over the grid 0.01…0.99 the τ maximising balanced accuracy of `score >= τ` against the R1 label (supported =
+   positive); ties go to the τ nearest 0.5, then the lower; `unclear` units are excluded and counted; BAcc at τ\* and at 0.5 get family
+   cluster-bootstrap CIs and Cohen's κ on the overlap is reported. `verify threshold` refuses unless R1 is complete and every unit has a
+   verifier score, and writes the guard-frozen lock `data/manifests/verifier-threshold-<devset>.json` (one `ThresholdLock` model used by
+   the writer and the scorer: τ, grid step, verifier version and config sha, the sha256 of the dev-set manifest, of the R1 sheet and of
+   the R2 sheet or null, counts, BAcc and CIs, κ). **Release lock rule:** a test-split score or audit needs devset `v1`, at least 200
+   units and a manifest sha equal to the file on disk, so a smoke lock cannot unlock a test run. Until a lock exists dev reports use
+   τ = 0.5 under the PROVISIONAL banner.
+7. **The 60-plan audit (C-7, C-13; proposal §5.3).** `crl-bench audit sample|export|import|report`, all C2-gated, and refused unless the
+   release lock exists (D-007 order: lock before audit) and every letter is a test sample letter. 60 plans from **test `#g`** records
+   (trial 0, ok, not abstained) over the model x {retrieval, oracle} strata, equal allocation by largest remainder (a short
+   stratum's surplus goes to the others), at most one plan per family per stratum before any family repeats, ids `audit-NN` from a
+   seeded shuffle (20261013) across strata; the double list (20 plans) is proportional per stratum. Rater 1 (Ruthvik) rates 60, rater 2
+   (Anish) 20 (proposal §5.3, D-001). The raters answer three plan questions (`addresses`, `correct_under_cited`, `actionable`: yes,
+   partly, no) and flag each action (`unsupported_claim`, `incorrect_claim`). **Blindness (C-13):** the key (audit id to cache key,
+   model, condition) is git-ignored under `annotation/audit/` and its sha256 is checked on every load; the committed manifest holds audit
+   ids, aggregate strata counts, the double list, the seed and the key, lock and source-cell shas, and no link from an audit id to a
+   stratum; packets and sheets show only the audit id (no model, condition, trial, stratum or verifier flag); passages are displayed in a
+   per-plan seeded permutation on top of the bundle order, so rank or an inserted gold passage cannot reveal the condition; the basis and
+   status of an action belong to the plan and are shown; a packet may hold several plans for one deficiency, so they are kept apart
+   in the order and raters rate each on its own. Ruthvik runs `audit sample` and does not open the key until both sheets are imported;
+   **rater-1 blindness is procedural** (he holds `runs/`). Export, import and report refuse a lock other than the one the draw was made under. The
+   report unblinds through the key: proportions with family CIs per stratum, κ per question and flag on the double list, and the
+   verifier validation (the verifier's flag at the locked τ and across τ against **R1's** `unsupported_claim` flags: balanced accuracy
+   and κ); τ never changes (X1). Nothing in this PR runs a real audit (X5); a synthetic end-to-end test covers it.
+8. **Dev smoke numbers (Task 8).** Matrix `smoke-dev-t4`: 10 dev pilot letters, T4 on the model-segmented `#d` items, closed-book and
+   retrieval, `ollama-crl-qwen2.5-14b-16k`, 3 trials, the fixed T4 prompts of item 1.
+   <!-- SMOKE-T4: controller fills -->
+   Golden: `tests/fixtures/golden/t4/` (57 recorded responses on the three synthetic letters; 51 ok, 3 format_failure, 1 repaired; 36
+   fake-verifier pairs) replays through execute, `verify run` and the scorer byte for byte, and a second pass makes 0 model and 0
+   verifier calls. **C-8, the smoke-report re-render:** adding the T4 matrices changed `configs/runs.yaml`, whose sha256 the smoke
+   report prints; the report was re-rendered offline (`run --matrix smoke-dev --offline`, 0 calls) and only that line changed. The
+   `runs.yaml` sha256 is now `f151b824f40c17a40f2b5ed0a56d2d847ea161bc63981b639850b2c7efa84960` (was `6e6320ef…`); the committed smoke
+   report's own sha256 is `58ec160195c52d9193031b8bce9d10d8713848a17a61c099967018ea488ae478` (D-018 item 8 gave `e44ec411…` before the
+   edit). The golden T1/T2 files are byte-identical. The smoke is a pipeline check on development letters, not a result.
+9. **Open items** (known, deliberately not done in PR 8):
+   - **Request fidelity:** whether an `fda_explicit` action really restates a request is not checked against the deficiency text; the
+     audit (question 1) covers it.
+   - **LettuceDetect** (D-009) stays a stretch second check.
+   - **The checklist intervention** (BUILD_PLAN §1; `t4_remediation_checklist.v1`, a frozen subset, exploratory) is not built.
+   - **τ is not locked** until the dev set has been drawn on real dev T4 runs and labelled (`v1-smoke` is a pipeline check only).
+   - **The audit waits for C2:** frozen gold, the tag and test T4 runs; none exists yet.
+   - Splitter: punkt would change the chunks of premises above 500 words (3 of 62,476 corpus chunks) and needs a new splitter version.
+   - Citation precision does not credit joint support (item 5); a multi-passage joint-support test is future work.
+   - The audit's second rater sees only the double list; the κ per question on 20 plans will be coarse.
+   - Back up the dev-set salt outside git (`protocols/verifier-labeling.md`): without it the U-id mapping cannot be rebuilt.

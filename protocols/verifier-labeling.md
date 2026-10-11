@@ -60,3 +60,11 @@ All examples are invented. "P" is the shown passage.
 3. `crl-bench verify devset import --devset <label> --rater R` checks the sheet: every unit
    present, nothing extra (R2: exactly the overlap list), labels in the set, rules V1 to V5.
 4. Commit the sheet (ids and labels only). Never commit a packet.
+
+## The salt (Ruthvik)
+
+Your unit numbers `U001`... come from a shuffle keyed by a secret written once, when the dev set is drawn, to
+`annotation/verifier/salt-<devset>.txt` (git-ignored; only its sha256 is committed, in the dev-set manifest). Without that file the
+number-to-unit mapping cannot be rebuilt: `verify devset import` and `verify threshold` refuse, and re-exporting would number the units
+differently. **Back the file up outside git** (for example a password manager or an encrypted drive) the moment the draw is made, and
+never commit it, paste it, or send it to a rater.

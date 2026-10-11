@@ -174,6 +174,20 @@ are set. The smoke on the 10 dev pilot letters (3 trials, the 16k Ollama model, 
 D-018; its text-free report is `reports/run-smoke-dev-ollama-crl-qwen2.5-14b-16k.md`. The golden-file
 regression (`tests/fixtures/golden/`, synthetic letters, recorded responses) runs in `make verify`.
 
+### T4 remediation plans, the verifier and the audit (PR 8, D-019, [`docs/VERIFIER.md`](docs/VERIFIER.md))
+
+```bash
+uv run crl-bench run --matrix smoke-dev-t4 --dry-run     # T4 cells: closed-book and retrieval, #d items after T1 trial 0
+uv run crl-bench verify pin                              # the pinned verifier: model, revision, weights sha256, size (no download)
+uv sync --extra verify                                   # torch + transformers for MiniCheck; CI never installs it
+uv run crl-bench verify run --matrix smoke-dev-t4        # counts only
+uv run crl-bench score remediation --matrix smoke-dev-t4 --model <alias>   # PROVISIONAL threshold until the dev set is labelled
+```
+
+T4 plans are scored without gold plans: schema health, structure, citation validity, request coverage (exploratory, D-010) and, with the
+verifier, the share of supported steps and citation precision. The verifier threshold is fitted on a human-labelled dev set
+(`verify devset`, `verify threshold`) and only validated by the 60-plan audit (`audit`), which needs the frozen test gold.
+
 ### T2/T3 item ids
 
 T2+T3 items are one per deficiency: `<letter_id>#d<idx>` for deficiencies the model segmented
@@ -188,7 +202,7 @@ Full open-weight runs on the university cluster use vLLM through SLURM:
 
 ## Layout
 ```
-src/crl_bench/   schemas (source of truth), hashing, CLI; pipeline stages land here
+src/crl_bench/   schemas (source of truth), hashing, CLI; verification/ (claims, MiniCheck, dev set), evaluation/ (scorers, audit)
 schemas/         generated JSON schemas for LLM outputs (CI checks for drift)
 protocols/       annotation + evaluation protocols, dated decision log
 prompts/         versioned prompt templates (hash stored on every output)

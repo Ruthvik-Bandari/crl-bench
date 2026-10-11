@@ -79,7 +79,8 @@ crl-bench/
     retrieval/            # Retriever protocol, bm25s, dense, hybrid+rerank
     providers/            # Provider protocol, openai/anthropic/google/vllm, cache, cost ledger
     pipeline/             # T1 extract, T2+T3 classify+map, T4 plan; stage artifacts
-    verification/         # MiniCheck, citation resolver
+    verification/         # claims splitter, Verifier protocol + FakeVerifier, score cache (support.py), MiniCheck adapter (extra),
+                          # dev set (devset*.py); the 60-plan audit is in evaluation/audit*.py (PR 8, D-019)
     evaluation/           # metrics, bootstrap (family-level), calibration, exposure probes
     cli.py  api.py
   prompts/                # versioned templates; content hash stored on every output

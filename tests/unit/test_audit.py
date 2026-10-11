@@ -445,3 +445,19 @@ def test_the_packet_header_and_the_report_say_what_raters_and_readers_need(
         out_path=world["tmp"] / "a.md", is_ignored=lambda _p: True,
     ).read_text()  # fmt: skip
     assert "against R1 flags" in text
+
+
+def test_the_audit_export_cli_refuses_a_lock_other_than_the_one_the_audit_was_drawn_under(
+    world: dict[str, Any],
+) -> None:
+    _sample(world)
+    other = world["tmp"] / "other-lock.json"
+    other.write_text(world["lock_file"].read_text() + " ")
+    for cmd in ("export", "report"):
+        args = ["audit", cmd, "--threshold-lock", str(other), "--manifest-dir", str(world["man"]),
+                "--annotation-dir", str(world["ann"])]  # fmt: skip
+        if cmd == "export":
+            args += ["--rater", "R1"]
+        res = CliRunner().invoke(app, args)
+        assert res.exit_code != 0, cmd
+        assert "differs from the one the audit was drawn under" in res.output

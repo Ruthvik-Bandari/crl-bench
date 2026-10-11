@@ -35,6 +35,21 @@ Nothing touches the test split before step 1 is done: every test operation needs
    `--gold v1 --split test`; and `crl-bench score gold-free --gold v1 --model <alias> --out runs/reports/gold-free-<alias>.md`
    for the unannotated test letters.
 
+## T4 (remediation plans, PR 8, D-019)
+
+T4 runs after the T2 phase of the same model, in the same order: **T2 contexts → T4 run → `verify run` → score**.
+
+1. The T4 RETRIEVAL cells reuse the frozen T2 bundles (`retrieval contexts` as above; there are no new contexts files). ORACLE is `#g` only.
+   `#d` T4 cells exist only after the model's T1 trial 0 (the matrix `smoke-dev-t4` has no T1 task: run `smoke-dev` first).
+2. `uv run crl-bench run --matrix smoke-dev-t4 --dry-run`, then `run --matrix smoke-dev-t4` (local Ollama, $0; the 16k alias has
+   `task_max_tokens.T4: 2048`), then `--offline`. The matrices are `smoke-dev-t4`, `dev-t4` and `test-t4` (refused until C2 and the
+   release threshold lock). The report is `reports/run-<matrix>-<model>.md`; it prints the T4 prompt shas and, without a chunk store,
+   "T4 RAG inputs checked by bundle and request hash".
+3. `uv run crl-bench verify run --matrix smoke-dev-t4` (needs `uv sync --extra verify`; prints counts only, never a score).
+4. `uv run crl-bench score remediation --matrix smoke-dev-t4 --model <alias>` writes `reports/score-t4-<matrix>-<model>.md` (dev; carries the
+   PROVISIONAL threshold banner until a lock exists; a test matrix goes to git-ignored `runs/reports/` and needs `--threshold-lock`).
+5. The dev set, the threshold lock and the audit: `docs/VERIFIER.md`.
+
 ## Resuming a run
 
 The cache (`runs/cache`) is keyed by model, version, prompt, input and trial; a run asks it first and makes only the missing calls.
@@ -115,3 +130,23 @@ He reads only committed code, committed manifests and the synthetic golden fixtu
    variable unlocks nothing; the error text never contains the variable's value.
 4. `uv run crl-bench run --matrix test --dry-run --runs-dir "$(mktemp -d)"` must refuse (exit 1, one line: the frozen gold does not
    load and no test-split operation runs before the freeze, C2). After the freeze it needs the tag `gold-v1` as well.
+
+## How Anish verifies PR 8 (blindness-safe)
+
+He reads only committed code, committed manifests and the synthetic golden fixtures. Before the freeze tag he does **not** open
+`annotation/verifier/`, `annotation/audit/`, `runs/verifier/`, `reports/score-t4-*`, `reports/verifier-threshold-*` or `reports/run-*`,
+and does **not** run `crl-bench verify run`, `crl-bench verify devset export`, `crl-bench score remediation` on dev, or `crl-bench run`
+without `--dry-run`.
+
+1. `make verify` in a fresh clone (`uv sync --locked` first). It includes the T4 golden test; `tests/fixtures/golden/t4/` is synthetic and
+   may be opened.
+2. `uv run crl-bench run --matrix smoke-dev-t4 --dry-run --runs-dir "$(mktemp -d)"`: no T4 cell exists yet (no cached T1), the pending
+   letters are listed, `billing ... local`, exit 0.
+3. These must refuse (exit 1, one line: C2 or no lock): `uv run crl-bench run --matrix test-t4 --dry-run`,
+   `uv run crl-bench audit sample --matrix test-t4` and `uv run crl-bench score remediation --matrix test-t4 --model ollama-crl-qwen2.5-14b-32k`.
+4. `uv run crl-bench verify pin` prints the pinned model, revision, weights sha256 and size. Optionally, with `uv sync --extra verify`,
+   `CRL_BENCH_LIVE=1 uv run pytest tests/unit/test_minicheck_live.py` (it uses the synthetic README pair: 0.98059 and 0.00712).
+5. Optionally `uv sync --locked` and `make verify` again, to confirm the extra did not leak into CI.
+
+For the dev-set packet he receives only `packet-R2.md`, after returning his A2 export; for the audit, only `annotation/audit/packet-R2.md`
+(never the key), and he returns his sheets before any audit report is made.

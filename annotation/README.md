@@ -88,6 +88,13 @@ git-ignored (`annotation/exports/`); do not commit them.
   run `make verify` (it includes the golden-file test, whose fixtures under `tests/fixtures/golden/` are
   synthetic and may be opened), `crl-bench run --matrix smoke-dev --dry-run --runs-dir "$(mktemp -d)"` and
   `crl-bench run --matrix test --dry-run` (which must refuse). See `docs/RUNS.md`.
+- PR 8 (T4, verifier, audit) adds more places Anish does not open before the freeze tag: `annotation/verifier/`, `annotation/audit/`,
+  `runs/verifier/`, `reports/score-t4-*` and `reports/verifier-threshold-*`. He receives only `packet-R2.md` for the verifier dev set
+  (after returning his A2 export) and only `annotation/audit/packet-R2.md` for the audit, never the audit key, and returns his sheets
+  before any audit report is made. He does not run `crl-bench verify run`, `verify devset export`, `score remediation` on dev, or
+  `run` without `--dry-run`. He may run `make verify` (the T4 golden fixtures under `tests/fixtures/golden/t4/` are synthetic),
+  `crl-bench run --matrix smoke-dev-t4 --dry-run --runs-dir "$(mktemp -d)"`, `crl-bench verify pin`, and the commands that must refuse
+  (`run --matrix test-t4 --dry-run`, `audit sample --matrix test-t4`, `score remediation --matrix test-t4 ...`). See `docs/RUNS.md`.
 
 ## 6. Main round → agreement → adjudication → freeze → score
 

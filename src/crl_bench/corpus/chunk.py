@@ -50,7 +50,7 @@ _MIN_WORDS = 4
 _MIN_TOKENS = 40
 _MAX_FURNITURE_WORDS = 15
 _MAX_TOC_WORDS = 12
-_MARGIN_SHARE = 0.6  # a "line-numbered" document: this share of lines starts with a number
+_MARGIN_SHARE = 0.45  # a "line-numbered" document: this share of lines starts with a number
 _PROSE_WORDS = frozenset(
     {"should", "shall", "must", "may", "will", "is", "are", "can", "could", "would"}
     | {"does", "do", "has", "have", "was", "were"}
@@ -562,7 +562,8 @@ _LIGATURES = {
     "\ufb06": "st",
 }
 _LIGATURE_TABLE = str.maketrans(_LIGATURES)
-_MARGIN_STRIP = re.compile(r"^[ \t]*\d{1,4}(?:[ \t]+|$)", re.MULTILINE)
+# a margin line number, optionally preceded by a page number ("124 1020 For ..."): both go
+_MARGIN_STRIP = re.compile(r"^[ \t]*(?:\d{1,3}[ \t]+(?=\d{3,4}(?:[ \t]|$)))?\d{1,4}(?:[ \t]+|$)")
 _NUMERAL_TOKEN = re.compile(r"^(?:\d{1,4}|[ivxlcIVXLC]+|page|of)[.)]?$")
 
 

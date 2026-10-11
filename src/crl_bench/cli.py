@@ -51,7 +51,13 @@ from crl_bench.corpus.fetch import (
 )
 from crl_bench.corpus.ich_dates import IchDatesError, load_ich_chains, load_ich_dates
 from crl_bench.corpus.ids import guidance_doc_id, ich_doc_id
-from crl_bench.corpus.ocr import OcrInputError, PinnedTesseract, load_ocr, refresh_ocr
+from crl_bench.corpus.ocr import (
+    OcrInputError,
+    PinnedTesseract,
+    load_ocr,
+    refresh_ocr,
+    update_fingerprint,
+)
 from crl_bench.corpus.text import TextExtractionError, document_text, ocr_page_texts
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
@@ -571,6 +577,9 @@ def corpus_ocr(
     refresh: Annotated[
         bool, typer.Option(help="Re-run Tesseract (slow) and rewrite the committed OCR text.")
     ] = False,
+    fingerprint_only: Annotated[
+        bool, typer.Option(help="Only rewrite the engine fingerprint in the OCR meta.")
+    ] = False,
 ) -> None:
     """List scanned guidance PDFs (no text layer); with --refresh, OCR them deliberately."""
     try:
@@ -590,6 +599,10 @@ def corpus_ocr(
         store = load_ocr(inputs_dir)
         have = len(store.meta.files) if store else 0
         typer.echo(f"{len(scanned)} scanned PDFs; {have} committed OCR files")
+        if fingerprint_only:
+            update_fingerprint(inputs_dir, PinnedTesseract().fingerprint)
+            typer.echo("rewrote the OCR engine fingerprint; the text is unchanged")
+            return
         if not refresh:
             return
         engine = PinnedTesseract()

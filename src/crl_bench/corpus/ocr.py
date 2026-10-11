@@ -17,11 +17,13 @@ from __future__ import annotations
 import gzip
 import os
 import shutil
+import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 
+import pypdfium2.version as pdfium_version
 import pytesseract
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -70,6 +72,20 @@ def _traineddata() -> Path | None:
     return None
 
 
+def _leptonica() -> str:
+    """The Leptonica version Tesseract reports on its second ``--version`` line."""
+    out = subprocess.run(
+        ["tesseract", "--version"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for line in (out.stdout + out.stderr).splitlines():
+        if "leptonica" in line.lower():
+            return line.strip()
+    return "unknown"
+
+
 class PinnedTesseract:
     """The PR 2 Tesseract pipeline with language and psm spelled out and one OpenMP thread."""
 
@@ -85,6 +101,10 @@ class PinnedTesseract:
             "traineddata_sha256": sha256_file(data) if data else "unknown",
             "pypdfium2": pkg_version("pypdfium2"),
             "pillow": pkg_version("pillow"),
+            "pytesseract": pkg_version("pytesseract"),
+            "leptonica": _leptonica(),
+            "pdfium": str(pdfium_version.PDFIUM_INFO.build),
+            "omp_thread_limit": os.environ["OMP_THREAD_LIMIT"],
             "dpi": str(OCR_DPI),
             "psm": str(PSM),
             "lang": LANG,
@@ -141,28 +161,45 @@ def refresh_ocr(
 
     ``ocr_pages(pdf_bytes, engine)`` yields the raw page texts.
     """
+    if not pdfs:
+        raise OcrInputError("no scanned PDFs found; refusing to delete the committed OCR text")
     directory, meta_path = ocr_paths(inputs_dir)
     before = load_ocr(inputs_dir)
     old = before.meta.files if before else {}
+    fresh = directory.with_name(f".{directory.name}.new")
+    shutil.rmtree(fresh, ignore_errors=True)
     files: dict[str, OcrFile] = {}
     summary: list[str] = []
     for sha, data in sorted(pdfs.items()):
         pages = ocr_pages(data, engine)
         text = pages_text(pages)
-        atomic_write_bytes(directory / f"{sha}.txt.gz", gzip_canonical(text.encode("utf-8")))
+        atomic_write_bytes(fresh / f"{sha}.txt.gz", gzip_canonical(text.encode("utf-8")))
         files[sha] = OcrFile(pages=len(pages), text_sha256=sha256_text(text))
         was = old.get(sha)
         same = was is not None and was.text_sha256 == files[sha].text_sha256
         state = "new" if was is None else "same" if same else "CHANGED"
         summary.append(f"{sha[:12]} {state} ({len(pages)} pages, {len(text)} chars)")
-    for gone in sorted(set(old) - set(files)):
-        (directory / f"{gone}.txt.gz").unlink(missing_ok=True)
-        summary.append(f"{gone[:12]} removed")
+    summary += [f"{gone[:12]} removed" for gone in sorted(set(old) - set(files))]
+    stale = directory.with_name(f".{directory.name}.old")
+    shutil.rmtree(stale, ignore_errors=True)
+    if directory.exists():
+        directory.rename(stale)  # the swap: the complete new set replaces the old one
+    fresh.rename(directory)
+    shutil.rmtree(stale, ignore_errors=True)
     meta = OcrMeta(engine=engine.name, fingerprint=dict(fingerprint), files=files)
     atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
     if before is not None and before.meta.fingerprint != meta.fingerprint:
         summary.append("engine fingerprint changed: " + str(meta.fingerprint))
     return summary
+
+
+def update_fingerprint(inputs_dir: Path, fingerprint: Mapping[str, str]) -> None:
+    """Rewrite only the engine fingerprint (metadata); the committed text is untouched."""
+    store = load_ocr(inputs_dir)
+    if store is None:
+        raise OcrInputError("no committed OCR inputs to update")
+    meta = store.meta.model_copy(update={"fingerprint": dict(fingerprint)})
+    atomic_write_text(ocr_paths(inputs_dir)[1], meta.model_dump_json(indent=2) + "\n")
 
 
 __all__ = [
@@ -175,4 +212,5 @@ __all__ = [
     "ocr_paths",
     "pages_text",
     "refresh_ocr",
+    "update_fingerprint",
 ]

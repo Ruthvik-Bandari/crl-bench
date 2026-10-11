@@ -34,7 +34,7 @@ from crl_bench.corpus.chunk import (
 )
 from crl_bench.corpus.fetch import SourceRow, source_file
 from crl_bench.corpus.ich_dates import IchDate
-from crl_bench.corpus.ocr import OcrInputError, load_ocr, refresh_ocr
+from crl_bench.corpus.ocr import OcrInputError, load_ocr, refresh_ocr, update_fingerprint
 from crl_bench.corpus.text import (
     PAGE_SEPARATOR,
     DocText,
@@ -789,3 +789,36 @@ def test_committed_ocr_text_feeds_the_build_without_tesseract(
     )
     with pytest.raises(OcrInputError, match="does not match"):
         _build(world, ocr=load_ocr(tmp_path / "inputs"), version="v2")
+
+
+def test_a_page_number_and_a_line_number_are_both_stripped_in_line_numbered_text() -> None:
+    assert index_text("124 1020 For example\n1021 more", line_numbered=True) == "For example\nmore"
+    assert index_text("37 12 patients\n38 text", line_numbered=True) == "12 patients\ntext"
+    assert index_text("124 1020 For example") == "124 1020 For example"
+
+
+def test_a_half_numbered_consecutive_draft_is_line_numbered() -> None:
+    lines = []
+    for n in range(1, 21):
+        lines += [f"{n} {SENTENCE.strip()}", SENTENCE.strip()]  # 50% of lines numbered
+    assert is_line_numbered("\n".join(lines))
+
+
+def test_refresh_ocr_refuses_an_empty_scanned_set_and_keeps_the_committed_files(
+    tmp_path: Path,
+) -> None:
+    blank = (FIXTURES / "image_only.pdf").read_bytes()
+    pdfs = {sha256_bytes(blank): blank}
+    refresh_ocr(pdfs, tmp_path, FakeOcr(), {"tesseract": "0"}, ocr_page_texts)
+    with pytest.raises(OcrInputError, match="refusing"):
+        refresh_ocr({}, tmp_path, FakeOcr(), {"tesseract": "0"}, ocr_page_texts)
+    store = load_ocr(tmp_path)
+    assert store is not None
+    assert store.pages(sha256_bytes(blank)) is not None
+    assert not list(tmp_path.glob(".ocr-v1.*"))
+    before = store.meta.files
+    update_fingerprint(tmp_path, {"tesseract": "9", "omp_thread_limit": "1"})
+    again = load_ocr(tmp_path)
+    assert again is not None
+    assert again.meta.files == before
+    assert again.meta.fingerprint["tesseract"] == "9"

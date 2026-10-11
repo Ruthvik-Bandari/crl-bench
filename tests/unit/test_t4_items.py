@@ -35,8 +35,6 @@ from crl_bench.schemas import (
     RunRecord,
     Task,
 )
-from tests.unit.test_contexts_cli import QUOTE
-from tests.unit.test_execute import store_and_bundle  # noqa: F401  (fixture)
 
 CLOSED = "t4_remediation_closed.v1"
 RAG = "t4_remediation_rag.v1"
@@ -121,12 +119,13 @@ def test_model_items_skip_letters_without_an_ok_t1() -> None:
 
 
 def test_context_item_adds_requests_and_keeps_the_base_params(
-    store_and_bundle: tuple[ChunkStore, Any],  # noqa: F811
+    store_and_bundle: tuple[ChunkStore, Any],
+    bundle_quote: str,
 ) -> None:
     cs, bundle = store_and_bundle
     reqs = ["Submit the report."]
-    base = context_item(bundle, QUOTE, cs)
-    item = remediation_context_item(bundle, QUOTE, reqs, cs)
+    base = context_item(bundle, bundle_quote, cs)
+    item = remediation_context_item(bundle, bundle_quote, reqs, cs)
     assert item.item_id == base.item_id
     assert item.condition is base.condition
     assert item.fields[REQUESTS_FIELD] == "[0] Submit the report."
@@ -137,7 +136,7 @@ def test_context_item_adds_requests_and_keeps_the_base_params(
         "context_input_sha256": bundle.input_sha256,
         "requests_sha256": sha256_text(canonical_json(reqs)),
     }
-    other = remediation_context_item(bundle, QUOTE, ["Another."], cs)
+    other = remediation_context_item(bundle, bundle_quote, ["Another."], cs)
     assert other.key_params["requests_sha256"] != item.key_params["requests_sha256"]
     out = render(load_prompt(RAG), **item.fields)
     assert out.count("<fda_requests>") == 1
@@ -145,11 +144,12 @@ def test_context_item_adds_requests_and_keeps_the_base_params(
 
 
 def test_context_item_refuses_a_tampered_bundle_through_context_item(
-    store_and_bundle: tuple[ChunkStore, Any],  # noqa: F811
+    store_and_bundle: tuple[ChunkStore, Any],
+    bundle_quote: str,
 ) -> None:
     cs, bundle = store_and_bundle
     tampered = bundle.model_copy(update={"input_sha256": "f" * 64})
     with pytest.raises(ValueError, match="input_sha256"):
-        remediation_context_item(tampered, QUOTE, [], cs)
+        remediation_context_item(tampered, bundle_quote, [], cs)
     with pytest.raises(ValueError, match="not the one this bundle"):
         remediation_context_item(bundle, "another quote entirely", [], cs)

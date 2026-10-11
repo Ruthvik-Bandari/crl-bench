@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -18,6 +19,7 @@ from crl_bench.references.resolve import (
     load_catalogs,
     normalize_title,
 )
+from crl_bench.retrieval import ChunkStore
 from crl_bench.schemas import GuidanceRecord
 
 REPO = Path(__file__).resolve().parent.parent
@@ -121,3 +123,90 @@ if __name__ == "__main__":
 def real_catalogs() -> Catalogs:
     """Every committed catalog, loaded offline from ``data/manifests`` and ``data/catalogs``."""
     return load_catalogs(MANIFESTS, REPO / "data" / "catalogs")
+
+
+BUNDLE_QUOTE = (
+    "FDA may refuse to approve an NDA lacking adequate stability data for the drug product."
+)
+
+
+@pytest.fixture(scope="module")
+def bundle_quote() -> str:
+    """The deficiency quote ``store_and_bundle``'s bundle was built from."""
+    return BUNDLE_QUOTE
+
+
+@pytest.fixture(scope="module")
+def store_and_bundle() -> tuple[ChunkStore, Any]:
+    """A 31-document chunk store and the frozen RETRIEVAL bundle for ``bundle_quote``."""
+    from datetime import date
+
+    from crl_bench.corpus.chunk import ChunkWithText
+    from crl_bench.evaluation.retrieval_eval import LetterMeta
+    from crl_bench.hashing import sha256_text
+    from crl_bench.retrieval import BM25Retriever
+    from crl_bench.runs.contexts import build_bundles
+    from crl_bench.runs.runner import gold_items
+    from crl_bench.schemas import (
+        Category,
+        CharSpan,
+        CitationStatus,
+        Condition,
+        CorpusDoc,
+        GoldDeficiency,
+        GoldLetter,
+        GoldReference,
+        RetrievalConfig,
+    )
+
+    sha = "a" * 64
+
+    def doc(doc_id: str, **kw: Any) -> CorpusDoc:
+        base: dict[str, Any] = {
+            "doc_id": doc_id, "kind": "cfr", "source_id": "314.50", "version": "2020-01-01",
+            "target_ids": ["21 CFR 314.50"], "title": "t", "url": "https://example.test/x",
+            "source_sha256": sha, "valid_from": date(2000, 1, 1),
+            "valid_from_source": "ecfr_version", "valid_to": None, "pages": None,
+            "text_sha256": sha, "chunk_count": 1, "extractor": "test",
+        }  # fmt: skip
+        return CorpusDoc.model_validate({**base, **kw})
+
+    def chunk(doc_id: str, text: str) -> ChunkWithText:
+        return ChunkWithText.model_validate(
+            {
+                "chunk_id": f"{doc_id}#body#0", "doc_id": doc_id, "section_path": "body",
+                "chunk_index": 0, "start": 0, "end": len(text),
+                "approx_tokens": max(1, len(text) // 4), "text_sha256": sha256_text(text),
+                "text": text,
+            }
+        )  # fmt: skip
+
+    docs = [doc("cfr-314.50-v2020")]
+    chunks = [chunk("cfr-314.50-v2020", "FDA may refuse to approve an NDA lacking adequate data")]
+    for i in range(30):
+        name = f"g-fill{i:02d}"
+        docs.append(
+            doc(name, kind="fda_guidance", source_id=name, target_ids=[name],
+                valid_from=None, valid_from_source="catalog_issue_date")
+        )  # fmt: skip
+        chunks.append(chunk(name, f"stability approve data product t{i}"))
+    cs = ChunkStore.from_rows(docs, chunks, RetrievalConfig().pit)
+    ref = GoldReference(
+        text="21 CFR 314.50", source="named_in_letter", origin="annotator_added",
+        status=CitationStatus.RESOLVED, targets=["21 CFR 314.50"],
+    )  # fmt: skip
+    gold = GoldLetter(
+        letter_id="L1", text_sha256=sha, annotator="A1",
+        deficiencies=[
+            GoldDeficiency(
+                span=CharSpan(start=0, end=len(BUNDLE_QUOTE)), quote=BUNDLE_QUOTE,
+                primary_category=Category.PRODUCT_QUALITY, unreadable=False, references=[ref],
+            )
+        ],
+    )  # fmt: skip
+    (bundle,) = build_bundles(
+        gold_items([gold]), Condition.RETRIEVAL, golds=[gold], cfg=RetrievalConfig(), store=cs,
+        retriever=BM25Retriever(cs, RetrievalConfig()), corpus_version="v1",
+        letter_meta={"L1": LetterMeta(on=date(2022, 6, 1), family_id="f")},
+    )  # fmt: skip
+    return cs, bundle

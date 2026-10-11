@@ -5,19 +5,17 @@ from __future__ import annotations
 import json
 import re
 from contextlib import nullcontext
-from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from crl_bench.corpus.chunk import INDEX_VIEW_VERSION
-from crl_bench.evaluation.retrieval_eval import LetterMeta
 from crl_bench.pilot import load_letter_texts
 from crl_bench.providers.base import ChatRequest, ChatResponse, ProviderError
 from crl_bench.providers.config import ModelConfig
-from crl_bench.retrieval import BM25Retriever, ChunkStore
-from crl_bench.runs.contexts import LoadedContexts, build_bundles
+from crl_bench.retrieval import ChunkStore
+from crl_bench.runs.contexts import LoadedContexts
 from crl_bench.runs.execute import (
     Budget,
     ExecuteError,
@@ -26,11 +24,11 @@ from crl_bench.runs.execute import (
     plan_from_cache,
     write_reports,
 )
-from crl_bench.runs.runner import context_item, gold_items
+from crl_bench.runs.runner import context_item
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, RetrievalConfig, RunMatrix
+from crl_bench.schemas import Condition, RunMatrix
 from tests.unit.test_annotation_tasks import _repo
-from tests.unit.test_contexts_cli import QUOTE, _chunk, _doc, _gold
+from tests.unit.test_contexts_cli import QUOTE, _gold
 
 VERSION = "fake:1b@sha256:abc123abc123"
 MARKER = "ZZ-QUOTE-TEXT-ZZ"
@@ -190,27 +188,6 @@ def test_budget_stop_fires_before_the_next_item(tmp_path: Path) -> None:
 
 
 # --- contexts at run time ---------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def store_and_bundle() -> tuple[ChunkStore, Any]:
-    docs = [_doc("cfr-314.50-v2020")]
-    chunks = [_chunk("cfr-314.50-v2020", "FDA may refuse to approve an NDA lacking adequate data")]
-    for i in range(30):
-        name = f"g-fill{i:02d}"
-        docs.append(
-            _doc(name, kind="fda_guidance", source_id=name, target_ids=[name],
-                 valid_from=None, valid_from_source="catalog_issue_date")
-        )  # fmt: skip
-        chunks.append(_chunk(name, f"stability approve data product t{i}"))
-    cs = ChunkStore.from_rows(docs, chunks, RetrievalConfig().pit)
-    golds = [_gold("L1", QUOTE)]
-    (bundle,) = build_bundles(
-        gold_items(golds), Condition.RETRIEVAL, golds=golds, cfg=RetrievalConfig(), store=cs,
-        retriever=BM25Retriever(cs, RetrievalConfig()), corpus_version="v1",
-        letter_meta={"L1": LetterMeta(on=date(2022, 6, 1), family_id="f")},
-    )  # fmt: skip
-    return cs, bundle
 
 
 def _rag_matrix() -> RunMatrix:

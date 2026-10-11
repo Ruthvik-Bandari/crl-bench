@@ -3,7 +3,7 @@
 #
 # Submit (from the repository root):
 #   sbatch --export=ALL,MODEL=Qwen/Qwen3-8B,REVISION=<HF_COMMIT_SHA>,MODEL_ALIAS=vllm-qwen3-8b,\
-#   CMD='uv run crl-bench pilot --model vllm-qwen3-8b' scripts/slurm/vllm_serve_and_run.sbatch
+#   CMD='uv run crl-bench run --matrix dev --models vllm-qwen3-8b' scripts/slurm/vllm_serve_and_run.sbatch
 # See docs/HPC.md. Every <PLACEHOLDER> below is a site value you must replace.
 #
 # SECURITY: CMD is trusted shell code. It is run with `bash -c` as you; never build it from

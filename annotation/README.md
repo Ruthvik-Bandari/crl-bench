@@ -82,6 +82,12 @@ git-ignored (`annotation/exports/`); do not commit them.
   `corpus fetch` and `corpus build`, `crl-bench corpus verify` (committed manifests and public sources only;
   see `docs/RETRIEVAL.md`). He does not run `crl-bench retrieval eval` before the freeze: it reads dev gold
   and letter text and writes into `reports/`.
+- PR 7 (full runs) adds more places Anish does not open before the freeze tag: `data/contexts/` (test and `#g`
+  bundles), `reports/run-*`, `reports/score-*`, `reports/baselines-*` and `runs/reports/`. He does not run
+  `crl-bench retrieval contexts`, `crl-bench run` without `--dry-run`, or any `crl-bench score` command. He may
+  run `make verify` (it includes the golden-file test, whose fixtures under `tests/fixtures/golden/` are
+  synthetic and may be opened), `crl-bench run --matrix smoke-dev --dry-run --runs-dir "$(mktemp -d)"` and
+  `crl-bench run --matrix test --dry-run` (which must refuse). See `docs/RUNS.md`.
 
 ## 6. Main round → agreement → adjudication → freeze → score
 
@@ -188,5 +194,5 @@ uv run crl-bench score --gold v1 --split test --model ollama-crl-qwen2.5-14b-16k
 `--split dev` gives a report labelled "DEV, not a headline result". The scorer reads the cached
 runs in `runs/cache`, keeps only records that match the current gold's inputs (it prints
 `excluded stale records: N`), and refuses mixed model versions, parameter sets or output schemas.
-No CLI yet runs T1 on test letters or T2/T3 on gold-input `#g` items (the full-runs PR adds
-`crl-bench run`); until then `crl-bench score` is exercised on synthetic records only.
+`crl-bench run` (PR 7) produces the records: T1 and T2/T3 for a matrix; see `docs/RUNS.md`. A dev score can use an
+unfrozen dev gold file (`--dev-gold`); a test score needs the frozen gold and its tag `gold-v1`.

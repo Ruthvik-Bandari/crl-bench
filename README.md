@@ -75,9 +75,10 @@ guidance PDFs in `data/corpus-inputs/`.
 | `retrieval index --check-sample N` | after build + embeddings | model on first use | `[dense]` | not timed |
 | `retrieval eval --retrievers bm25` | after build + dev gold | no | no | BM25 built at load, about 5 s |
 | `retrieval eval` (dense, hybrid) | after index or published embeddings | no | `[dense]` (query encoding) | not timed |
+| `retrieval contexts --matrix <name>` (PR 7) | after build (+ embeddings for hybrid/dense; BM25 needs none) | no | `[dense]` for dense/hybrid | smoke: 49 `#d` items in about 15 s (hybrid) |
 
-`retrieval eval` without dev gold prints `M1: NOT EVALUATED` and exits 0. There is no
-`retrieval contexts` command yet (the full-runs PR adds it, D-017 open items). Install the extra with
+`retrieval eval` without dev gold prints `M1: NOT EVALUATED` and exits 0. `retrieval contexts` (PR 7, D-018) freezes the
+per-item passages a run uses (see "Full runs" below). Install the extra with
 `uv sync --locked --extra dense`; `make verify` and CI run without it. A pilot re-run is not byte-reproducible across Ollama/llama.cpp builds or hardware, even with the
 same model digest and seed; each run record stores the full digest, the server version and the
 code commit so a difference can be traced. A warm-cache re-render is byte-identical.
@@ -125,9 +126,8 @@ Re-running with a warm cache makes no model calls and rewrites a byte-identical 
 cached runs against frozen gold with `crl-bench score --gold v1 --split test --model <alias> --out
 reports/score-<tag>.md` (see `annotation/README.md` section 6; T1 uses `t1_match`: quotes are
 located in the letter, matched one-to-one by character IoU >= 0.5 with a 3x length bound each way,
-page furniture ignored, per codebook E4). No CLI yet runs T1 on test letters or T2/T3 on gold-input
-`#g` items (the full-runs PR adds `crl-bench run`), so `crl-bench score` is tested on synthetic
-records only. Tests that call
+page furniture ignored, per codebook E4). `crl-bench run` (below) runs T1 and the T2/T3 items for a
+named matrix. Tests that call
 a real model carry `@pytest.mark.live` and run only with `CRL_BENCH_LIVE=1`.
 
 ### Reproduce the pilot tables on a clean clone (no Ollama, no letter text)
@@ -153,6 +153,26 @@ no provider is contacted; it refuses and names the missing items if the cache is
 [--t1-prompt ...]` lists expected (item, trial) runs with no usable cached record, counts them by
 reason (`absent`, `error`) and writes `runs/missing-<model>-t1vN.csv` (git-ignored). The raw cache
 is not in git; see "Publishing the raw cache" in [`docs/HPC.md`](docs/HPC.md).
+
+### Full runs (PR 7, D-018, [`docs/RUNS.md`](docs/RUNS.md))
+
+A run is a named matrix in `configs/runs.yaml` (`smoke-dev`, `dev`, `test`). Nothing below touches the
+network except a model call, and nothing runs on the test split before the gold is frozen and tagged.
+
+```bash
+uv run crl-bench run --matrix smoke-dev --dry-run          # plan only: no network, no provider; works on a clean clone
+uv run crl-bench retrieval contexts --matrix smoke-dev --condition retrieval   # freeze the passages (BM25/hybrid)
+uv run crl-bench run --matrix smoke-dev                    # run (local Ollama); resumes from runs/cache
+uv run crl-bench run --matrix smoke-dev --offline          # re-render the report from the cache: 0 calls
+uv run crl-bench score --split dev --dev-gold <file> --model <alias> --out reports/score-dev-<alias>.md
+uv run crl-bench score baseline --split dev --dev-gold <file> --out reports/baselines-v1-dev.md
+uv run crl-bench score gold-free --gold v1 --model <alias> --out runs/reports/gold-free-<alias>.md   # test gate
+```
+
+A billed model is refused unless `--allow-paid` and `--budget-usd` are given and its key and prices
+are set. The smoke on the 10 dev pilot letters (3 trials, the 16k Ollama model, $0) is recorded in
+D-018; its text-free report is `reports/run-smoke-dev-ollama-crl-qwen2.5-14b-16k.md`. The golden-file
+regression (`tests/fixtures/golden/`, synthetic letters, recorded responses) runs in `make verify`.
 
 ### T2/T3 item ids
 

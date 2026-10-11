@@ -83,10 +83,11 @@ HF_HOME=$SCRATCH/hf huggingface-cli download <HF_MODEL_ID> --revision <HF_COMMIT
 
 ```bash
 sbatch --export=ALL,MODEL=<HF_MODEL_ID>,REVISION=<HF_COMMIT_SHA>,MODEL_ALIAS=<ALIAS>,HF_HUB_OFFLINE=1,\
-CMD='uv run crl-bench pilot --model <ALIAS>' scripts/slurm/vllm_serve_and_run.sbatch
+CMD='uv run crl-bench run --matrix dev --models <ALIAS>' scripts/slurm/vllm_serve_and_run.sbatch
 ```
 
-Required variables: `MODEL_ALIAS`, `CMD`. Optional: `MODEL`, `REVISION` (cross-checked against
+The `dev` matrix (and later `test`, once the gold is frozen and tagged) needs the frozen contexts and gold on the
+cluster; `docs/RUNS.md` lists what to copy. Required variables: `MODEL_ALIAS`, `CMD`. Optional: `MODEL`, `REVISION` (cross-checked against
 `models.yaml`, see section 4), `PORT` (8000), `READY_POLL_S` (2),
 `APPTAINER_IMAGE` (`$SCRATCH/vllm-openai.sif`), `READY_TIMEOUT_S` (900), `VLLM_ARGS` (extra
 `vllm serve` flags, split on whitespace without globbing), `HF_HOME` (`$SCRATCH/hf`), `WORKDIR` (`$SCRATCH/work/<jobid>`), `PYTHON`.
@@ -152,7 +153,7 @@ GNU tar is required (`--sort`, `--owner` and `--mtime` are not in macOS bsdtar):
 `brew install gnu-tar` and use `gtar` in place of `tar` below. `sha256sum` is `shasum -a 256` on macOS.
 
 ```bash
-# from the repo root, after `crl-bench runs missing ...` reports nothing missing
+# from the repo root, after `crl-bench run --matrix <name> --dry-run` (or `crl-bench runs missing ...`) reports nothing missing
 tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
     -czf crl-bench-cache-<export>-<model>.tar.gz runs/cache runs/ledger
 sha256sum crl-bench-cache-<export>-<model>.tar.gz > crl-bench-cache-<export>-<model>.sha256

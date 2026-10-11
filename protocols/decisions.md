@@ -632,15 +632,15 @@ headline number; the module docstring states the same rules.
    its tag.
 
 **Open items** (known, deliberately not done in PR 5):
-- Gold-free citation validity on test-unannotated letters (D-016 item 6) is not implemented in
+- **Resolved in PR 7 (D-018).** Gold-free citation validity on test-unannotated letters (D-016 item 6) was not implemented in
   PR 5. (PR 7 adds `crl-bench score gold-free`: schema health, citation status per kind, the
   nonexistent-citation lower bound, closed-book fabricated ids and the retrieval in-context id rate,
   on the `#d` records of the unannotated test letters; C2-gated, and a gold-sample letter among the
   records is a hard error.)
-- No CLI yet runs T1 on test letters or T2/T3 on gold-input `#g` items (`runner.gold_items` has
-  no caller); the full-runs PR adds `crl-bench run`. `crl-bench score` is tested on synthetic
-  records only.
-- T1 prompt v3 should fix the ambiguous "end the quote before one" wording, raised in the codebook
+- **Resolved in PR 7 (D-018).** No CLI yet ran T1 on test letters or T2/T3 on gold-input `#g` items (`runner.gold_items` had
+  no caller); PR 7 adds `crl-bench run`. `crl-bench score` was tested on synthetic
+  records only (it now also scores real smoke-run records; the golden fixture covers both).
+- **Still open (D-018 open items).** T1 prompt v3 should fix the ambiguous "end the quote before one" wording, raised in the codebook
   review (the codebook and the prompt must keep the same unit rule, D-015 item 8).
 - The stricter parts-based tier-3 IoU drops 2 of 32 window-gold matches in the `t1_match` checks
   on real tier-3 quotes (accepted: a tier-3 match is scored on its matched pieces, not the text
@@ -832,12 +832,129 @@ The runbook is `docs/RETRIEVAL.md`.
     is in item 9. Pilot closed-book outputs are unchanged: `pilot --offline` for T1 prompts v1 and v2 makes 0 calls and changes no file.
 
 **Open items** (known, deliberately not done in PR 6):
-- `crl-bench retrieval contexts` (writing RETRIEVAL/ORACLE bundles to `data/manifests/contexts-*.jsonl`) is not implemented; `write_contexts` and the context builders exist
+- **Resolved in PR 7 (D-018).** `crl-bench retrieval contexts` (writing RETRIEVAL/ORACLE bundles; C1 sets the locations: only dev `#d` bundles under `data/manifests/contexts/`, the rest git-ignored under `data/contexts/`) was not implemented; `write_contexts` and the context builders exist
   as library code. It belongs to the full-runs PR (with `crl-bench run`).
-- The guard that an ORACLE bundle for test items is built only from frozen gold (`load_gold(v, "test")`) and written git-ignored until the freeze commit belongs to the full-runs PR.
-- Corpus v2 at the gold freeze adds every guidance target referenced by dev or test gold: `select_documents(..., gold_targets=)` exists, but `corpus fetch` has no option that passes them yet (see `data/gold/README.md`).
+- **Resolved in PR 7 (D-018).** The guard that an ORACLE bundle for test items is built only from frozen gold (`load_gold(v, "test")`) and written git-ignored until the freeze commit belongs to the full-runs PR.
+- **Still open (D-018 open items, C12).** Corpus v2 at the gold freeze adds every guidance target referenced by dev or test gold: `select_documents(..., gold_targets=)` exists, but `corpus fetch` has no option that passes them yet (see `data/gold/README.md`).
 - Partially line-numbered documents, and the current-version-only guidance (item 3), are known limitations.
 - The published-embeddings release (item 2) and its `--check-sample` acceptance are not done; `--check-sample` prints min cosine and top-8 overlap and does not itself enforce a threshold.
-- `INDEX_VIEW_VERSION` (R7) is not yet part of a context bundle's `config_sha256` or the report headers; dense is pinned by `index_texts_sha256` and run caching keys on the rendered passages, so this is a provenance gap only. The full-runs PR adds it when bundles are written.
+- **Resolved in PR 7 (D-018).** `INDEX_VIEW_VERSION` (R7) was not yet part of a context bundle's `config_sha256` or the report headers; dense is pinned by `index_texts_sha256` and run caching keys on the rendered passages, so this is a provenance gap only. The full-runs PR adds it when bundles are written.
 - The reranker (disabled until after M1) scores the plain view, not the index view; decide when rerank is enabled.
 - The not-evaluated M1 report prints a vacuous strict-PIT line; it disappears once dev gold exists.
+
+
+### D-018 · 2026-10-11 · adopted: Full runs: run matrices, condition contexts, resumable executor, score wiring, baselines, golden fixture
+PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2.5-14b-16k.md` and the evidence in
+`.superpowers/sdd/2026-10-11-pr7-runs/smoke-evidence/` (`run1.out`, `run2.out`, `start1.txt`, `end2.txt`, `report-online.sha`), `plan` =
+`docs/plans/2026-10-11-pr7-runs.md`. The runbook is `docs/RUNS.md`.
+
+1. **Matrix semantics** (`configs/runs.yaml`, `crl_bench.runs.matrix`). A `RunMatrix` names a split, a letter set, the tasks, the T2 inputs,
+   the conditions, the models, the trials and the prompts. `T2` is the one T2+T3 call (D-015). T1 is always closed-book (its call has no
+   context); the conditions apply to T2. `t23_inputs`: `gold` runs the `<letter>#g<idx>` items of frozen or dev gold, `model` runs the
+   `<letter>#d<idx>` items of the model's own first-trial T1 output (`runner.model_items`). ORACLE runs on `#g` only (C13); RETRIEVAL on `#g`
+   and `#d`. The validator refuses T4 ("no T4 prompt, gold or verifier: PR 7 scope, D-018"), ORACLE with model inputs only, a test split with
+   `pilot`, `gold` or `all`, a dev split with `sample` or `unannotated`, RETRIEVAL or ORACLE without a corpus, and `letters: all` without
+   `--allow-unannotated-dev` (C3). Three matrices exist: `smoke-dev` (10 pilot letters, T1 and T2, model inputs, closed-book and
+   retrieval, the 16k model, 3 trials, corpus v1), `dev` (gold and model inputs, all three conditions, the 32k model) and `test` (sample
+   letters, gold v1, corpus v2, the 32k model; refused until C2 holds). `plan_matrix` lists the cells (T1: letter x trial; `#g` from
+   `gold_items`; `#d` from the cached T1 trial 0) and which the cache holds. A cell is matched on item, task, condition, model, trial, model
+   version, prompt sha and, when it can be computed, the input sha256 (T1 from the letter text; closed-book from the item fields; RAG from
+   `bundle.input_sha256`) and the key params `corpus_version`, `retrieval_config_sha256` and `index_view_version` (`ExpectedRun.params`).
+   A record of other inputs is **stale**: it reads as absent, is excluded and counted, and a new key is written, never an overwrite. Where
+   the letter text is missing (a clean clone) T1 inputs are "unchecked" and the output says so. `crl-bench run --matrix <m> --dry-run` makes
+   no network call and constructs no provider; `--offline` renders the report from the cache alone; a run resumes from the cache and
+   makes exactly the missing calls; an `error` is retried, a cached `format_failure` is not; a budget is checked before every item.
+   The dry-run bounds the unknown `#d` T2 calls with `ASSUMED_MAX_DEFICIENCIES = 25` per letter (observed maximum 12 in the pilot; measure
+   it, see the open items). `LedgerEntry` gained optional `item_id`, `condition` and `trial_id` so the report can tell a cell that was
+   attempted from one never tried; failed provider calls are not ledgered (D-015 item 5), only completed calls.
+2. **Rulings C1 to C14** (as ruled by the controller; the plan holds the reasoning).
+   - **C1, bundle locations (amended).** Bundles are text-free, but `#g` ids and query shas reveal A1's segmentation counts. Every `#g`
+     bundle and every test bundle goes to git-ignored `data/contexts/`. Only **dev `#d` bundles** are committed, under
+     `data/manifests/contexts/contexts-<corpus>-<condition>-dev-d-<model>.jsonl` with a `.meta.json` sidecar. The freeze commit force-adds
+     the `#g` bundles for frozen gold next to `data/gold/`. `contexts_path` asserts through `git check-ignore` (injectable) that every
+     non-committed path is ignored.
+   - **C2, test gate.** Every test operation needs `load_gold(v, "test")` **and** the tag `gold-<v>`, and has no override flag. The inputs
+     (`--gold-dir`, `--manifest-dir`, `--export`) must stay at their defaults for a test split (`require_default_split_inputs`).
+   - **C3, dev letter set before the freeze:** `pilot | gold` only; `all` is refused unless `--allow-unannotated-dev` is given.
+   - **C4:** 3 trials, temperature 0.7, seed 0; the smoke uses 3 trials.
+   - **C5:** the smoke uses `ollama-crl-qwen2.5-14b-16k`; full runs use the 32k alias; hosted models wait for Week 4.
+   - **C6:** the T3 baselines are BM25, dense and hybrid (reference); each offers the first 3 distinct documents' `target_ids` and is scored
+     with the same Hit@k rows. A T2 majority-class baseline comes from dev gold.
+   - **C7:** support of a citation is deferred to the verifier.
+   - **C8:** the CLI refuses any non-local model unless `--allow-paid` is given, its key resolves and both prices are set; `--budget-usd`
+     is required with it. "Remote with no key or prices" is refused as unknown billing. An HPC vLLM through an ssh tunnel on localhost
+     counts as local. A set environment variable unlocks nothing without `--allow-paid`.
+   - **C9:** `ContextBundle.input_sha256` and `--verify-contexts` (the run item's input hash is recomputed from the corpus text; a tampered
+     bundle refuses).
+   - **C10:** T1 prompt v3 is not in this PR; it is a pre-freeze decision (open items).
+   - **C11:** `INDEX_VIEW_VERSION` goes in the bundle meta, the run report header and the run key params (`index_view_version`); it is not
+     added to `config_sha256`.
+   - **C12:** corpus v2 is deferred to the freeze PR; the test matrix names `corpus: v2` and refuses while it is absent.
+   - **C13:** ORACLE runs on `#g` only; RETRIEVAL on `#g` and `#d`.
+   - **C14:** the Inspect AI spike is not adopted. `docs/BUILD_PLAN.md` adopts it "only if it saves work"; the runner, trial-aware cache,
+     ledger, report and scorer built in this PR already cover what the spike was meant to provide, so adopting it now would save none
+     and would split the provenance (run keys, ledger, frozen contexts) across two systems.
+3. **Contexts** (`crl-bench retrieval contexts`, `crl_bench.runs.contexts`). One bundles file per (corpus, condition, split, `g|d`[, model])
+   with a `ContextsMeta` sidecar: corpus, chunk and docs manifest shas, the dense index meta sha, `index_view_version`, retriever,
+   `retrieval_config_sha256` and the config file sha, condition, split, inputs, model, `items_source`
+   (`t1-cache:<model>@<version>` for `#d`), item count and the bundles sha256. The meta freezes the file: identical bytes are a no-op;
+   different bytes refuse ("delete the meta to re-freeze deliberately"). `read_bundles` refuses a bundle whose corpus version or config
+   sha disagrees with its meta. A `#d` file is used only when its `items_source` matches this model's T1 cache at this model version, and
+   the executor refuses when the frozen `#d` ids differ from the current T1 trial-0 deficiencies. `context_item` recomputes `input_sha256`
+   and refuses a bundle whose hash differs, and it adds `index_view_version` (checked against the code's `INDEX_VIEW_VERSION`) to the run
+   key params for RETRIEVAL and ORACLE items. Three trials give three cache keys in every condition (`trial_id` is reserved and the
+   per-trial seed is in the params); no existing record was invalidated (the cache held no retrieval or oracle record).
+4. **Scorer.** Fix: T1 was selected and expected under the scored condition although T1 is always closed-book; T1 is now selected and
+   expected under CLOSED_BOOK in every condition and the header says so. `--condition retrieval|oracle --contexts <file>` scores the `#g`
+   items that have a bundle; a record counts only when its input hash is the bundle's and its params match the contexts meta, else it is
+   stale (counted). A bundle built from another quote than the gold's now is stale ("quote changed"). `--dev-gold` (dev only, through
+   `load_dev_gold`) scores against an unfrozen dev file; `--headline` stays refused for dev; a dev-gold file holding a test letter
+   refuses; a test score needs the frozen gold, its tag and default inputs. RAG citation metrics (C7; sample-level, each with a family
+   cluster-bootstrap CI and its eligible-sample count; D-016 item 8): the in-context id rate, the share of citing samples with an
+   out-of-context id, the gold-passage citation rate and, for ORACLE, the inserted-gold citation rate. **Statutes:** the gold-passage metric
+   and the ORACLE flag check use `corpus_gold_targets` (counted references, statutes dropped), whereas T3 Hit@k uses `gold_targets`, which
+   keeps statute targets. A statute-only gold deficiency is therefore unreachable for models and baselines alike (corpus v1 has no
+   statute documents); this is a known limit, not a bug.
+5. **Baselines** (C6; `crl-bench score baseline`). Each retriever searches the quote on the letter date (point in time is the retriever's),
+   takes the first 3 distinct documents and offers their `target_ids`, one citation per document in rank order; it uses no condition
+   passages and no model. Every corpus v1 document has exactly one target (496 CFR, 84 ICH, 1,133 guidance), so a document is a citation.
+   Rows are the scorer's Hit@k rows (`t3_hit_lines`). The T2 majority class is the most common readable primary category of the dev gold
+   (ties to the first category by value) predicted for every readable item; for the test split it comes from the frozen dev gold of the same
+   version, else `NOT EVALUATED`. Dense and hybrid are skipped with the reason when the `[dense]` extra or the embeddings are missing.
+6. **Gold-free validity** (D-016 item 6; `crl-bench score gold-free`). On the `#d` records of a model on the unannotated test letters (test
+   letters minus the gold letters and the planned sample file's letters): schema health (first-attempt pass, format-failure and refusal
+   rates), citation status per kind, the nonexistent-citation rate as a lower bound with `H1_CAVEAT`, closed-book fabricated passage ids and,
+   for retrieval, the in-context id rate. No gold-dependent number. C2-gated; a gold-sample letter among the records is a hard error
+   (`SampleLetterError`); ORACLE refuses. T1 records are checked against the letter text when `data/interim` exists, else the report says
+   "T1 inputs unchecked".
+7. **Golden-file regression** (CI gate 4; `tests/fixtures/golden/`, `tests/unit/test_golden.py`). Three synthetic letters (one with a
+   `(b)(4)` marker, one with a prompt-injection line), hand-written gold and a 30-document synthetic corpus run the golden matrix (T1,
+   `#g` and `#d`, closed-book and retrieval, 2 trials) through the real executor, BM25 contexts, the run report and the scorer, with a
+   provider that replays `responses.jsonl` by the sha256 of each request. The report and the two score reports must equal the files in
+   `expected/` byte for byte, and a second pass makes 0 calls. A changed prompt or input fails with "no recorded response for <sha>; the
+   prompt or input changed: re-record". The 55 responses were recorded once from the local 16k model (`RecordingProvider`, append-only,
+   local only through `check_billing`, never under `runs/`). **One response is synthetic**: the 3rd T2 request is answered by a
+   hand-written invalid first answer (`"synthetic": true`), so the repair path is in the gate; its repair request and answer are a real
+   recording. The first recording attempt was discarded because that synthetic answer carried an implausible token count that the runner
+   flags as truncation, and the committed file is the second.
+8. **Smoke (Task 8; local Ollama, $0)** [`smoke`]. 10 dev pilot letters, 3 trials, `ollama-crl-qwen2.5-14b-16k`
+   (`crl-qwen2.5-14b-16k:latest@sha256:dce32098f420`), hybrid contexts (corpus v1, index view `index-2`). Planned new calls **265** = 11 (run 1,
+   interrupted by SIGINT, exit 130, in the middle of T1) + 254 (the resume, 9 T1 and 245 T2 calls, 2,697 s wall). Result:
+   - T1: 30 cells, 29 ok and 1 format_failure (3.3% parse failures, within the M3 threshold of 5%; the failure is `finish_reason=length`,
+     not repaired by design).
+   - T2 closed-book `#d`: 147 of 147 ok; 19 stale records (derived from T1 prompt v1; `#d` ids do not include the T1 prompt, so t1v1- and
+     t1v2-derived closed records share slots) were excluded by input hash.
+   - T2 retrieval `#d`: 147 of 147 ok (49 `#d` items, 49 bundles, committed under `data/manifests/contexts/`).
+   - Ledger latency p50 / p95: T1 38.43 / 177.93 s, closed-book T2 4.20 / 6.76 s, retrieval T2 8.57 / 24.80 s; cost 0.0000 USD.
+   - `run --matrix smoke-dev --offline` re-rendered the report with 0 provider calls, byte-identical (sha256 `9c13110012fa...`,
+     `report-online.sha`).
+   - The smoke is a pipeline check on development letters, not a result.
+9. **Open items** (known, deliberately not done in PR 7):
+   - T1 prompt v3 (C10) must fix the ambiguous quote-end wording before the freeze (D-016 open items; D-015 item 8).
+   - Corpus v2 at the gold freeze (C12): the `test` matrix stays refused until it exists and the freeze is tagged.
+   - A T3-only `max_tokens` budget: T2 and T3 share one call and one `task_max_tokens["T2"]`.
+   - The verifier and citation support (C7): no number says whether a cited passage supports the answer.
+   - T4: schema only; no prompt, gold, scorer or verifier.
+   - `ASSUMED_MAX_DEFICIENCIES = 25` is an assumption to measure on the full dev set (the pilot maximum is 12).
+   - Multi-target documents: corpus v1 has none, so a baseline's document-level Hit@k equals its citation-level one; revisit if corpus v2 adds any.
+   - The test split has no real run, score, baseline or gold-free report yet (nothing runs before C2 holds).

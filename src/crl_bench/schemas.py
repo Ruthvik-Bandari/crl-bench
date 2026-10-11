@@ -1086,3 +1086,38 @@ class ContextsMeta(_Model):
     items_source: NonEmptyStr  # e.g. "dev-gold:<file>", "gold:v1:test", "t1-cache:<model>@<ver>"
     n_items: int = Field(ge=0)
     bundles_sha256: Sha256  # sha256 of the bundles file bytes
+
+
+# --- Support verifier ---------------------------------------------------------------------
+
+
+class VerifierConfig(_Model):
+    """``configs/verifier.yaml``: the pinned support verifier (MiniCheck, C-4). Weights are
+    checked against ``weights_sha256`` before anything is loaded."""
+
+    model: NonEmptyStr
+    revision: GitSha
+    weights_sha256: Sha256
+    weights_file: NonEmptyStr
+    input_format: Literal["minicheck-ft5-v1"] = "minicheck-ft5-v1"
+    max_input_length: int = Field(default=2048, ge=1)
+    chunk_words: int = Field(default=500, ge=1)
+    dtype: Literal["float32"] = "float32"
+    batch: int = Field(default=8, ge=1)
+    device: NonEmptyStr = "auto"
+    threshold_grid_step: float = Field(default=0.01, gt=0, le=0.5)
+
+
+class SupportScoreRecord(_Model):
+    """One cached (premise, claim) support score. Text-free: shas only. ``n_chunks`` is the
+    number of 500-word windows the premise was scored in (the score is their max);
+    ``truncated`` is set by a verifier that had to cut its input."""
+
+    cache_key: Sha256
+    verifier_version: NonEmptyStr
+    config_sha256: Sha256
+    premise_sha256: Sha256
+    claim_sha256: Sha256
+    score: float = Field(ge=0.0, le=1.0)
+    n_chunks: int = Field(ge=1)
+    truncated: bool = False

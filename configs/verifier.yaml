@@ -1,0 +1,15 @@
+# The support verifier (C-4): MiniCheck-Flan-T5-Large, pinned. Weights are verified against
+# weights_sha256 before loading; there are no safetensors, so the weights_only rule applies.
+# Scoring-relevant fields (everything but batch, device and threshold_grid_step) are hashed into
+# every cached score.
+model: lytang/MiniCheck-Flan-T5-Large
+revision: 96eafd01cee2d16cf81aaa2fb226b14f422a37b3
+weights_sha256: 41291881e13c6235ed47149cec903bee9493e45d9d7325587a9fa2e266c526c0
+weights_file: pytorch_model.bin
+input_format: minicheck-ft5-v1
+max_input_length: 2048
+chunk_words: 500
+dtype: float32
+batch: 8
+device: auto
+threshold_grid_step: 0.01

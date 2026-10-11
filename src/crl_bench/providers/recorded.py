@@ -6,10 +6,10 @@ per-trial seed). A request nobody recorded raises ``RecordedMissError``: the pro
 changed, so the fixture must be re-recorded. It never calls a model and needs no network.
 
 ``RecordingProvider`` wraps a real (local) provider and appends what it returns. It never rewrites
-the file (``responses.jsonl`` is append-only; an existing file is refused), and the CLI below runs
-only under ``CRL_BENCH_LIVE=1`` for a model that ``check_billing`` calls local and unbilled:
-
-    CRL_BENCH_LIVE=1 python -m crl_bench.providers.recorded record --model <local alias>
+the file (``responses.jsonl`` is append-only; an existing non-empty file is refused with
+``RecordingExistsError``). The recording command lives with the golden fixture it records, in
+``tests/golden_record.py`` (``CRL_BENCH_LIVE=1 uv run python -m tests.golden_record --model
+<local alias>``): this module imports nothing from ``tests``.
 
 A line is ``{"request_sha256": ..., "response": {...}}`` and, for the one hand-written invalid
 first answer, ``"synthetic": true`` (its repair response is a real recording).
@@ -19,15 +19,17 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Any, Final
 
 from crl_bench.hashing import canonical_json, sha256_bytes, sha256_text
 from crl_bench.providers.base import ChatRequest, ChatResponse, Provider
 
-GOLDEN_DIR: Final = Path("tests/fixtures/golden")
 SYNTHETIC_INVALID: Final = '{"primary_category": "not_a_category"}'
+
+
+class RecordingExistsError(RuntimeError):
+    """``responses.jsonl`` already has recordings: it is append-only, record once."""
 
 
 class RecordedMissError(RuntimeError):
@@ -88,7 +90,7 @@ class RecordingProvider:
 
     def __init__(self, inner: Provider, path: Path, *, invalid_at: int | None = None) -> None:
         if path.exists() and path.stat().st_size:
-            raise RecordedMissError(
+            raise RecordingExistsError(
                 f"{path} already has recordings; it is append-only: record once"
             )
         self._inner = inner
@@ -133,46 +135,3 @@ class RecordingProvider:
         resp = self._inner.complete(req)
         self._append({"request_sha256": sha, "response": resp.model_dump()})
         return resp
-
-
-def _record(model: str, invalid_at: int | None) -> int:
-    if os.environ.get("CRL_BENCH_LIVE") != "1":
-        print("recording calls a real local model: set CRL_BENCH_LIVE=1", file=sys.stderr)
-        return 1
-    import tempfile
-    from contextlib import nullcontext
-
-    from crl_bench.providers.config import load_models
-    from crl_bench.providers.guard import check_billing
-    from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
-
-    cfg = load_models(Path("configs/models.yaml"))[model]
-    check_billing(cfg, allow_paid=False, budget_usd=None)  # local and unbilled only
-    from tests.golden_world import run_golden  # the same world the test replays
-
-    path = GOLDEN_DIR / "responses.jsonl"
-    with OpenAICompatibleProvider(cfg) as inner:
-        recording = RecordingProvider(inner, path, invalid_at=invalid_at)
-        with tempfile.TemporaryDirectory() as work:  # a throwaway cache, never runs/
-            run_golden(Path(work), lambda _alias: nullcontext(recording), progress=print)
-    print(f"recorded {sum(1 for _ in path.open())} responses in {path}")
-    return 0
-
-
-def main(argv: list[str]) -> int:
-    import argparse
-
-    p = argparse.ArgumentParser(prog="python -m crl_bench.providers.recorded")
-    sub = p.add_subparsers(dest="cmd", required=True)
-    rec = sub.add_parser("record", help="record the golden fixture from a local model")
-    rec.add_argument("--model", required=True, help="alias in configs/models.yaml (local only)")
-    rec.add_argument(
-        "--invalid-at", type=int, default=None,
-        help="1-based T2 request answered by a hand-written invalid response",
-    )  # fmt: skip
-    args = p.parse_args(argv)
-    return _record(args.model, args.invalid_at)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))

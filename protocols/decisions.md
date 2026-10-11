@@ -862,7 +862,8 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    `bundle.input_sha256`) and the key params `corpus_version`, `retrieval_config_sha256` and `index_view_version` (`ExpectedRun.params`).
    A record of other inputs is **stale**: it reads as absent, is excluded and counted, and a new key is written, never an overwrite. Where
    the letter text is missing (a clean clone) T1 inputs are "unchecked" and the output says so. `crl-bench run --matrix <m> --dry-run` makes
-   no network call and constructs no provider; `--offline` renders the report from the cache alone; a run resumes from the cache and
+   no network call and constructs no provider; `--offline` renders the report from the cache alone and refuses (one line, nothing written) when a model's version is unknown, a planned cell is absent or
+   an error, or a letter has no T1 trial 0; a run resumes from the cache and
    makes exactly the missing calls; an `error` is retried, a cached `format_failure` is not; a budget is checked before every item.
    The dry-run bounds the unknown `#d` T2 calls with `ASSUMED_MAX_DEFICIENCIES = 25` per letter (observed maximum 12 in the pilot; measure
    it, see the open items). `LedgerEntry` gained optional `item_id`, `condition` and `trial_id` so the report can tell a cell that was
@@ -872,7 +873,8 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
      bundle and every test bundle goes to git-ignored `data/contexts/`. Only **dev `#d` bundles** are committed, under
      `data/manifests/contexts/contexts-<corpus>-<condition>-dev-d-<model>.jsonl` with a `.meta.json` sidecar. The freeze commit force-adds
      the `#g` bundles for frozen gold next to `data/gold/`. `contexts_path` asserts through `git check-ignore` (injectable) that every
-     non-committed path is ignored.
+     non-committed path is ignored; a test-split report or `--out` (`run`, `score`, `score baseline`, `score gold-free`) is likewise refused unless
+     git ignores it (fail closed).
    - **C2, test gate.** Every test operation needs `load_gold(v, "test")` **and** the tag `gold-<v>`, and has no override flag. The inputs
      (`--gold-dir`, `--manifest-dir`, `--export`) must stay at their defaults for a test split (`require_default_split_inputs`).
    - **C3, dev letter set before the freeze:** `pilot | gold` only; `all` is refused unless `--allow-unannotated-dev` is given.
@@ -883,7 +885,8 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    - **C7:** support of a citation is deferred to the verifier.
    - **C8:** the CLI refuses any non-local model unless `--allow-paid` is given, its key resolves and both prices are set; `--budget-usd`
      is required with it. "Remote with no key or prices" is refused as unknown billing. An HPC vLLM through an ssh tunnel on localhost
-     counts as local. A set environment variable unlocks nothing without `--allow-paid`.
+     counts as local. A set environment variable unlocks nothing without `--allow-paid`. `crl-bench pilot` (the only other model-calling
+     command) is held to the same guard: local and unbilled only.
    - **C9:** `ContextBundle.input_sha256` and `--verify-contexts` (the run item's input hash is recomputed from the corpus text; a tampered
      bundle refuses).
    - **C10:** T1 prompt v3 is not in this PR; it is a pre-freeze decision (open items).
@@ -897,10 +900,14 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
 3. **Contexts** (`crl-bench retrieval contexts`, `crl_bench.runs.contexts`). One bundles file per (corpus, condition, split, `g|d`[, model])
    with a `ContextsMeta` sidecar: corpus, chunk and docs manifest shas, the dense index meta sha, `index_view_version`, retriever,
    `retrieval_config_sha256` and the config file sha, condition, split, inputs, model, `items_source`
-   (`t1-cache:<model>@<version>` for `#d`), item count and the bundles sha256. The meta freezes the file: identical bytes are a no-op;
+   (`t1-cache:<model>@<version>#t1prompt=<sha256 of the T1 prompt>` for `#d`), item count and the bundles sha256. The meta freezes the file: identical bytes are a no-op;
    different bytes refuse ("delete the meta to re-freeze deliberately"). `read_bundles` refuses a bundle whose corpus version or config
-   sha disagrees with its meta. A `#d` file is used only when its `items_source` matches this model's T1 cache at this model version, and
-   the executor refuses when the frozen `#d` ids differ from the current T1 trial-0 deficiencies. `context_item` recomputes `input_sha256`
+   sha disagrees with its meta. A `#d` file is used only when its `items_source` matches in full: this model's T1 cache at this model version under this T1 prompt (a new T1 prompt, C10,
+   makes the old file unusable), and a bundle built from another quote than the current one reads as "no bundle: quote changed" in the planner,
+   the offline report and gold-free (the scorer counts it stale, as above). The executor refuses when the frozen `#d` ids differ from the current T1
+   trial-0 deficiencies. `retrieval contexts` derives the `#d` items from the T1 records that match the letter text, as the planner does.
+   The committed smoke-dev `#d` meta was deliberately re-frozen in the final fix wave to this `items_source` format (the bundles file is byte-identical,
+   sha256 `46ec8762...`; the smoke report was re-rendered offline and only its provenance line changed). `context_item` recomputes `input_sha256`
    and refuses a bundle whose hash differs, and it adds `index_view_version` (checked against the code's `INDEX_VIEW_VERSION`) to the run
    key params for RETRIEVAL and ORACLE items. Three trials give three cache keys in every condition (`trial_id` is reserved and the
    per-trial seed is in the params); no existing record was invalidated (the cache held no retrieval or oracle record).
@@ -922,7 +929,7 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    (ties to the first category by value) predicted for every readable item; for the test split it comes from the frozen dev gold of the same
    version, else `NOT EVALUATED`. Dense and hybrid are skipped with the reason when the `[dense]` extra or the embeddings are missing.
 6. **Gold-free validity** (D-016 item 6; `crl-bench score gold-free`). On the `#d` records of a model on the unannotated test letters (test
-   letters minus the gold letters and the planned sample file's letters): schema health (first-attempt pass, format-failure and refusal
+   letters minus the gold letters and the planned sample file's letters; the same `unannotated_test_letters` definition serves the `unannotated` matrix letters): schema health (first-attempt pass, format-failure and refusal
    rates), citation status per kind, the nonexistent-citation rate as a lower bound with `H1_CAVEAT`, closed-book fabricated passage ids and,
    for retrieval, the in-context id rate. No gold-dependent number. C2-gated; a gold-sample letter among the records is a hard error
    (`SampleLetterError`); ORACLE refuses. T1 records are checked against the letter text when `data/interim` exists, else the report says
@@ -933,9 +940,11 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    provider that replays `responses.jsonl` by the sha256 of each request. The report and the two score reports must equal the files in
    `expected/` byte for byte, and a second pass makes 0 calls. A changed prompt or input fails with "no recorded response for <sha>; the
    prompt or input changed: re-record". The 55 responses were recorded once from the local 16k model (`RecordingProvider`, append-only,
-   local only through `check_billing`, never under `runs/`). **One response is synthetic**: the 3rd T2 request is answered by a
+   refusing a non-empty file with `RecordingExistsError`; the command is `CRL_BENCH_LIVE=1 uv run python -m tests.golden_record --model <alias>`,
+   which lives with the fixture and not in `src/`; local only through `check_billing`, never under `runs/`; the requests use the alias's
+   parameters: temperature 0.7, seed 0, `max_tokens` 4096 for T1 and 1024 for T2+T3, a JSON schema). **One response is synthetic**: the 3rd T2 request is answered by a
    hand-written invalid first answer (`"synthetic": true`), so the repair path is in the gate; its repair request and answer are a real
-   recording. The first recording attempt was discarded because that synthetic answer carried an implausible token count that the runner
+   recording. The synthetic line carries `latency_s` 0.0, which shifts the closed-book `#g` p50/p95 in the expected report slightly. The first recording attempt was discarded because that synthetic answer carried an implausible token count that the runner
    flags as truncation, and the committed file is the second.
 8. **Smoke (Task 8; local Ollama, $0)** [`smoke`]. 10 dev pilot letters, 3 trials, `ollama-crl-qwen2.5-14b-16k`
    (`crl-qwen2.5-14b-16k:latest@sha256:dce32098f420`), hybrid contexts (corpus v1, index view `index-2`). Planned new calls **265** = 11 (run 1,

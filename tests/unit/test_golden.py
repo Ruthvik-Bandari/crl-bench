@@ -80,3 +80,28 @@ def test_the_fixture_documents_its_one_synthetic_invalid_answer() -> None:
     assert "not_a_category" in synthetic[0]["response"]["text"]
     assert "synthetic" in (GOLDEN / "README.md").read_text("utf-8").lower()
     assert len({r["request_sha256"] for r in rows}) == len(rows)  # append-only, no duplicates
+
+
+def test_src_imports_nothing_from_tests() -> None:
+    import ast
+
+    root = Path(__file__).resolve().parents[2] / "src"
+    offenders = []
+    for path in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text("utf-8"))):
+            names = (
+                [a.name for a in node.names] if isinstance(node, ast.Import)
+                else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            )  # fmt: skip
+            if any(n == "tests" or n.startswith("tests.") for n in names):
+                offenders.append(f"{path.name}: {names}")
+    assert offenders == []
+
+
+def test_recording_refuses_a_non_empty_file(tmp_path: Path) -> None:
+    from crl_bench.providers.recorded import RecordingExistsError, RecordingProvider
+
+    existing = tmp_path / "responses.jsonl"
+    existing.write_text('{"x": 1}\n')
+    with pytest.raises(RecordingExistsError, match="append-only"):
+        RecordingProvider(RecordedProvider(RESPONSES), existing)

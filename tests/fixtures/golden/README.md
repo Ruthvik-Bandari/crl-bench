@@ -22,11 +22,17 @@ network call. A changed prompt or input changes a request, finds no recording, a
 change, re-record into an empty `responses.jsonl` and refresh the expected files:
 
     rm tests/fixtures/golden/responses.jsonl
-    CRL_BENCH_LIVE=1 python -m crl_bench.providers.recorded record \
+    CRL_BENCH_LIVE=1 uv run python -m tests.golden_record \
         --model ollama-crl-qwen2.5-14b-16k --invalid-at 3
     GOLDEN_UPDATE=1 pytest tests/unit/test_golden.py
 
-Recording is local-only (`check_billing` refuses any billed model) and never writes under `runs/`.
+Recording is local-only (`check_billing` refuses any billed model) and never writes under `runs/`. A non-empty
+`responses.jsonl` is refused (`RecordingExistsError`): it is append-only.
+
+The requests are built with the parameters of the local alias the fixture mirrors (`golden_cfg()` in
+`tests/golden_world.py`): temperature 0.7, seed 0 (effective seed = seed + trial), `max_tokens` 4096 for T1 and 1024
+for T2+T3, a JSON schema in the request (`supports_json_schema`), context window 16384. Changing any of them changes the
+request shas and needs a re-recording.
 
 ## One hand-written invalid answer
 
@@ -34,4 +40,5 @@ The repair path (invalid first answer, then one repair call) is part of the gate
 certain, the recording command answers the 3rd T2+T3 request with a hand-written invalid first
 response, marked `"synthetic": true` in `responses.jsonl`:
 `{"primary_category": "not_a_category"}`. The repair request that follows (it embeds that invalid
-text) and its answer are a real recording from the model. Every other line is a real response.
+text) and its answer are a real recording from the model. Every other line is a real response. The synthetic line carries `latency_s` 0.0, which shifts the closed-book `#g`
+p50/p95 in the expected run report slightly; it is not a measurement.

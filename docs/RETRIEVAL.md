@@ -115,7 +115,8 @@ and the scorer counts a record made from other passages as stale.
   under the git-ignored `data/contexts/`, and the command asserts through `git check-ignore` that it is ignored before writing.
 - ORACLE is built on `#g` items only; a `--model` with ORACLE refuses. Test needs the frozen gold and its tag, and default inputs.
 - BM25 needs no extra; dense and hybrid need `[dense]` and the embeddings (one line naming `uv sync --extra dense` otherwise).
-- A `#d` file is tied to the T1 cache it was made from (`items_source`); after T1 changes, rebuild it.
+- A `#d` file is tied to the T1 cache it was made from (`items_source` = model, version and the T1 prompt sha256); after T1 or its prompt changes,
+  rebuild it (delete the meta first). A bundle built from another quote than the current one reads as "no bundle: quote changed".
 
 ## How Anish verifies PR 6
 

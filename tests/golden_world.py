@@ -2,7 +2,7 @@
 
 ``run_golden`` drives the real code paths (``execute_matrix``, BM25 contexts through
 ``build_bundles``) with any provider: ``RecordedProvider`` in the test, ``RecordingProvider`` when
-the fixture is recorded (``python -m crl_bench.providers.recorded record``). Nothing here is real
+the fixture is recorded (``python -m tests.golden_record``). Nothing here is real
 letter text; see ``tests/fixtures/golden/README.md``.
 """
 

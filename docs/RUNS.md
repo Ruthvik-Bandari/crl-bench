@@ -26,7 +26,8 @@ Nothing touches the test split before step 1 is done: every test operation needs
 4. **Dry-run.** `uv run crl-bench run --matrix <name> --dry-run` (see "Reading the dry-run" below). No network, no provider.
 5. **Run.** `uv run crl-bench run --matrix <name>`. The model must be local, or `--allow-paid --budget-usd <X>` with its key and
    prices set. The report is `reports/run-<matrix>-<model>.md` (a test matrix writes to git-ignored `runs/reports/`).
-   `uv run crl-bench run --matrix <name> --offline` re-renders it from the cache with 0 calls.
+   `uv run crl-bench run --matrix <name> --offline` re-renders it from the cache with 0 calls; it refuses (one line, nothing
+   written) when the cache is incomplete: an unknown model version, an absent or error cell, or a letter without T1 trial 0.
 6. **Score.** Dev: `crl-bench score --split dev --dev-gold <file> --model <alias> --out reports/score-dev-<alias>.md`, with
    `--condition retrieval|oracle --contexts data/contexts/contexts-v1-<condition>-dev-g.jsonl` for the RAG conditions (add
    `--verify-contexts` to rebuild every bundle's input hash from the corpus text). Baselines:

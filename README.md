@@ -163,7 +163,7 @@ network except a model call, and nothing runs on the test split before the gold 
 uv run crl-bench run --matrix smoke-dev --dry-run          # plan only: no network, no provider; works on a clean clone
 uv run crl-bench retrieval contexts --matrix smoke-dev --condition retrieval   # freeze the passages (BM25/hybrid)
 uv run crl-bench run --matrix smoke-dev                    # run (local Ollama); resumes from runs/cache
-uv run crl-bench run --matrix smoke-dev --offline          # re-render the report from the cache: 0 calls
+uv run crl-bench run --matrix smoke-dev --offline          # re-render the report from the cache: 0 calls (refuses an incomplete cache)
 uv run crl-bench score --split dev --dev-gold <file> --model <alias> --out reports/score-dev-<alias>.md
 uv run crl-bench score baseline --split dev --dev-gold <file> --out reports/baselines-v1-dev.md
 uv run crl-bench score gold-free --gold v1 --model <alias> --out runs/reports/gold-free-<alias>.md   # test gate

@@ -49,3 +49,5 @@ annotation/gold/
 annotation/adjudication/
 # Verifier dev set packets (deficiency quotes, plans and passages); the label sheets are text-free
 annotation/verifier/
+# The audit key (audit id to run, model, condition) and the rater packets
+annotation/audit/

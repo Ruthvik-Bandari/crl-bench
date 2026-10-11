@@ -72,6 +72,22 @@ from crl_bench.evaluation.agreement import (
     render_agreement_report,
     render_disagreements,
 )
+from crl_bench.evaluation.audit import DEFAULT_DOUBLE as AUDIT_DOUBLE
+from crl_bench.evaluation.audit import DEFAULT_N as AUDIT_N
+from crl_bench.evaluation.audit import DEFAULT_SEED as AUDIT_SEED
+from crl_bench.evaluation.audit import AuditError
+from crl_bench.evaluation.audit import AuditKey as AuditKeyT
+from crl_bench.evaluation.audit import AuditManifest as AuditManifestT
+from crl_bench.evaluation.audit import key_path as audit_key_path
+from crl_bench.evaluation.audit import load_key as load_audit_key
+from crl_bench.evaluation.audit import load_manifest as load_audit_manifest
+from crl_bench.evaluation.audit import manifest_path as audit_manifest_path
+from crl_bench.evaluation.audit_run import AuditSource as AuditSourceT
+from crl_bench.evaluation.audit_run import load_audit_source
+from crl_bench.evaluation.audit_run import run_export as run_audit_export
+from crl_bench.evaluation.audit_run import run_import as run_audit_import
+from crl_bench.evaluation.audit_run import run_report as run_audit_report
+from crl_bench.evaluation.audit_run import run_sample as run_audit_sample
 from crl_bench.evaluation.baselines import run_baselines
 from crl_bench.evaluation.gold_free import run_gold_free
 from crl_bench.evaluation.pilot import write_gold_template
@@ -1497,6 +1513,149 @@ def _minicheck(cfg: VerifierConfig) -> Verifier:
     from crl_bench.verification.minicheck import MiniCheckT5  # torch is imported lazily inside
 
     return MiniCheckT5(cfg)
+
+
+audit_app = typer.Typer(no_args_is_help=True, help="The 60-plan human audit of T4 plans.")
+app.add_typer(audit_app, name="audit")
+_AUDIT_ERRORS: tuple[type[Exception], ...] = (*_VERIFY_ERRORS, AuditError)
+DEFAULT_LOCK = Path("data/manifests/verifier-threshold-v1.json")
+
+
+def _audit_source(
+    matrix: str, lock: Path, matrix_path: Path, runs_dir: Path, manifest_dir: Path,
+    gold_dir: Path, contexts_dir: Path, export: str,
+) -> AuditSourceT:  # fmt: skip
+    return load_audit_source(
+        matrix=matrix, lock=lock, matrix_path=matrix_path, runs_dir=runs_dir,
+        manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir, export=export,
+        tag_exists=git_tag_exists,
+    )  # fmt: skip
+
+
+@audit_app.command("sample")
+def audit_sample(
+    matrix: Annotated[str, typer.Option(help="The test T4 matrix.")] = "test-t4",
+    n: Annotated[int, typer.Option(help="Plans to audit.")] = AUDIT_N,
+    double: Annotated[int, typer.Option(help="Plans rater 2 also labels.")] = AUDIT_DOUBLE,
+    seed: Annotated[int, typer.Option(help="Draw seed.")] = AUDIT_SEED,
+    threshold_lock: Annotated[Path, typer.Option(help="Locked verifier threshold.")] = DEFAULT_LOCK,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Draw and freeze the audit (C2 and the threshold lock first). The key stays git-ignored."""
+    try:
+        src = _audit_source(matrix, threshold_lock, matrix_path, runs_dir, manifest_dir,
+                            gold_dir, contexts_dir, export)  # fmt: skip
+        man = run_audit_sample(
+            src, n=n, double=double, seed=seed, manifest_dir=manifest_dir,
+            annotation_dir=annotation_dir,
+        )  # fmt: skip
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit sample")
+    typer.echo(f"froze audit {man.version}: {man.n} plans, {man.n_double} double-rated")
+
+
+def _audit_world(
+    rater_dir: Path, manifest_dir: Path, threshold_lock: Path, matrix_path: Path, runs_dir: Path,
+    gold_dir: Path, contexts_dir: Path, export: str,
+) -> tuple[AuditManifestT, AuditKeyT, AuditSourceT]:  # fmt: skip
+    man = load_audit_manifest(audit_manifest_path(manifest_dir))
+    key = load_audit_key(audit_key_path(rater_dir), man)
+    src = _audit_source(man.matrix, threshold_lock, matrix_path, runs_dir, manifest_dir,
+                        gold_dir, contexts_dir, export)  # fmt: skip
+    return man, key, src
+
+
+@audit_app.command("export")
+def audit_export(
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    threshold_lock: Annotated[Path, typer.Option(help="Locked verifier threshold.")] = DEFAULT_LOCK,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Write the rater's git-ignored packet and the blank text-free sheets."""
+    try:
+        man, key, src = _audit_world(annotation_dir, manifest_dir, threshold_lock, matrix_path,
+                                     runs_dir, gold_dir, contexts_dir, export)  # fmt: skip
+        rcfg, _ = load_retrieval_config(retrieval_config)
+        store = ChunkStore.load(corpus_dir, manifest_dir, str(src.m.corpus), rcfg.pit)
+        pkt, count = run_audit_export(man, key, src, store, rater, annotation_dir=annotation_dir)
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit export")
+    typer.echo(f"wrote {pkt} (git-ignored) and the sheets: {count} plans")
+
+
+@audit_app.command("import")
+def audit_import(
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+) -> None:
+    """Validate a rater's sheets: complete, valid values, R2 exactly the double list."""
+    try:
+        man = load_audit_manifest(audit_manifest_path(manifest_dir))
+        key = load_audit_key(audit_key_path(annotation_dir), man)
+        counts = run_audit_import(man, key, rater, annotation_dir)
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit import")
+    typer.echo(f"{rater} sheets valid: {counts}")
+
+
+@audit_app.command("report")
+def audit_report(
+    out: Annotated[Path, typer.Option(help="Report (git-ignored runs/reports/).")] = Path(
+        "runs/reports/audit-v1.md"
+    ),
+    threshold_lock: Annotated[Path, typer.Option(help="Locked verifier threshold.")] = DEFAULT_LOCK,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Unblind through the key and write the audit report (aggregates only)."""
+    try:
+        man, key, src = _audit_world(annotation_dir, manifest_dir, threshold_lock, matrix_path,
+                                     runs_dir, gold_dir, contexts_dir, export)  # fmt: skip
+        store: ChunkStore | None
+        try:
+            rcfg, _ = load_retrieval_config(retrieval_config)
+            store = ChunkStore.load(corpus_dir, manifest_dir, str(src.m.corpus), rcfg.pit)
+        except (FileNotFoundError, ValueError):
+            store = None
+        path = run_audit_report(
+            man, key, src, store, annotation_dir=annotation_dir, runs_dir=runs_dir,
+            n_resamples=N_RESAMPLES, out_path=out,
+        )  # fmt: skip
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit report")
+    typer.echo(f"wrote {path}")
 
 
 codebook_app = typer.Typer(no_args_is_help=True, help="Annotation codebook checks.")

@@ -474,7 +474,7 @@ text-free scored fixture and a sha-pinned raw-cache tarball; a gold-input T2/T3 
 `citation_ids` as fabricated; a T3-only `max_tokens` key (today T2 covers the T2+T3 call).
 
 ### D-016 · 2026-10-10 · adopted: Gold sample, dev/test gold, canonical anchoring
-PR 5 (annotation). Task 5 appends the scoring definitions to this entry.
+PR 5 (annotation). Items 1 to 9 are the sample, split and freeze rules; "Scoring definitions" and "Open items" below are the scoring rules (Task 5b).
 
 1. **Splits.** `crl-bench gold split` (D-006, D-015 item 10) splits the 448 included usable
    letters by family into dev and test, stratified by source_archive x text_source of each family's
@@ -523,3 +523,89 @@ PR 5 (annotation). Task 5 appends the scoring definitions to this entry.
    codebook (section 6, step 4): A1's `<letter>#dN`, `<letter>#A2:dN` for an addition matching an
    A2 item, `<letter>#new<k>` otherwise; a bare `#dN` never means an A2 item. The freeze commit force-adds `data/gold/` and is tagged
    `gold-<v>`.
+
+**Scoring definitions** (`crl_bench.evaluation.score`; `crl-bench score --gold <v> --split
+test|dev --model <alias> [--model-version ...] --out reports/score-<tag>.md`). These rules fix every
+headline number; the module docstring states the same rules.
+
+1. **Inputs and refusals.** Gold comes only through `load_gold(version, split)`. The scorer refuses
+   when a gold letter's `text_sha256` differs from the committed extraction manifest (the current
+   anchor), when the records carry several model versions or several parameter sets (other than
+   seed and trial), and when `--split dev` is asked to be a headline (`--headline`). A dev report
+   begins with the banner "DEV — not a headline result". The report holds aggregates only: no
+   text, no quotes, no per-item labels; there are no timestamps, so the output is deterministic.
+   Only gold letters are scored (D-016 item 6: no gold-dependent number on unannotated letters).
+2. **Samples.** One run record of one (item, trial) is one sample, pooled over the trials present,
+   so pass@1, accuracy and ECE are measured on the same samples (D-015 item 3). An `error` record
+   is a missing sample, listed through `missing_runs` and never scored. A `format_failure` or
+   `refusal` is a sample that counts as wrong (D-015 item 4), has no confidence and predicts
+   nothing.
+3. **T1.** `t1_match` per (letter, trial): predicted quotes are located with the quote matcher,
+   page furniture is stripped from the gold span and the located prediction (codebook v1.3), IoU on
+   the remaining characters >= 0.5 with a symmetric 3x length bound, one-to-one, greedy. Counts
+   are pooled to micro precision, recall and F1. The quote tier distribution is counted over all
+   predicted quotes (1, 2, 2h verbatim; 3 near-verbatim; 0 not located), with the number of matches
+   resting on a tier-3 location. **Request coverage (D-010, APPROXIMATE):** the share of gold
+   FDA_REQUEST spans covered by the `fda_requests` of any matched predicted deficiency in the same
+   letter; covered means at least 0.8 of the gold span's tokens (casefolded, whitespace-split)
+   occur in one predicted request (token-set containment, not semantics).
+4. **T2** on the gold-input condition (`#g` items). Accuracy and macro-F1 exclude UNREADABLE gold
+   items (codebook v1.3); those items are the abstention items. Correct means `primary_category`
+   equals the gold primary. A model abstention (`abstain_reason` set) on an UNREADABLE item is a
+   correct abstention; on a readable item it is incorrect (and a failed sample on a readable item
+   is incorrect). Abstention precision = abstentions on UNREADABLE items / all abstentions; recall
+   = abstentions on UNREADABLE items / all samples of UNREADABLE items. Macro-F1 averages F1 over
+   the categories occurring in the gold or among the predictions of the readable samples (zero F1
+   when no true positive). **ECE** uses 10 equal-width bins on confidence ([0, 0.1) ... [0.9, 1.0],
+   confidence 1.0 in the last bin) over answered readable samples; abstentions, failures and
+   UNREADABLE items are excluded. **Risk-coverage** sorts the same samples by confidence
+   descending (ties by item id, then trial) and reports the error rate of the most confident
+   ceil(c N) samples at coverage c = 0.2, 0.4, 0.6, 0.8, 1.0; **AURC** is the mean over k = 1..N of
+   the error rate of the top k. The secondary category is reported as a **secondary-match rate**
+   (answered readable samples whose secondary equals the gold secondary, both absent counting as
+   equal); it is not part of accuracy.
+5. **T3.** Each predicted reference string is resolved with `resolve_all` (or `resolve_text` for a
+   bare title) on the letter date. Gold targets are the targets of the gold references whose
+   status is resolved or ambiguous. A predicted reference offers its resolved targets; an ICH code
+   that is ambiguous because the model gave no revision offers its bare code; other ambiguous
+   references offer nothing. **Hit@1 / Hit@3 (document level):** a hit when any of the first k
+   predicted references offers a target matching a gold target. **Hierarchy:** CFR section 314.50
+   matches gold part 314 or section 314.50 (a bare predicted part does not match a gold section);
+   ICH matches at code level when either side lacks the revision and exactly otherwise; guidance
+   and statute targets must match exactly. **Section-level Hit@3** is CFR only, exact section, over
+   items whose gold has a CFR section. Items without a gold target (for the annotator_chosen view,
+   without an annotator_chosen target) are not eligible. **Hit@k is reported overall and
+   separately on annotator_chosen gold.** Per-kind citation status rates are resolved,
+   paragraph-not-checked (its own bucket, D-015), ambiguous, unresolved, unverifiable and
+   verified_invalid, shown as in the pilot: a closed-book guidance title (or an ICH code absent
+   from the catalog) that is unresolved is `unverifiable`. The **nonexistent-citation rate** is
+   verified_invalid rows / all predicted rows; only CFR sections and ICH codes beyond the family
+   range can be verified_invalid (D-014), so the rate is a lower bound and is printed with the H1
+   caveat: guidance existence cannot be verified by the resolver and needs the human audit. In the
+   closed-book condition a non-empty `citation_ids` is a fabricated passage id (none were
+   supplied) and is reported as its own count.
+6. **RQ4.** Records are grouped by RunKey minus (`trial_id`, `seed`). k is the number of trials
+   (`--trials`, else the largest group). A group is complete when `missing_runs` finds every
+   trial 0..k-1; only complete groups are scored, incomplete ones are listed and counted as
+   excluded. pass@1 is the mean single-sample accuracy over readable items; pass^k is the share of
+   readable items correct on all k trials, printed "n/a" for k < 2, next to the expected value
+   under independence, pass@1^k (D-004: the gap is mostly arithmetic); run-to-run agreement is the
+   mean over items of the share of trial pairs with the same primary category (a failure or
+   abstention is the label "no answer"). Accuracy and ECE are also printed on the same
+   complete-group samples.
+7. **Intervals.** Every interval is the percentile cluster-bootstrap 95% CI that resamples
+   families (`agreement.cluster_bootstrap`, 2000 resamples, fixed seed), printed through the
+   agreement report's `_ci`, which warns on fewer than 10 families and on more than 5% undefined
+   resamples.
+
+**Open items** (known, deliberately not done in PR 5):
+- T1 prompt v3 should fix the ambiguous "end the quote before one" wording, raised in the codebook
+  review (the codebook and the prompt must keep the same unit rule, D-015 item 8).
+- The stricter parts-based tier-3 IoU drops 2 of 32 window-gold matches in the `t1_match` checks
+  on real tier-3 quotes (accepted: a tier-3 match is scored on its matched pieces, not the text
+  skipped between them).
+- Guidance retry for a title ending in "(YYYY)": the resolver does not yet retry without the year.
+- OCR-tolerant guidance matching: titles damaged by OCR in letters or in model output are not
+  matched.
+- The ICH catalog has no publication dates, so there is no `post_dated` check; the flag stays
+  "not checkable".

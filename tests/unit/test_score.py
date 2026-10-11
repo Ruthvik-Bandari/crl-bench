@@ -1,0 +1,813 @@
+"""Model-vs-gold scoring: every metric against a hand-computed value on synthetic data."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from crl_bench.cli import app
+from crl_bench.evaluation.score import (
+    DEV_BANNER,
+    GoldItem,
+    LetterInfo,
+    RefRowLite,
+    Rq4Item,
+    ScoreError,
+    ScoreSetup,
+    T2Sample,
+    T3Sample,
+    abstention,
+    accuracy,
+    aurc,
+    check_anchor,
+    ece,
+    hit_at_k,
+    macro_f1,
+    nonexistent_rate,
+    offered_targets,
+    render_score,
+    request_coverage,
+    risk_coverage,
+    rq4_agreement,
+    rq4_groups,
+    rq4_independence,
+    rq4_pass_at_1,
+    rq4_pass_hat_k,
+    secondary_match_rate,
+    section_hit_at_k,
+    select_records,
+    t1_prf,
+    t1_sample,
+    t3_sample,
+    targets_match,
+)
+from crl_bench.hashing import cache_key, canonical_json, sha256_text
+from crl_bench.references.resolve import Catalogs
+from crl_bench.runs.cache import ResponseCache
+from crl_bench.schemas import (
+    Category,
+    CharSpan,
+    CitationStatus,
+    ClassificationMappingOutput,
+    Condition,
+    ExtractionOutput,
+    GoldDeficiency,
+    GoldFdaRequest,
+    GoldLetter,
+    GoldReference,
+    RawReference,
+    ResolvedReference,
+    RunKey,
+    RunRecord,
+    Task,
+)
+
+PQ, CE, LB = Category.PRODUCT_QUALITY, Category.CLINICAL_EFFICACY, Category.LABELING
+NOW = datetime(2026, 10, 10, tzinfo=UTC)
+
+
+# --- T2 builders ---------------------------------------------------------------------------
+
+
+def s2(
+    n: int,
+    gold: Category = PQ,
+    pred: Category | None = PQ,
+    conf: float | None = 0.9,
+    *,
+    unreadable: bool = False,
+    abstained: bool = False,
+    trial: int = 0,
+    gold_secondary: Category | None = None,
+    secondary: Category | None = None,
+) -> T2Sample:
+    answered = pred is not None and not abstained
+    return T2Sample(
+        f"crl-{n}#g1",
+        f"crl-{n}",
+        f"fam-{n}",
+        trial,
+        gold,
+        gold_secondary,
+        unreadable,
+        answered,
+        abstained,
+        pred if answered else None,
+        secondary if answered else None,
+        conf,
+    )
+
+
+def test_ece_hand_computed_ten_bin_example() -> None:
+    # bin 9 [0.9, 1.0]: conf .95 x2, one correct  -> 2/4 * |0.5 - 0.95| = 0.225
+    # bin 5 [0.5, 0.6): conf .55, correct         -> 1/4 * |1.0 - 0.55| = 0.1125
+    # bin 0 [0.0, 0.1): conf .05, wrong           -> 1/4 * |0.0 - 0.05| = 0.0125
+    samples = [
+        s2(1, conf=0.95),
+        s2(2, pred=CE, conf=0.95),
+        s2(3, conf=0.55),
+        s2(4, pred=CE, conf=0.05),
+    ]
+    assert ece(samples) == pytest.approx(0.35)
+
+
+def test_ece_bin_edges_and_confidence_one() -> None:
+    # 0.3 belongs to [0.3, 0.4) with 0.35: bin acc 0.5, conf 0.325 -> 0.175 (a split would differ)
+    assert ece([s2(1, conf=0.3), s2(2, pred=CE, conf=0.35)]) == pytest.approx(0.175)
+    # conf 1.0 lands in the last bin together with 0.9: acc .5, conf .95 -> .45
+    assert ece([s2(1, conf=1.0), s2(2, pred=CE, conf=0.9)]) == pytest.approx(0.45)
+
+
+def test_ece_excludes_abstentions_unreadable_and_failures() -> None:
+    samples = [
+        s2(1, conf=0.8),  # the only counted sample: correct at 0.8 -> |1 - 0.8| = 0.2
+        s2(2, pred=None, conf=0.1, abstained=True),
+        s2(3, conf=0.99, unreadable=True),
+        s2(4, pred=None, conf=None),  # failed sample, no confidence
+    ]
+    assert ece(samples) == pytest.approx(0.2)
+    assert ece([s2(1, pred=None, conf=0.1, abstained=True)]) is None
+
+
+def test_risk_coverage_and_aurc_hand_computed() -> None:
+    # sorted by confidence: correct flags T T F T F at .9 .8 .7 .6 .5
+    flags = [True, True, False, True, False]
+    samples = [s2(i, pred=PQ if ok else CE, conf=0.9 - 0.1 * i) for i, ok in enumerate(flags)]
+    rc = risk_coverage(samples)
+    assert rc is not None
+    assert rc[20] == 0.0
+    assert rc[40] == 0.0
+    assert rc[60] == pytest.approx(1 / 3)
+    assert rc[80] == pytest.approx(0.25)
+    assert rc[100] == pytest.approx(0.4)
+    # mean over k of errors(k)/k = (0 + 0 + 1/3 + 1/4 + 2/5) / 5 = 59/300
+    assert aurc(samples) == pytest.approx(59 / 300)
+    assert aurc([]) is None
+    assert risk_coverage([]) is None
+
+
+def test_abstention_precision_recall_and_accuracy_handling() -> None:
+    samples = [
+        s2(1),  # readable, correct
+        s2(2, pred=None, conf=0.1, abstained=True),  # readable abstention: incorrect
+        s2(3, pred=None, conf=0.1, abstained=True, unreadable=True),  # correct abstention
+        s2(4, unreadable=True),  # unreadable but answered: missed abstention
+        s2(5, pred=None, conf=None, unreadable=True),  # unreadable, failed: missed abstention
+    ]
+    assert accuracy(samples) == 0.5  # 2 readable samples; UNREADABLE items excluded
+    precision, recall = abstention(samples)
+    assert precision == pytest.approx(1 / 2)  # 1 of 2 abstentions were on UNREADABLE items
+    assert recall == pytest.approx(1 / 3)  # 1 of 3 UNREADABLE samples abstained
+    assert abstention([s2(1)]) == (None, None)
+
+
+def test_macro_f1_hand_computed_and_unreadable_excluded() -> None:
+    samples = [
+        s2(1, gold=PQ, pred=PQ),
+        s2(2, gold=PQ, pred=CE),
+        s2(3, gold=CE, pred=CE),
+        s2(4, gold=LB, pred=None, abstained=True, conf=0.1),
+        s2(5, gold=LB, pred=LB, unreadable=True),  # excluded
+    ]
+    # PQ: tp1 fp0 fn1 -> 2/3; CE: tp1 fp1 fn0 -> 2/3; LB: tp0 -> 0; macro = 4/9
+    assert macro_f1(samples) == pytest.approx(4 / 9)
+    assert macro_f1([s2(1, unreadable=True)]) is None
+
+
+def test_secondary_match_rate_is_separate_from_accuracy() -> None:
+    samples = [
+        s2(1, gold_secondary=CE, secondary=CE),
+        s2(2, gold_secondary=CE, secondary=LB),
+        s2(3, gold_secondary=None, secondary=None),  # both absent: a match
+        s2(4, pred=CE, gold_secondary=LB, secondary=LB),  # wrong primary, still counted here
+    ]
+    assert secondary_match_rate(samples) == pytest.approx(3 / 4)
+    assert accuracy(samples) == pytest.approx(3 / 4)
+
+
+# --- T3 hierarchy --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("pred", "gold", "expected"),
+    [
+        ("21 CFR 314.50", "21 CFR 314", True),  # predicted section, gold part
+        ("21 CFR 314.50", "21 CFR 314.50", True),
+        ("21 CFR 314", "21 CFR 314", True),
+        ("21 CFR 314", "21 CFR 314.50", False),  # a bare part does not find the gold section
+        ("21 CFR 314.50", "21 CFR 314.51", False),
+        ("21 CFR 314.5", "21 CFR 314.50", False),  # not a string prefix match
+        ("21 CFR 31", "21 CFR 314", False),
+        ("21 CFR 314.50", "21 CFR 3140", False),
+        ("Q1A", "Q1A(R2)", True),  # either side lacks the revision: code level
+        ("Q1A(R2)", "Q1A", True),
+        ("Q1A(R2)", "Q1A(R2)", True),
+        ("Q1A(R1)", "Q1A(R2)", False),
+        ("Q1A", "Q1AB", False),
+        ("Q1A(R2)", "Q1B", False),
+        ("some-guidance-id", "some-guidance-id", True),
+        ("some-guidance-id", "some-guidance-id-2", False),  # guidance matches exactly
+        ("21 CFR 314", "Q1A", False),
+        ("PHS Act 351(a)", "PHS Act 351(a)", True),
+    ],
+)
+def test_targets_match_hierarchy(pred: str, gold: str, expected: bool) -> None:
+    assert targets_match(pred, gold) is expected
+
+
+def sample3(
+    offers: list[set[str]],
+    gold: set[str],
+    chosen: set[str] | None = None,
+    rows: list[RefRowLite] | None = None,
+) -> T3Sample:
+    return T3Sample(
+        "crl-1#g1",
+        "crl-1",
+        "fam-1",
+        0,
+        frozenset(gold),
+        frozenset(chosen or set()),
+        tuple(frozenset(o) for o in offers),
+        tuple(rows or []),
+        len(offers),
+        0,
+        0,
+    )
+
+
+def test_hit_at_k_rank_cut_offs_and_eligibility() -> None:
+    offers = [{"a"}, {"b"}, {"c"}, {"d"}]
+    assert hit_at_k(sample3(offers, {"a"}), 1) is True
+    assert hit_at_k(sample3(offers, {"c"}), 1) is False
+    assert hit_at_k(sample3(offers, {"c"}), 3) is True
+    assert hit_at_k(sample3(offers, {"d"}), 3) is False  # fourth is beyond Hit@3
+    assert hit_at_k(sample3(offers, set()), 3) is None  # no gold target: not eligible
+    assert hit_at_k(sample3([], {"a"}), 1) is False  # no prediction: a miss
+
+
+def test_hit_at_k_annotator_chosen_view() -> None:
+    s = sample3([{"x"}, {"y"}], gold={"x", "y"}, chosen={"y"})
+    assert hit_at_k(s, 1) is True  # overall: x is a gold target
+    assert hit_at_k(s, 1, chosen_only=True) is False  # chosen gold is y, ranked second
+    assert hit_at_k(s, 3, chosen_only=True) is True
+    assert hit_at_k(sample3([{"x"}], {"x"}), 1, chosen_only=True) is None
+
+
+def test_hit_at_k_uses_hierarchy() -> None:
+    assert hit_at_k(sample3([{"21 CFR 314.50"}], {"21 CFR 314"}), 1) is True
+    assert hit_at_k(sample3([{"21 CFR 314"}], {"21 CFR 314.50"}), 1) is False
+    assert hit_at_k(sample3([{"Q1A"}], {"Q1A(R2)"}), 1) is True
+
+
+def test_section_hit_at_3_is_cfr_exact_section() -> None:
+    gold = {"21 CFR 314.50", "some-guidance"}
+    assert section_hit_at_k(sample3([{"21 CFR 314.50"}], gold), 3) is True
+    assert section_hit_at_k(sample3([{"21 CFR 314.51"}], gold), 3) is False
+    assert section_hit_at_k(sample3([{"a"}, {"b"}, {"c"}, {"21 CFR 314.50"}], gold), 3) is False
+    assert section_hit_at_k(sample3([{"21 CFR 314"}], gold), 3) is False  # part is not a section
+    assert section_hit_at_k(sample3([{"21 CFR 314.50"}], {"21 CFR 314"}), 3) is None  # no section
+    assert section_hit_at_k(sample3([{"21 CFR 314.50"}], {"some-guidance"}), 3) is None
+
+
+def _resolved(kind: str, status: CitationStatus, targets: list[str]) -> ResolvedReference:
+    ref = RawReference(kind=kind, span=CharSpan(start=0, end=3), raw="x")  # type: ignore[arg-type]
+    return ResolvedReference(ref=ref, status=status, targets=targets, reason="r")
+
+
+def test_offered_targets_ambiguous_ich_offers_bare_code_only() -> None:
+    amb_ich = _resolved("ich", CitationStatus.AMBIGUOUS, ["Q1A(R1)", "Q1A(R2)"])
+    assert offered_targets([amb_ich]) == frozenset({"Q1A"})
+    assert hit_at_k(sample3([set(offered_targets([amb_ich]))], {"Q1A(R2)"}), 1) is True
+    assert offered_targets([_resolved("fda_guidance", CitationStatus.AMBIGUOUS, ["g1", "g2"])]) == (
+        frozenset()
+    )
+    assert offered_targets([_resolved("cfr", CitationStatus.UNRESOLVED, [])]) == frozenset()
+    res = _resolved("cfr", CitationStatus.RESOLVED, ["21 CFR 211.68"])
+    assert offered_targets([res]) == frozenset({"21 CFR 211.68"})
+
+
+def test_nonexistent_rate_is_verified_invalid_over_all_rows() -> None:
+    rows = [
+        RefRowLite("cfr", "verified_invalid", "x"),
+        RefRowLite("cfr", "resolved", "paragraph not checked"),
+        RefRowLite("fda_guidance", "unverifiable", "x"),
+        RefRowLite("ich", "verified_invalid", "x"),
+    ]
+    assert nonexistent_rate([sample3([], set(), rows=rows)]) == pytest.approx(2 / 4)
+    assert nonexistent_rate([sample3([], set())]) is None
+
+
+# --- gold fixtures -------------------------------------------------------------------------
+
+TEXT = (
+    "Dear Sponsor,\n"
+    "1. We cannot approve because stability data are missing. Provide twelve months of data.\n"
+    "2. The facility inspection found violations of 21 CFR 211.68(a). Correct the violations now.\n"
+)
+Q1 = "1. We cannot approve because stability data are missing. Provide twelve months of data."
+Q2 = "2. The facility inspection found violations of 21 CFR 211.68(a). Correct the violations now."
+R1 = "Provide twelve months of data."
+R2 = "Correct the violations now."
+
+
+def _span(q: str) -> CharSpan:
+    i = TEXT.index(q)
+    return CharSpan(start=i, end=i + len(q))
+
+
+def _gold_letter(letter_id: str = "crl-a", sha: str = "a" * 64) -> GoldLetter:
+    def d(q: str, req: str, cat: Category, refs: list[GoldReference]) -> GoldDeficiency:
+        sp = _span(req)
+        return GoldDeficiency(
+            span=_span(q),
+            quote=q,
+            primary_category=cat,
+            references=refs,
+            fda_requests=[GoldFdaRequest(span=sp, quote=req)],
+        )
+
+    cfr = GoldReference(
+        text="21 CFR 211.68",
+        source="named_in_letter",
+        origin="prediction_accepted",
+        status=CitationStatus.RESOLVED,
+        targets=["21 CFR 211.68"],
+    )
+    return GoldLetter(
+        letter_id=letter_id,
+        text_sha256=sha,
+        annotator="A1",
+        deficiencies=[d(Q1, R1, PQ, []), d(Q2, R2, Category.FACILITY_INSPECTIONS, [cfr])],
+    )
+
+
+def test_check_anchor_refuses_a_changed_canonical_text() -> None:
+    gold = _gold_letter(sha="a" * 64)
+    check_anchor([gold], {"crl-a": "a" * 64})  # matches: fine
+    with pytest.raises(ScoreError, match="committed extraction anchor"):
+        check_anchor([gold], {"crl-a": "b" * 64})
+    with pytest.raises(ScoreError, match="committed extraction anchor"):
+        check_anchor([gold], {})  # not in the committed manifest at all
+
+
+# --- T1 ------------------------------------------------------------------------------------
+
+
+def test_t1_sample_perfect_and_request_coverage() -> None:
+    gold = _gold_letter()
+    out = ExtractionOutput.model_validate(
+        {
+            "deficiencies": [
+                {"quote": Q1, "summary": "s", "fda_requests": ["Provide twelve months of data"]},
+                {"quote": Q2, "summary": "s", "fda_requests": ["Fix everything else entirely"]},
+            ]
+        }
+    )
+    s = t1_sample(gold, "fam-a", 0, TEXT, out)
+    assert (s.n_gold, s.n_pred, s.n_match) == (2, 2, 2)
+    assert s.tiers == ("1", "1")
+    assert t1_prf([s]) == (1.0, 1.0, 1.0)
+    # gold requests: R1 covered (5 of 5 tokens present); R2 "Correct the violations now."
+    # shares no token with "Fix everything else entirely" -> 1 of 2 covered
+    assert request_coverage([s]) == 0.5
+
+
+def test_t1_failed_sample_predicts_nothing_and_pools_micro() -> None:
+    gold = _gold_letter()
+    good = t1_sample(
+        gold,
+        "fam-a",
+        0,
+        TEXT,
+        ExtractionOutput.model_validate(
+            {"deficiencies": [{"quote": Q1, "summary": "s"}, {"quote": "invented", "summary": "s"}]}
+        ),
+    )
+    bad = t1_sample(gold, "fam-a", 1, TEXT, None)
+    assert (bad.n_pred, bad.n_match, bad.n_gold) == (0, 0, 2)
+    assert good.tiers == ("1", "0")  # an unlocated quote is a false positive
+    # pooled: matched 1, predicted 2, gold 4 -> P 0.5, R 0.25, F1 1/3
+    p, r, f1 = t1_prf([good, bad])
+    assert (p, r) == (0.5, 0.25)
+    assert f1 == pytest.approx(1 / 3)
+
+
+def test_request_coverage_threshold_is_point_eight() -> None:
+    gold = _gold_letter()
+    base = {"quote": Q1, "summary": "s"}
+    # R1 has 5 tokens; 4 of 5 present = 0.8 -> covered
+    four = ExtractionOutput.model_validate(
+        {"deficiencies": [{**base, "fda_requests": ["provide twelve months of"]}]}
+    )
+    three = ExtractionOutput.model_validate(
+        {"deficiencies": [{**base, "fda_requests": ["provide twelve months"]}]}
+    )
+    assert request_coverage([t1_sample(gold, "f", 0, TEXT, four)]) == 0.5
+    assert request_coverage([t1_sample(gold, "f", 0, TEXT, three)]) == 0.0
+
+
+# --- RQ4 -----------------------------------------------------------------------------------
+
+
+def test_pass_hat_k_against_independence_and_agreement() -> None:
+    def it(n: int, correct: str, labels: str) -> Rq4Item:
+        return Rq4Item(f"i{n}", f"f{n}", False, tuple(c == "T" for c in correct), tuple(labels))
+
+    items = [
+        it(1, "TTT", "xxx"),
+        it(2, "TTT", "xxx"),
+        it(3, "TFT", "xyx"),
+        it(4, "FFF", "abc"),
+    ]
+    assert rq4_pass_at_1(items) == pytest.approx(8 / 12)
+    assert rq4_pass_hat_k(items) == pytest.approx(2 / 4)  # items right on all 3 trials
+    assert rq4_independence(items) == pytest.approx((8 / 12) ** 3)  # 8/27
+    # agreement per item: 1, 1, 1/3 (one agreeing pair of three), 0 -> mean 7/12
+    assert rq4_agreement(items) == pytest.approx(7 / 12)
+    # the observed pass^3 (0.5) exceeds p^3 (0.296): item heterogeneity, not just arithmetic
+
+
+def test_rq4_needs_two_trials_and_skips_unreadable() -> None:
+    single = [
+        Rq4Item("i1", "f1", False, (True,), ("x",)),
+        Rq4Item("i2", "f2", False, (False,), ("y",)),
+    ]
+    assert rq4_pass_at_1(single) == 0.5
+    assert rq4_pass_hat_k(single) is None
+    assert rq4_agreement(single) is None
+    mixed = [
+        Rq4Item("i1", "f1", False, (True, True), ("x", "x")),
+        Rq4Item("i2", "f2", True, (False, False), ("y", "y")),  # UNREADABLE: left out of accuracy
+    ]
+    assert rq4_pass_at_1(mixed) == 1.0
+    assert rq4_pass_hat_k(mixed) == 1.0
+
+
+# --- records, cache, groups ----------------------------------------------------------------
+
+T23_SHA = "c" * 64
+T1_SHA = "d" * 64
+SCHEMA_SHA = "e" * 64
+VERSION = "fake:1b@sha256:abc123abc123"
+
+
+def _fields_sha(fields: dict[str, str]) -> str:
+    return sha256_text(canonical_json(fields))
+
+
+def _record(
+    item_id: str,
+    trial: int,
+    payload: dict[str, object] | None,
+    *,
+    task: Task = Task.T2_CLASSIFICATION,
+    fields: dict[str, str] | None = None,
+    status: str = "ok",
+    temperature: float = 0.7,
+) -> RunRecord:
+    key = RunKey(
+        task=task,
+        condition=Condition.CLOSED_BOOK,
+        item_id=item_id,
+        model="fake",
+        model_version=VERSION,
+        prompt_sha256=T1_SHA if task is Task.T1_EXTRACTION else T23_SHA,
+        input_sha256=_fields_sha(fields or {}),
+        output_schema_sha256=SCHEMA_SHA,
+        params={"temperature": temperature, "seed": 100 + trial, "trial_id": trial},
+        trial_id=trial,
+    )
+    return RunRecord(
+        key=key,
+        cache_key=cache_key(key),
+        status=status,  # type: ignore[arg-type]
+        raw_response=None if payload is None else json.dumps(payload),
+        started_at=NOW,
+        finished_at=NOW,
+    )
+
+
+def _t23(
+    cat: str = "product_quality",
+    conf: float = 0.8,
+    refs: Sequence[Mapping[str, object]] | None = None,
+) -> dict[str, object]:
+    return {
+        "primary_category": cat,
+        "secondary_category": None,
+        "confidence": conf,
+        "references": refs or [],
+        "abstain_reason": None,
+    }
+
+
+def test_rq4_groups_complete_and_incomplete_via_missing_runs(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path / "cache")
+    recs = [
+        _record("crl-a#g1", 0, _t23()),
+        _record("crl-a#g1", 1, _t23()),  # complete
+        _record("crl-b#g1", 0, _t23()),  # trial 1 never ran
+        _record("crl-c#g1", 0, _t23()),
+        _record("crl-c#g1", 1, None, status="error"),  # trial 1 errored
+    ]
+    for r in recs:
+        cache.put(r)
+    complete, k, gaps = rq4_groups(recs, cache)
+    assert k == 2
+    assert [[r.key.trial_id for r in g] for g in complete] == [[0, 1]]
+    assert complete[0][0].key.item_id == "crl-a#g1"
+    assert [(m.item_id, m.trial, m.reason) for m in gaps] == [
+        ("crl-b#g1", 1, "absent"),
+        ("crl-c#g1", 1, "error"),
+    ]
+
+
+def test_select_records_refuses_mixed_parameter_sets_and_versions() -> None:
+    a, b = _record("crl-a#g1", 0, _t23()), _record("crl-a#g1", 1, _t23(), temperature=0.0)
+    kwargs = {
+        "model": "fake",
+        "model_version": None,
+        "task": Task.T2_CLASSIFICATION,
+        "condition": Condition.CLOSED_BOOK,
+        "prompt_sha256": T23_SHA,
+        "item_ids": {"crl-a#g1"},
+    }
+    with pytest.raises(ScoreError, match="parameter sets"):
+        select_records([a, b], **kwargs)  # type: ignore[arg-type]
+    assert len(select_records([a], **kwargs)) == 1  # type: ignore[arg-type]
+    assert select_records([a], **{**kwargs, "model": "other"}) == []  # type: ignore[arg-type]
+
+
+# --- end to end on synthetic gold and records ----------------------------------------------
+
+
+def _setup(split: str = "test", headline: bool = True) -> ScoreSetup:
+    return ScoreSetup(
+        gold_version="v1",
+        split=split,
+        model="fake",
+        model_version=VERSION,
+        condition="closed_book",
+        t1_prompt="t1_extraction.v2",
+        t1_prompt_sha256=T1_SHA,
+        t23_prompt="t2t3_classify_map_closed.v1",
+        t23_prompt_sha256=T23_SHA,
+        export="2026-10-05",
+        anchor_digest="f" * 64,
+        headline=headline,
+    )
+
+
+def _world(
+    tmp_path: Path, trials: int = 2
+) -> tuple[
+    list[GoldLetter], dict[str, LetterInfo], ResponseCache, list[RunRecord], list[RunRecord]
+]:
+    golds = [_gold_letter("crl-a"), _gold_letter("crl-b")]
+    letters = {
+        "crl-a": LetterInfo(TEXT, date(2020, 1, 1), "fam-a"),
+        "crl-b": LetterInfo(TEXT, date(2020, 1, 1), "fam-b"),
+    }
+    cache = ResponseCache(tmp_path / "cache")
+    t1: list[RunRecord] = []
+    t23: list[RunRecord] = []
+    for g in golds:
+        for t in range(trials):
+            t1.append(
+                _record(
+                    g.letter_id,
+                    t,
+                    {
+                        "deficiencies": [
+                            {"quote": Q1, "summary": "s", "fda_requests": [R1]},
+                            {"quote": Q2, "summary": "s", "fda_requests": [R2]},
+                        ],
+                        "abstain_reason": None,
+                    },
+                    task=Task.T1_EXTRACTION,
+                    fields={"letter_text": TEXT},
+                )
+            )
+            for i, (q, cat) in enumerate(
+                ((Q1, "product_quality"), (Q2, "facility_inspections")), 1
+            ):
+                refs = [{"reference": "21 CFR 211.68(a)", "citation_ids": []}] if i == 2 else []
+                t23.append(
+                    _record(
+                        f"{g.letter_id}#g{i}",
+                        t,
+                        _t23(cat, 0.9, refs),
+                        fields={"deficiency_text": q},
+                    )
+                )
+    for r in (*t1, *t23):
+        cache.put(r)
+    return golds, letters, cache, t1, t23
+
+
+def test_render_score_end_to_end_hand_checked(tmp_path: Path, real_catalogs: Catalogs) -> None:
+    golds, letters, cache, t1, t23 = _world(tmp_path)
+    report = render_score(_setup(), golds, letters, t1, t23, cache, real_catalogs, n_resamples=50)
+    assert "micro precision: 1.000" in report
+    assert "micro recall: 1.000" in report
+    assert "D-010 request coverage" in report
+    assert "- accuracy: 1.000" in report
+    assert "- ECE (10 equal-width bins; answered readable samples): 0.100" in report  # |1-0.9|
+    assert "document-level Hit@1 (eligible samples 4): 1.000" in report  # 2 letters x 2 trials
+    assert "missing 0 (absent 0, error 0)" in report
+    assert "pass^2" in report
+    assert "expected p^2 under independence (pass@1^2): 1.000" in report
+    assert "run-to-run agreement" in report
+    assert "| cfr | 0 | 4 | 0 | 0 | 0 | 0 | 4 |" in report  # 211.68(a): paragraph not checked
+    assert DEV_BANNER not in report
+    assert "headline-eligible" in report
+    # aggregates only: no letter text, no quotes
+    for fragment in (Q1[:30], "stability data", "Dear Sponsor"):
+        assert fragment not in report
+    # deterministic
+    again = render_score(_setup(), golds, letters, t1, t23, cache, real_catalogs, n_resamples=50)
+    assert again == report
+
+
+def test_render_score_dev_banner_and_single_trial_na(
+    tmp_path: Path, real_catalogs: Catalogs
+) -> None:
+    golds, letters, cache, t1, t23 = _world(tmp_path, trials=1)
+    report = render_score(
+        _setup("dev", headline=False), golds, letters, t1, t23, cache, real_catalogs, n_resamples=20
+    )
+    assert report.startswith(f"> **{DEV_BANNER}**")
+    assert "not a headline result" in report
+    assert "pass^k: n/a" in report
+    assert "run-to-run agreement: n/a" in report
+
+
+def test_render_score_lists_incomplete_groups_and_missing(
+    tmp_path: Path, real_catalogs: Catalogs
+) -> None:
+    golds, letters, _cache, t1, t23 = _world(tmp_path)
+    dropped = [r for r in t23 if not (r.key.item_id == "crl-b#g2" and r.key.trial_id == 1)]
+    # rebuild the cache without the dropped record
+    cache2 = ResponseCache(tmp_path / "cache2")
+    for r in (*t1, *dropped):
+        cache2.put(r)
+    report = render_score(
+        _setup(), golds, letters, t1, dropped, cache2, real_catalogs, n_resamples=20
+    )
+    assert "missing 1 (absent 1, error 0)" in report
+    assert "1 incomplete groups excluded" in report
+    assert "crl-b#g2 trial 1 (absent)" in report
+
+
+def test_t3_sample_resolves_on_the_letter_date(real_catalogs: Catalogs) -> None:
+    item = GoldItem("crl-a#g2", "crl-a", "fam-a", _gold_letter().deficiencies[1])
+    out = ClassificationMappingOutput.model_validate(
+        _t23(
+            refs=[
+                {"reference": "21 CFR 211.68(a)", "citation_ids": ["doc#1#0"]},
+                {"reference": "Guidance for Industry: Imaginary Widget Controls"},
+                {"reference": "21 CFR 99999.1"},
+            ]
+        )
+    )
+    s = t3_sample(item, 0, out, date(2020, 1, 1), real_catalogs)
+    assert s.gold_targets == frozenset({"21 CFR 211.68"})
+    assert s.offers[0] == frozenset({"21 CFR 211.68"})
+    assert hit_at_k(s, 1) is True
+    by_kind = {(r.kind, r.status) for r in s.rows}
+    assert ("cfr", "resolved") in by_kind
+    assert ("fda_guidance", "unverifiable") in by_kind
+    assert (s.n_refs, s.n_fabricated_refs, s.n_fabricated_ids) == (3, 1, 1)
+    # a part-level gold target is hit by a section prediction
+    part = GoldDeficiency.model_validate(
+        {
+            **item.deficiency.model_dump(),
+            "references": [
+                GoldReference(
+                    text="21 CFR 211",
+                    source="annotator_chosen",
+                    origin="annotator_added",
+                    status=CitationStatus.RESOLVED,
+                    targets=["21 CFR 211"],
+                ).model_dump()
+            ],
+        }
+    )
+    s2_ = t3_sample(
+        GoldItem("crl-a#g2", "crl-a", "fam-a", part), 0, out, date(2020, 1, 1), real_catalogs
+    )
+    assert hit_at_k(s2_, 1) is True
+    assert hit_at_k(s2_, 1, chosen_only=True) is True
+    assert section_hit_at_k(s2_, 3) is None  # gold has no section
+
+
+# --- CLI refusals --------------------------------------------------------------------------
+
+
+def test_cli_refuses_a_dev_headline(tmp_path: Path) -> None:
+    res = CliRunner().invoke(
+        app,
+        [
+            "score",
+            "--gold",
+            "v1",
+            "--split",
+            "dev",
+            "--model",
+            "m",
+            "--headline",
+            "--out",
+            str(tmp_path / "score-x.md"),
+        ],
+    )
+    assert res.exit_code == 1
+    assert "never a headline" in res.output
+    assert not (tmp_path / "score-x.md").exists()
+
+
+def test_cli_refuses_a_missing_frozen_gold(tmp_path: Path) -> None:
+    res = CliRunner().invoke(
+        app,
+        [
+            "score",
+            "--gold",
+            "v9",
+            "--split",
+            "test",
+            "--model",
+            "m",
+            "--gold-dir",
+            str(tmp_path),
+            "--out",
+            str(tmp_path / "score-x.md"),
+        ],
+    )
+    assert res.exit_code == 1
+    assert not (tmp_path / "score-x.md").exists()
+
+
+# --- smoke: the PR 4 pilot cache against a synthetic gold built from its own T1 output -----
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_smoke_pilot_cache_scores_p_r_equal_one() -> None:
+    from crl_bench.evaluation.quotes import match_quote
+    from crl_bench.pilot import T1_PROMPT, discover_model_version, load_letter_texts
+    from crl_bench.prompts import load_prompt
+
+    interim = REPO / "data" / "interim"
+    cache_root = REPO / "runs" / "cache"
+    selection = REPO / "data" / "manifests" / "pilot-selection-2026-10-05.json"
+    if (
+        not (interim / "letters" / "2026-10-05" / "extracted.jsonl").is_file()
+        or not cache_root.is_dir()
+    ):
+        pytest.skip("data/interim or runs/cache absent")
+    ids = json.loads(selection.read_text("utf-8"))["letter_ids"]
+    cache = ResponseCache(cache_root)
+    template = load_prompt(T1_PROMPT)
+    try:
+        version = discover_model_version(cache, "ollama-crl-qwen2.5-14b-16k", template, ids)
+    except ValueError:
+        pytest.skip("no pilot T1 records in runs/cache")
+    texts = load_letter_texts(interim, "2026-10-05", ids)
+    records = select_records(
+        list(cache.iter_records()),
+        model="ollama-crl-qwen2.5-14b-16k",
+        model_version=version,
+        task=Task.T1_EXTRACTION,
+        condition=Condition.CLOSED_BOOK,
+        prompt_sha256=template.sha256,
+        item_ids=set(ids),
+    )
+    samples = []
+    for rec in records:
+        if rec.key.trial_id != 0 or rec.status != "ok" or rec.raw_response is None:
+            continue
+        out = ExtractionOutput.model_validate_json(rec.raw_response)
+        text = texts[rec.key.item_id]
+        defs = []
+        for d in out.deficiencies:
+            m = match_quote(d.quote, text)
+            assert m.start is not None
+            assert m.end is not None
+            defs.append(
+                GoldDeficiency(
+                    span=CharSpan(start=m.start, end=m.end),
+                    quote=text[m.start : m.end],
+                    primary_category=PQ,
+                )
+            )
+        gold = GoldLetter(
+            letter_id=rec.key.item_id, text_sha256="0" * 64, annotator="A1", deficiencies=defs
+        )
+        samples.append(t1_sample(gold, "fam", 0, text, out))
+    assert samples
+    assert t1_prf(samples) == (1.0, 1.0, 1.0)

@@ -14,7 +14,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from crl_bench import __version__
-from crl_bench.annotation.freeze import FreezeError, freeze
+from crl_bench.annotation.freeze import FreezeError, GoldError, freeze
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.sample import split_letter_ids, write_sample
 from crl_bench.annotation.split import SPLIT_DEFAULT_SEED, SplitError, write_split
@@ -44,6 +44,7 @@ from crl_bench.evaluation.agreement import (
     render_disagreements,
 )
 from crl_bench.evaluation.pilot import write_gold_template
+from crl_bench.evaluation.score import ScoreError, run_score
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
     OcrUnavailableError,
@@ -59,6 +60,7 @@ from crl_bench.io import atomic_write_text, write_jsonl
 from crl_bench.pilot import (
     DEFAULT_SEED,
     T1_PROMPT,
+    T23_PROMPT,
     OfflineIncompleteError,
     SelectionError,
     build_scored,
@@ -98,7 +100,7 @@ from crl_bench.runs.missing import missing_runs
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
-from crl_bench.schemas import GoldLetter, LetterRecord
+from crl_bench.schemas import Condition, GoldLetter, LetterRecord
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
@@ -879,6 +881,74 @@ def annotate_agreement(
             f"{name} (kappa >= {bar}): {status} \u2014 {kappa_summary(result)}"
             + (" [applies to this round]" if applies else "")
         )
+    typer.echo(f"wrote {out}")
+
+
+class GoldSplit(StrEnum):
+    TEST = "test"
+    DEV = "dev"
+
+
+@app.command("score")
+def score_command(
+    gold: Annotated[str, typer.Option(help="Frozen gold version, e.g. v1.")],
+    split: Annotated[GoldSplit, typer.Option(help="test (headline) or dev (not a headline).")],
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
+    out: Annotated[Path, typer.Option(help="Report, e.g. reports/score-<tag>.md.")],
+    model_version: Annotated[
+        str | None, typer.Option(help="Pinned version; default: the one in the cache.")
+    ] = None,
+    condition: Annotated[Condition, typer.Option(help="Run condition to score.")] = (
+        Condition.CLOSED_BOOK
+    ),
+    t1_prompt: Annotated[str, typer.Option(help="T1 prompt (prompts/<name>.md).")] = T1_PROMPT,
+    t23_prompt: Annotated[str, typer.Option(help="T2+T3 prompt.")] = T23_PROMPT,
+    trials: Annotated[
+        int | None, typer.Option(help="Expected trials per item (default: the most seen).")
+    ] = None,
+    headline: Annotated[
+        bool | None, typer.Option(help="Label as a headline result; refused for the dev split.")
+    ] = None,
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: InterimDir = Path("data/interim"),
+    catalog_dir: CatalogDir = Path("data/catalogs"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Score a model's cached runs against frozen gold (aggregates only; deterministic)."""
+    try:
+        report = run_score(
+            gold_version=gold,
+            split=split.value,
+            model=model,
+            model_version=model_version,
+            condition=condition,
+            t1_prompt=t1_prompt,
+            t23_prompt=t23_prompt,
+            trials=trials,
+            headline=headline,
+            gold_dir=gold_dir,
+            manifest_dir=manifest_dir,
+            interim_dir=interim_dir,
+            catalog_dir=catalog_dir,
+            runs_dir=runs_dir,
+            export=export,
+        )
+    except (
+        ScoreError,
+        GoldError,
+        TaskExportError,
+        CacheError,
+        CatalogsMissingError,
+        FileNotFoundError,
+        KeyError,
+        ValueError,
+    ) as exc:
+        _fail(exc, "score")
+    atomic_write_text(out, report)
     typer.echo(f"wrote {out}")
 
 

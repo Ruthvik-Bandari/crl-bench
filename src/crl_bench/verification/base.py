@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from crl_bench.hashing import canonical_json, sha256_bytes, sha256_text
 from crl_bench.schemas import VerifierConfig
+from crl_bench.verification import chunking
 from crl_bench.verification.chunking import minicheck_chunks
 
 
@@ -90,13 +91,16 @@ def verifier_config_sha256(cfg: VerifierConfig) -> str:
                 "max_input_length": cfg.max_input_length,
                 "chunk_words": cfg.chunk_words,
                 "dtype": cfg.dtype,
+                "sentence_splitter": chunking.SENTENCE_SPLITTER_VERSION,
             }
         )
     )
 
 
 def verifier_version(cfg: VerifierConfig) -> str:
-    return f"{cfg.model}@{cfg.revision}#{cfg.weights_sha256[:12]}"
+    return (
+        f"{cfg.model}@{cfg.revision}#{cfg.weights_sha256[:12]}+{chunking.SENTENCE_SPLITTER_VERSION}"
+    )
 
 
 def load_verifier_config(path: Path) -> tuple[VerifierConfig, str]:

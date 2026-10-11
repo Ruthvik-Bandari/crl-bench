@@ -75,12 +75,20 @@ class MiniCheckT5:
         self.config_sha256 = verifier_config_sha256(cfg)
         self.chunk_words = cfg.chunk_words
         self.device = resolve_device(device or cfg.device)
-        self._tokenizer: Any = AutoTokenizer.from_pretrained(str(root), use_fast=True)
+        # model_max_length is the input limit we apply ourselves (2048), not the 512 the
+        # tokenizer config carries: this silences its length warning on the untruncated pass.
+        self._tokenizer: Any = AutoTokenizer.from_pretrained(
+            str(root), use_fast=True, model_max_length=cfg.max_input_length
+        )
         if not getattr(self._tokenizer, "is_fast", False):
             raise TokenizerError(
                 "the fast tokenizer did not load; stop and report (no sentencepiece)"
             )
-        model: Any = AutoModelForSeq2SeqLM.from_pretrained(str(root), dtype=torch.float32)
+        # tie_word_embeddings=False is what the checkpoint needs (shared and lm_head differ);
+        # transformers already refused to tie them and warned, so scores are unchanged.
+        model: Any = AutoModelForSeq2SeqLM.from_pretrained(
+            str(root), dtype=torch.float32, weights_only=True, tie_word_embeddings=False
+        )
         self._model: Any = model.to(self.device).eval()
         self.snapshot: Path = root
 
@@ -100,11 +108,13 @@ class MiniCheckT5:
         for lo in range(0, len(order), self.cfg.batch):
             idx = order[lo : lo + self.cfg.batch]
             texts = [flat[j][1] for j in idx]
-            lengths = [len(x) for x in tok(texts, truncation=False)["input_ids"]]
-            enc = tok(
-                texts, max_length=self.cfg.max_input_length, truncation=True, padding=True,
-                return_tensors="pt",
-            )  # fmt: skip
+            ids = tok(texts, truncation=False, padding=False)["input_ids"]  # tokenized once
+            lengths = [len(x) for x in ids]
+            limit = self.cfg.max_input_length
+            # what truncation=True does to a single sequence: keep the first limit-1 tokens
+            # and the closing </s>
+            ids = [x if len(x) <= limit else [*x[: limit - 1], x[-1]] for x in ids]
+            enc = tok.pad({"input_ids": ids}, padding=True, return_tensors="pt")
             enc = {k: v.to(self.device) for k, v in enc.items()}
             start = torch.zeros((len(idx), 1), dtype=torch.long, device=self.device)
             with torch.no_grad():

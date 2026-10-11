@@ -22,6 +22,7 @@ from typing import Final
 
 from crl_bench.verification.claims import ends_in_abbreviation
 
+SENTENCE_SPLITTER_VERSION: Final = "rule-v1"  # bump when split_sentences changes (keys every score)
 _BOUNDARY: Final = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z0-9(\"'\[])")
 
 

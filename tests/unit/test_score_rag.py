@@ -292,7 +292,7 @@ def test_retrieval_score_has_t1_samples_and_no_missing_t1(
     assert Q1[:30] not in text
 
 
-def testrecords_of_other_inputs_or_params_are_stale(
+def test_records_of_other_inputs_or_params_are_stale(
     tmp_path: Path, store: ChunkStore, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
 ) -> None:
     probe = _world(tmp_path / "probe", store, monkeypatch)

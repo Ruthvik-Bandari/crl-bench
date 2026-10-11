@@ -16,7 +16,6 @@ from typer.testing import CliRunner
 from crl_bench.cli import app
 from crl_bench.retrieval import ChunkStore
 from crl_bench.retrieval.dense import DenseUnavailableError
-from crl_bench.runs.execute import ExecuteError  # noqa: F401  (documented error family)
 from crl_bench.runs.matrix import MatrixError, ResolvedLetters
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition
@@ -98,7 +97,7 @@ def test_abstained_records_are_skipped_and_counted(
         tmp_path, bundle, cs, _t4_reply(bundle.passage_ids[0], "abstain")
     )
     res = _verify(m, resolved, store, ctx, cs, FakeVerifier({}), VerifierCache(tmp_path / "v"))
-    assert (res.records, res.skipped_abstain, res.pairs) == (0, 3, 0)
+    assert (res.records, res.skipped_abstain, res.skipped_not_ok, res.pairs) == (0, 3, 0, 0)
 
 
 def test_stale_records_are_not_verified(
@@ -172,3 +171,36 @@ def test_minicheck_and_the_verify_modules_import_without_torch() -> None:
     )  # fmt: skip
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == "ok"
+
+
+def test_non_ok_records_are_counted_not_hidden(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    cs, bundle = store_and_bundle
+    m, store, resolved, ctx = _setup(tmp_path, bundle, cs, "not json at all")
+    res = _verify(m, resolved, store, ctx, cs, FakeVerifier({}), VerifierCache(tmp_path / "v"))
+    assert (res.records, res.skipped_not_ok, res.pairs) == (0, 3, 0)
+    assert "not ok 3" in "\n".join(res.lines())
+
+
+def test_run_verify_refuses_an_unignored_cache_and_an_unknown_model(tmp_path: Path) -> None:
+    from crl_bench.runs.report import UnignoredOutputError
+    from crl_bench.verification.cli_support import run_verify
+
+    def go(model: str | None, ignored: bool) -> list[str]:
+        return run_verify(
+            matrix="smoke-dev-t4", model=model, condition="retrieval",
+            verifier_path=REPO / "configs" / "verifier.yaml",
+            matrix_path=REPO / "configs" / "runs.yaml", runs_dir=tmp_path / "runs",
+            cache_dir=tmp_path / "elsewhere", manifest_dir=REPO / "data" / "manifests",
+            gold_dir=REPO / "data" / "gold", contexts_dir=REPO / "data" / "contexts",
+            corpus_dir=REPO / "data" / "corpus",
+            retrieval_config=REPO / "configs" / "retrieval.yaml", export="2026-10-05",
+            tag_exists=lambda _t: True,
+            verifier_factory=lambda _c: FakeVerifier({}), is_ignored=lambda _p: ignored,
+        )  # fmt: skip
+
+    with pytest.raises(MatrixError, match="not in matrix"):
+        go("no-such-model", True)
+    with pytest.raises(UnignoredOutputError, match="not git-ignored"):
+        go(None, False)

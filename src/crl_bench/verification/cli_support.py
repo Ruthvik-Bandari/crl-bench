@@ -14,6 +14,7 @@ from crl_bench.runs.matrix import (
     require_default_inputs,
     resolve_letters,
 )
+from crl_bench.runs.report import require_ignored_output
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, VerifierConfig
 from crl_bench.verification.base import (
@@ -56,13 +57,18 @@ def run_verify(
     export: str,
     tag_exists: Callable[[str], bool],
     verifier_factory: Callable[[VerifierConfig], Verifier],
+    is_ignored: Callable[[Path], bool] | None = None,
 ) -> list[str]:
     """Score the matrix's current T4 RAG records; the report lines are counts only."""
     if condition not in ("retrieval", "oracle"):
         raise MatrixError("--condition must be retrieval or oracle (never closed-book, C-1)")
     m, _ = load_matrix(matrix_path, matrix)
     if model is not None:
+        if model not in m.models:
+            raise MatrixError(f"--model {model!r} is not in matrix {m.name!r}: {m.models}")
         m = m.model_copy(update={"models": [model]})
+    cache = VerifierCache(cache_dir if cache_dir is not None else runs_dir / "verifier")
+    require_ignored_output(cache.root / "x.json", is_ignored)  # scores stay out of git (C-11)
     cond = Condition(condition)
     if cond not in m.conditions:
         raise MatrixError(f"matrix {m.name!r} has no {condition} condition")
@@ -75,7 +81,6 @@ def run_verify(
     chunk_store = ChunkStore.load(corpus_dir, manifest_dir, str(m.corpus), rcfg.pit)
     contexts = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
     store = RunStore(runs_dir)
-    cache = VerifierCache(cache_dir if cache_dir is not None else runs_dir / "verifier")
     summary = verify_matrix(
         m, resolved, store, contexts, chunk_store, verifier_factory(cfg), cache,
         conditions=(cond,),

@@ -37,6 +37,7 @@ from crl_bench.verification.claims import split_claims
 from crl_bench.verification.support import (
     VerifierCache,
     premise_of,
+    score_key,
     score_plan,
 )
 
@@ -106,7 +107,9 @@ def test_committed_config_loads_and_hashes_the_scoring_fields_only() -> None:
     assert cfg.revision == "96eafd01cee2d16cf81aaa2fb226b14f422a37b3"
     assert cfg.weights_sha256.startswith("41291881")
     assert len(file_sha) == 64
-    assert verifier_version(cfg) == f"{cfg.model}@{cfg.revision}#{cfg.weights_sha256[:12]}"
+    assert verifier_version(cfg) == (
+        f"{cfg.model}@{cfg.revision}#{cfg.weights_sha256[:12]}+rule-v1"
+    )
     base = verifier_config_sha256(cfg)
     assert verifier_config_sha256(cfg.model_copy(update={"batch": 1, "device": "cpu"})) == base
     assert verifier_config_sha256(cfg.model_copy(update={"chunk_words": 400})) != base
@@ -344,3 +347,19 @@ def test_has_out_of_context_is_set_for_mixed_and_outside_only_actions(tmp_path: 
     out = _plan(_act("A.", P1), _act("B.", P1, "g-x#body#0"), _act("C.", "g-x#body#0"), _act("D."))
     res = score_plan(out, [P1], _text, FakeVerifier({}), VerifierCache(tmp_path / "v"))
     assert [a.has_out_of_context for a in res.actions] == [False, True, True, False]
+
+
+def test_the_sentence_splitter_version_is_in_the_config_sha_version_and_cache_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crl_bench.verification import chunking
+
+    cfg, _ = load_verifier_config(REPO / "configs" / "verifier.yaml")
+    sha, version = verifier_config_sha256(cfg), verifier_version(cfg)
+    assert version.endswith(f"+{chunking.SENTENCE_SPLITTER_VERSION}")
+    monkeypatch.setattr(chunking, "SENTENCE_SPLITTER_VERSION", "rule-v2")
+    assert verifier_config_sha256(cfg) != sha
+    assert verifier_version(cfg) != version
+    assert verifier_version(cfg).endswith("+rule-v2")
+    key = score_key(version, sha, "premise", "claim")
+    assert score_key(verifier_version(cfg), verifier_config_sha256(cfg), "premise", "claim") != key

@@ -119,3 +119,12 @@ def test_throughput_on_200_pairs(verifier: Any) -> None:
     secs = time.monotonic() - t
     print(f"throughput: 200 pairs in {secs:.2f} s = {200 / secs:.1f} pairs/s on {verifier.device}")
     assert len(out) == 200
+
+
+def test_manual_truncation_equals_the_tokenizers_own(verifier: Any) -> None:
+    tok = verifier._tokenizer
+    text = "predict: " + " ".join(f"tok{i}" for i in range(3000)) + tok.eos_token + "claim"
+    own = tok(text, max_length=2048, truncation=True)["input_ids"]
+    full = tok(text, truncation=False)["input_ids"]
+    assert len(full) > 2048
+    assert [*full[:2047], full[-1]] == own

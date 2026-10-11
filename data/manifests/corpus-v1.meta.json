@@ -1,0 +1,28 @@
+{
+  "version": "v1",
+  "profile": "full",
+  "inputs_sha256": {
+    "catalog-cfr-2026-10-05.jsonl": "0d920f18024b843089c31a90ebb4f14d9245e650a5bb637d54d63868bfb80af9",
+    "catalog-fda-guidance-2026-10-10.jsonl": "bc6926ffcad755582164315f2d34d7b04712cb5031ac6612462b809095ef652f",
+    "catalog-ich-2026-10-10.jsonl": "9a32c968ccce66373ae83ce64194686b40b3dc1ce463ed95141269b8fe4a2f96",
+    "corpus_sources": "eeec0a1edd9af93c959eb44a800da2d1fcc7e7a0ef08ac3213a8f099f6d7a3d1",
+    "ich_chains": "4071a799b350032172685e2f32aa398cf722b0c7eb08a222d74b583dcf89dc61",
+    "ich_dates": "ddbb92df898a1070e40f242b4a6f33c6f4ae2b654361a70930e28788039d4623"
+  },
+  "config_sha256": "ac748cb2718e8bdd7b88e45136751b69ec6026da9945835936154074187bf8e8",
+  "chunker_version": "chunk-1",
+  "doc_count": 1713,
+  "chunk_count": 62199,
+  "counts_by_kind": {
+    "cfr": 496,
+    "fda_guidance": 1133,
+    "ich": 84
+  },
+  "missing": [
+    "fdag-data-standards-catalog: https://www.fda.gov/media/185927/download: not a PDF (body does not start with %PDF-)",
+    "fdag-diversity-action-plans-improve-enrollment-participants-underrepresented-populations-clinical-studies: no pdf_url in the catalog",
+    "fdag-potency-assay-considerations-monoclonal-antibodies-and-other-therapeutic-proteins-targeting-viral: https://www.fda.gov/media/165746/download: not a PDF (body does not start with %PDF-)"
+  ],
+  "docs_manifest_sha256": "91f3a281572d1ac2398cd8409490f897dd82cf34beb8e37b2950e50e8f6ba4de",
+  "chunks_manifest_sha256": "9d5c3f8a57b4b23ed932de518002e394f69fb2bd521e811c3b6e63a682885a38"
+}

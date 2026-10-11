@@ -402,11 +402,20 @@ def _read_ledger(path: Path) -> dict[str, str]:
     return shas
 
 
-def _pdf_path(raw_dir: Path, doc: DocSelection) -> Path:
-    if doc.kind == "ich":
-        return raw_dir / "ich" / unquote(Path(urlparse(doc.url or "").path).name)
-    name = doc.source_id if _SAFE_NAME.fullmatch(doc.source_id) else doc.doc_id
+def source_file(
+    raw_dir: Path, kind: CorpusKind, source_id: str, doc_id: str, version: str, url: str | None
+) -> Path:
+    """Where a fetched source lives under ``raw_dir`` (an eCFR section XML or a PDF)."""
+    if kind == "cfr":
+        return raw_dir / "ecfr" / f"section-{version}-{source_id}.xml"
+    if kind == "ich":
+        return raw_dir / "ich" / unquote(Path(urlparse(url or "").path).name)
+    name = source_id if _SAFE_NAME.fullmatch(source_id) else doc_id
     return raw_dir / "fda-guidance" / "pdfs" / f"{name}.pdf"
+
+
+def _pdf_path(raw_dir: Path, doc: DocSelection) -> Path:
+    return source_file(raw_dir, doc.kind, doc.source_id, doc.doc_id, doc.version, doc.url)
 
 
 def fetch_corpus(

@@ -33,6 +33,13 @@ from crl_bench.catalogs.ecfr import EcfrClient, EcfrError
 from crl_bench.catalogs.fda_guidance import ingest_fda_guidance
 from crl_bench.catalogs.ich import SEED_PATH, IchCatalogError, build_ich_catalog
 from crl_bench.codebook import CodebookError, check_codebook
+from crl_bench.corpus.build import (
+    CorpusBuildError,
+    build_corpus,
+    distribution,
+    load_sources,
+    verify_corpus,
+)
 from crl_bench.corpus.config import RetrievalConfigError, load_retrieval_config
 from crl_bench.corpus.fetch import (
     CorpusSelectionError,
@@ -41,6 +48,7 @@ from crl_bench.corpus.fetch import (
     select_documents,
 )
 from crl_bench.corpus.ich_dates import IchDatesError, load_ich_chains, load_ich_dates
+from crl_bench.corpus.ids import guidance_doc_id, ich_doc_id
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
@@ -61,6 +69,7 @@ from crl_bench.extract.pages import (
     TesseractEngine,
     extract_all,
 )
+from crl_bench.hashing import sha256_file
 from crl_bench.ingest.download import DownloadError, https_open
 from crl_bench.ingest.openfda import ingest_snapshot
 from crl_bench.ingest.pdfs import ingest_pdfs, load_pdf_records
@@ -465,6 +474,99 @@ def extract_letters_command(
         f"{len(res.results)} included letters, {usable} usable; "
         f"M0 {'PASS' if res.m0_pass else 'FAIL'}; wrote {res.manifest_path} and {res.report_path}"
     )
+
+
+@corpus_app.command("build")
+def corpus_build(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    catalog_dir: CatalogDir = Path("data/catalogs"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    version: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+) -> None:
+    """Chunk the frozen sources offline (no network, no OCR) and freeze the text-free manifests."""
+    try:
+        cfg, cfg_sha = load_retrieval_config(config)
+        rows, sources_meta = load_sources(manifest_dir, version)
+        catalogs = load_catalogs(manifest_dir, catalog_dir)
+        titles = {guidance_doc_id(g.guidance_id): g.title for g in catalogs.guidance}
+        titles.update({ich_doc_id(r.code): r.title for r in catalogs.ich})
+        inputs = {
+            "corpus_sources": sources_meta.manifest_sha256,
+            "ich_dates": sha256_file(catalog_dir / "ich-dates.yaml"),
+            "ich_chains": sha256_file(catalog_dir / "ich-chains.yaml"),
+            **{p.name: sha256_file(p) for p in sorted(manifest_dir.glob("catalog-*.jsonl"))},
+        }
+        started = time.monotonic()
+        res = build_corpus(
+            rows,
+            titles,
+            raw_dir,
+            manifest_dir,
+            corpus_dir,
+            cfg.chunking,
+            version=version,
+            profile=cfg.corpus.profile,
+            config_sha256=cfg_sha,
+            inputs_sha256=inputs,
+            progress=typer.echo,
+        )
+    except (
+        CatalogsMissingError,
+        CorpusBuildError,
+        RetrievalConfigError,
+        SnapshotError,
+        FileNotFoundError,
+        IchDatesError,
+        ValueError,
+    ) as exc:
+        _fail(exc, "corpus build")
+    st = res.stats
+    typer.echo(
+        f"{res.meta.doc_count} documents, {res.meta.chunk_count} chunks "
+        f"({len(st.missing)} sources missing, {len(st.removed)} removed eCFR versions); "
+        f"OCR pages {st.ocr_pages}; {time.monotonic() - started:.1f}s"
+    )
+    for kind in sorted(st.docs_by_kind):
+        typer.echo(
+            f"{kind}: {st.docs_by_kind[kind]} documents, {st.chunks_by_kind[kind]} chunks, "
+            f"approx tokens {distribution(st.tokens_by_kind.get(kind, []))}"
+        )
+    every = [t for ts in st.tokens_by_kind.values() for t in ts]
+    typer.echo(f"all: approx tokens {distribution(every)}; below-min chunks {st.below_min_chunks}")
+    typer.echo(
+        f"ICH date cross-check (yaml vs page-1 line): {dict(sorted(st.ich_date_check.items()))}"
+    )
+    typer.echo(f"documents with low-text pages: {len(st.low_text_docs)}")
+    for doc_id, why in sorted(st.no_text.items()):
+        typer.echo(f"no text: {doc_id}: {why}")
+    typer.echo(f"wrote {res.docs_path}, {res.chunks_path}, {res.meta_path}")
+
+
+@corpus_app.command("verify")
+def corpus_verify(
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    version: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+) -> None:
+    """Re-hash the local chunk texts against the committed manifest and report mismatches."""
+    try:
+        res = verify_corpus(manifest_dir, corpus_dir, version)
+    except (CorpusBuildError, SnapshotError, OSError, ValueError) as exc:
+        _fail(exc, "corpus verify")
+    for line in res.mismatches[:50]:
+        typer.echo(f"MISMATCH {line}", err=True)
+    if res.mismatches:
+        typer.echo(f"{len(res.mismatches)} mismatches in {res.chunks_checked} chunks", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"clean: {res.docs_checked} documents, {res.chunks_checked} chunks match")
 
 
 @pilot_app.callback()

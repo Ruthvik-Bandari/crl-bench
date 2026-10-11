@@ -1898,6 +1898,7 @@ def score_gold_free(
     contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
         "data/contexts"
     ),
+    interim_dir: InterimDir = Path("data/interim"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
 ) -> None:
     """Gold-free citation validity of a model's `#d` records on the unannotated test letters.
@@ -1914,8 +1915,8 @@ def score_gold_free(
             gold_version=gold, model=model, model_version=model_version, condition=condition,
             corpus=corpus, t1_prompt=t1_prompt, t23_prompt=t23_prompt, trials=trials,
             gold_dir=gold_dir, manifest_dir=manifest_dir, catalog_dir=catalog_dir,
-            runs_dir=runs_dir, contexts_dir=contexts_dir, tag_exists=git_tag_exists,
-            export=export,
+            runs_dir=runs_dir, contexts_dir=contexts_dir, interim_dir=interim_dir,
+            tag_exists=git_tag_exists, export=export,
         )  # fmt: skip
     except (
         ScoreError,

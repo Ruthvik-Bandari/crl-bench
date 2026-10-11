@@ -19,12 +19,15 @@ command is C2-gated like every test-split operation: frozen gold, its tag, defau
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Final
 
+from crl_bench.annotation.sample import sample_path
+from crl_bench.annotation.split import load_split
 from crl_bench.evaluation.agreement import N_RESAMPLES, cluster_bootstrap, fmt_ci, fmt_metric
 from crl_bench.evaluation.retrieval_eval import DEFAULT_EXPORT
 from crl_bench.evaluation.score import (
@@ -45,6 +48,7 @@ from crl_bench.prompts import load_prompt
 from crl_bench.references.resolve import Catalogs, load_catalogs
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.runs.contexts import bundle_params, load_contexts, usable_bundles
+from crl_bench.runs.execute import ExecuteError, load_run_texts
 from crl_bench.runs.matrix import fields_sha256, resolve_letters, t1_trial0_records
 from crl_bench.runs.runner import model_items
 from crl_bench.schemas import (
@@ -141,6 +145,7 @@ def render_gold_free(
     rag: Sequence[RagSample],
     no_bundle: int,
     n_resamples: int,
+    t1_unchecked: bool = False,
 ) -> str:
     status = Counter(r.status for r in records)
     done = status["ok"] + status["format_failure"] + status["refusal"]
@@ -161,6 +166,9 @@ def render_gold_free(
         f"- gold {gold_version} (test) gates the command; unannotated test letters: {n_letters}",
         f"- expected samples {expected}; present {len(records)}; excluded stale records: {stale}",
     ]
+    if t1_unchecked:
+        out.append("- T1 inputs unchecked: no letter text was available; the T1 records that "
+                   "derive the #d items match on item, version and prompt only")  # fmt: skip
     if condition is not Condition.CLOSED_BOOK:
         out.append(f"- items without a frozen bundle (not scored): {no_bundle}")
     out += ["", "## Schema health", ""]
@@ -214,6 +222,7 @@ def run_gold_free(
     catalog_dir: Path,
     runs_dir: Path,
     contexts_dir: Path,
+    interim_dir: Path,
     tag_exists: Callable[[str], bool],
     export: str = DEFAULT_EXPORT,
     catalogs: Catalogs | None = None,
@@ -243,20 +252,28 @@ def run_gold_free(
     resolved = resolve_letters(
         m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
     )  # the C2 gate
-    sample = frozenset(
-        resolve_letters(
-            RunMatrix.model_validate({**base, "letters": "sample", "t23_inputs": ["gold"]}),
-            manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists,
-        ).letter_ids
-    )  # fmt: skip
-    letters = resolved.letter_ids
+    # The sample: every test letter that is not unannotated (the gold letters), plus the planned
+    # sample file's letters, which are never gold-free input either.
+    test_ids = {str(i) for i in load_split(manifest_dir, export)["letter_ids"]["test"]}
+    planned = sample_path(manifest_dir, export)
+    planned_ids = (
+        {str(i) for i in json.loads(planned.read_text("utf-8"))["letter_ids"]}
+        if planned.is_file()
+        else set()
+    )
+    sample = frozenset((test_ids - set(resolved.letter_ids)) | planned_ids)
+    letters = [x for x in resolved.letter_ids if x not in planned_ids]
     t1, t23 = load_prompt(t1_prompt), load_prompt(t23_prompt)
     cache = ResponseCache(runs_dir / "cache")
     try:
         version = model_version or discover_model_version(cache, model, t1, letters)
     except NoCachedVersionError as exc:
         raise ScoreError(str(exc)) from exc
-    t1_recs = t1_trial0_records(cache, m, {model: version}, t1.sha256)[model]
+    try:  # letter text lets T1 records of an older text read as stale; absent: unchecked
+        texts: dict[str, str] | None = load_run_texts(manifest_dir, interim_dir, export, letters)
+    except (OSError, ExecuteError):
+        texts = None
+    t1_recs = t1_trial0_records(cache, m, {model: version}, t1.sha256, texts)[model]
     d_items, _, _ = model_items(letters, t1_recs)
     expected_sha = {i.item_id: fields_sha256(i.fields) for i in d_items}
     params: dict[str, str] | None = None
@@ -292,5 +309,5 @@ def run_gold_free(
         model=model, version=version, condition=condition, gold_version=gold_version,
         prompt=t23_prompt, prompt_sha=t23.sha256, n_letters=len(letters), records=records,
         stale=stale, expected=len(expected_sha) * max(n_trials, 1), t3=t3, rag=rag,
-        no_bundle=no_bundle, n_resamples=n_resamples,
+        no_bundle=no_bundle, n_resamples=n_resamples, t1_unchecked=texts is None,
     )  # fmt: skip

@@ -49,6 +49,10 @@ def _rec(
     )  # fmt: skip
 
 
+def _t1_sha(letter: str) -> str:
+    return fields_sha256({"letter_text": f"text of {letter}"})
+
+
 def _letters_manifest(man: Path) -> None:
     rows = []
     for lid in ("crl-s1", "crl-u1", "crl-u2"):
@@ -80,7 +84,7 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     cfr = {"reference": "21 CFR 211.68(a)", "citation_ids": ["made#up#0"]}
     nonexistent = {"reference": "21 CFR 211.99999", "citation_ids": []}
     for letter in ("crl-s1", "crl-u1", "crl-u2"):
-        cache.put(_rec(letter, Task.T1_EXTRACTION, T1_OUT, "b" * 64, t1p.sha256))
+        cache.put(_rec(letter, Task.T1_EXTRACTION, T1_OUT, _t1_sha(letter), t1p.sha256))
     plan: list[tuple[str, str, str, str]] = [
         ("crl-u1#d1", "quote one", json.dumps(_t23("product_quality", 0.9, [cfr])), "ok"),
         ("crl-u1#d2", "quote two", json.dumps(_t23("product_quality", 0.9, [])), "ok"),
@@ -99,7 +103,8 @@ def _run(w: dict[str, Any], catalogs: Catalogs | None, **over: Any) -> str:
         "condition": Condition.CLOSED_BOOK, "corpus": None, "t1_prompt": "t1_extraction.v2",
         "t23_prompt": None, "trials": None, "gold_dir": w["tmp"] / "gold",
         "manifest_dir": w["man"], "catalog_dir": w["tmp"], "runs_dir": w["runs"],
-        "contexts_dir": w["tmp"] / "ctx", "tag_exists": lambda _t: True, "export": EXPORT,
+        "contexts_dir": w["tmp"] / "ctx", "interim_dir": w["tmp"] / "interim",
+        "tag_exists": lambda _t: True, "export": EXPORT,
         "catalogs": catalogs, "n_resamples": 20,
     }  # fmt: skip
     return gf.run_gold_free(**{**args, **over})
@@ -124,6 +129,7 @@ def test_rates_match_hand_computed_values_and_the_sample_letter_is_left_out(
     assert "no gold was used" in text
     for fragment in ("quote one", "Dear Sponsor"):
         assert fragment not in text
+    assert "T1 inputs unchecked" in text  # no data/interim here
     assert text == _run(w, real_catalogs)  # deterministic
 
 
@@ -199,3 +205,75 @@ def test_retrieval_in_context_id_rate(real_catalogs: Catalogs) -> None:
     )  # fmt: skip
     assert in_context_rate(rag) == pytest.approx(3 / 4)  # 3 of the 4 cited ids
     assert out_of_context_share(rag) == pytest.approx(1 / 2)  # 1 of the 2 citing samples
+
+
+def test_a_t1_record_of_another_letter_text_is_stale_and_feeds_no_d_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    w = _world(tmp_path, monkeypatch)
+    texts = {"crl-u1": "text of crl-u1", "crl-u2": "text of crl-u2, edited since the T1 run"}
+    monkeypatch.setattr(gf, "load_run_texts", lambda *a, **k: texts)
+    text = _run(w, real_catalogs)
+    assert "T1 inputs unchecked" not in text
+    assert "expected samples 2; present 2" in text  # only crl-u1's two #d items
+    assert "completed records 2: ok 2, format_failure 0" in text
+
+
+def test_the_planned_sample_file_letters_are_never_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    w = _world(tmp_path, monkeypatch)
+    (w["man"] / f"gold-sample-{EXPORT}.json").write_text(json.dumps({"letter_ids": ["crl-u2"]}))
+    text = _run(w, real_catalogs)
+    assert "unannotated test letters: 1" in text
+    assert "expected samples 2; present 2" in text
+
+
+def test_retrieval_path_uses_bundles_params_and_counts_missing_bundles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    from crl_bench.hashing import sha256_bytes
+    from crl_bench.runs.contexts import meta_path_for, render_bundles, write_bundles
+    from crl_bench.schemas import ContextBundle, ContextsMeta, PassageRef
+
+    w = _world(tmp_path, monkeypatch)
+    rag = load_prompt("t2t3_classify_map_rag.v1")
+    cfg_sha, view = "c" * 64, "index-2"
+    ids = ["crl-u1#d1", "crl-u1#d2", "crl-u2#d1"]  # crl-u2#d2 has no bundle
+    quote = {"d1": "quote one", "d2": "quote two"}
+    bundles = []
+    for item in ids:
+        sha = fields_sha256({"deficiency_text": quote[item[-2:]], "passages_block": item})
+        bundles.append(
+            ContextBundle(
+                item_id=item, condition=Condition.RETRIEVAL, letter_date=date(2020, 1, 1),
+                query_sha256="a" * 64,
+                passages=[PassageRef(chunk_id="d-a#s#0", retriever_rank=1),
+                          PassageRef(chunk_id="d-b#s#0", retriever_rank=2)],
+                order_seed="b" * 64, corpus_version="v2", retrieval_config_sha256=cfg_sha,
+                input_sha256=sha,
+            )
+        )  # fmt: skip
+        refs = [{"reference": "21 CFR 211.68", "citation_ids": ["d-a#s#0", "d-z#s#0"]}]
+        rec = _rec(item, Task.T2_CLASSIFICATION, json.dumps(_t23("labeling", 0.5, refs)), sha,
+                   rag.sha256, cond=Condition.RETRIEVAL)  # fmt: skip
+        params = {"corpus_version": "v2", "retrieval_config_sha256": cfg_sha,
+                  "index_view_version": view}  # fmt: skip
+        key = rec.key.model_copy(update={"params": {**rec.key.params, **params}})
+        w["cache"].put(rec.model_copy(update={"key": key, "cache_key": cache_key(key)}))
+    path = tmp_path / "ctx" / "contexts-v2-retrieval-test-d-fake.jsonl"
+    meta = ContextsMeta(
+        corpus_version="v2", corpus_meta_sha256="a" * 64, chunk_manifest_sha256="a" * 64,
+        docs_manifest_sha256="a" * 64, index_meta_sha256=None, index_view_version=view,
+        retriever="bm25", retrieval_config_sha256=cfg_sha, retrieval_config_file_sha256="d" * 64,
+        condition=Condition.RETRIEVAL, split="test", inputs="d", model=MODEL,
+        items_source=f"t1-cache:{MODEL}@{VERSION}", n_items=3,
+        bundles_sha256=sha256_bytes(render_bundles(bundles)),
+    )  # fmt: skip
+    write_bundles(path, meta_path_for(path), bundles, meta)
+    text = _run(w, real_catalogs, condition=Condition.RETRIEVAL, corpus="v2")
+    assert "items without a frozen bundle (not scored): 1" in text
+    assert "expected samples 3; present 3; excluded stale records: 0" in text
+    # per sample: cited ids d-a (in context) and d-z (out): 3 of 6 in, all 3 samples cite an out id
+    assert "in-context id rate (eligible samples 3): 0.500" in text
+    assert "samples citing an out-of-context id (eligible samples 3; 3 out-of-context ids" in text

@@ -72,6 +72,7 @@ from crl_bench.evaluation.agreement import (
     render_agreement_report,
     render_disagreements,
 )
+from crl_bench.evaluation.baselines import run_baselines
 from crl_bench.evaluation.pilot import write_gold_template
 from crl_bench.evaluation.retrieval_eval import (
     DEFAULT_EXPORT,
@@ -1690,11 +1691,21 @@ class GoldSplit(StrEnum):
     DEV = "dev"
 
 
-@app.command("score")
+score_app = typer.Typer(
+    no_args_is_help=False,
+    help="Score model runs against gold (default), or `score baseline` for the baselines.",
+)
+app.add_typer(score_app, name="score")
+
+
+@score_app.callback(invoke_without_command=True)
 def score_command(
-    split: Annotated[GoldSplit, typer.Option(help="test (headline) or dev (not a headline).")],
-    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
-    out: Annotated[Path, typer.Option(help="Report, e.g. reports/score-<tag>.md.")],
+    ctx: typer.Context,
+    split: Annotated[
+        GoldSplit | None, typer.Option(help="test (headline) or dev (not a headline).")
+    ] = None,
+    model: Annotated[str | None, typer.Option(help="Alias in configs/models.yaml.")] = None,
+    out: Annotated[Path | None, typer.Option(help="Report, e.g. reports/score-<tag>.md.")] = None,
     gold: Annotated[str | None, typer.Option(help="Frozen gold version, e.g. v1.")] = None,
     dev_gold: Annotated[
         Path | None,
@@ -1747,7 +1758,11 @@ def score_command(
     (`--dev-gold`). A test score needs the frozen gold and its git tag. `--condition retrieval` or
     `oracle` needs `--contexts` (the frozen #g bundles); T1 is always scored closed-book.
     """
+    if ctx.invoked_subcommand is not None:
+        return
     try:
+        if split is None or model is None or out is None:
+            raise ScoreError("--split, --model and --out are required")
         if split is GoldSplit.TEST:  # C2: the repo's own frozen gold, no redirected copy
             require_default_split_inputs(
                 "test", "test scoring", manifest_dir=manifest_dir, gold_dir=gold_dir, export=export
@@ -1789,6 +1804,67 @@ def score_command(
         PromptError,
     ) as exc:
         _fail(exc, "score")
+    atomic_write_text(out, report)
+    typer.echo(f"wrote {out}")
+
+
+@score_app.command("baseline")
+def score_baseline(
+    split: Annotated[GoldSplit, typer.Option(help="test (C2-gated) or dev.")],
+    out: Annotated[Path, typer.Option(help="Report, e.g. reports/baselines-v1-dev.md.")],
+    gold: Annotated[str | None, typer.Option(help="Frozen gold version, e.g. v1.")] = None,
+    dev_gold: Annotated[
+        Path | None, typer.Option(help="An `annotate import` dev gold file (--split dev only).")
+    ] = None,
+    corpus: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+    retrievers: Annotated[str, typer.Option(help="Comma list of bm25, dense, hybrid.")] = (
+        "bm25,dense,hybrid"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    indexes_dir: Annotated[Path, typer.Option(help="Embeddings (never committed).")] = Path(
+        "data/indexes"
+    ),
+    config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+    device: Annotated[str, typer.Option(help="auto, cpu, mps or cuda.")] = "auto",
+) -> None:
+    """T3 keyword/embedding baselines (Hit@k, <= 3 documents each) and the T2 majority class.
+
+    Dense and hybrid are skipped, with the reason, when the [dense] extra or the embeddings are
+    missing. The test split needs the frozen gold and its tag (C2).
+    """
+    try:
+        if split is GoldSplit.TEST:
+            require_default_split_inputs(
+                "test", "test baselines", manifest_dir=manifest_dir, gold_dir=gold_dir,
+                export=export,
+            )  # fmt: skip
+        report = run_baselines(
+            gold_version=gold, dev_gold=dev_gold, split=split.value, corpus=corpus,
+            retrievers=[n.strip() for n in retrievers.split(",") if n.strip()],
+            gold_dir=gold_dir, manifest_dir=manifest_dir, corpus_dir=corpus_dir,
+            indexes_dir=indexes_dir, retrieval_config=config, export=export, device=device,
+            tag_exists=git_tag_exists,
+        )  # fmt: skip
+    except (
+        ScoreError,
+        TestGateError,
+        RetrievalEvalError,
+        GoldError,
+        SplitError,
+        TaskExportError,
+        RetrievalConfigError,
+        RetrievalError,
+        CorpusBuildError,
+        FileNotFoundError,
+    ) as exc:
+        _fail(exc, "score baseline")
     atomic_write_text(out, report)
     typer.echo(f"wrote {out}")
 

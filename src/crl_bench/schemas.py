@@ -1136,6 +1136,7 @@ class ThresholdLock(_Model):
     config_sha256: Sha256
     devset_manifest_sha256: Sha256
     labels_sha256: Sha256  # the R1 label sheet
+    labels_r2_sha256: Sha256 | None  # the R2 sheet; None when there is none (no kappa)
     n_units: int = Field(ge=2)
     n_supported: int = Field(ge=1)
     n_not_supported: int = Field(ge=1)

@@ -52,6 +52,7 @@ class DevsetError(ValueError):
 
 class DevsetUnit(_Model):
     unit_id: NonEmptyStr
+    item_id: NonEmptyStr  # the deficiency item (counts toward the 2-claim cap on extension)
     claim_sha256: Sha256
     cited_in_context: list[NonEmptyStr]
     stratum: NonEmptyStr  # "<condition>/<basis>"
@@ -130,11 +131,8 @@ def draw(
         return []
     taken_ids = {u.unit_id for u in taken}
     used: dict[tuple[str, str], int] = defaultdict(int)
-    by_id = {c.unit.unit_id: c for c in candidates}
-    for u in taken:
-        c = by_id.get(u.unit_id)
-        if c is not None:
-            used[c.key] += 1
+    for u in taken:  # earlier draws count even if their record is no longer a candidate
+        used[(u.stratum.split("/", 1)[0], u.item_id)] += 1
     groups: dict[tuple[str, str], list[Candidate]] = defaultdict(list)
     for c in sorted(candidates, key=lambda c: c.unit.unit_id):
         if c.unit.unit_id not in taken_ids:
@@ -164,6 +162,16 @@ def draw(
     for k in sorted(strata):
         chosen += _rng(f"{seed}:stratum:{k}").sample(strata[k], quota[k])
     return sorted(chosen, key=lambda c: c.unit.unit_id)
+
+
+def opaque_ids(man: DevsetManifest, rater: str) -> dict[str, str]:
+    """The rater's opaque id (``U001`` ...) -> unit id, from a seeded shuffle of the rater's
+    units. Raters see only these ids: the unit id embeds a run cache key and the manifest names
+    each unit's stratum (condition and basis), so neither may reach a rater (C-11)."""
+    ids = sorted(u.unit_id for u in man.units) if rater == "R1" else sorted(man.overlap)
+    order = list(ids)
+    _rng(f"{man.seed}:order:{rater}").shuffle(order)
+    return {f"U{n:03d}": uid for n, uid in enumerate(order, 1)}
 
 
 def draw_overlap(unit_ids: Sequence[str], seed: int, tag: str) -> list[str]:
@@ -248,6 +256,9 @@ def validate_sheet(sheet: Mapping[str, tuple[str, str]], expected: Sequence[str]
     wrong = sorted(u for u, (_, rule) in sheet.items() if rule and rule not in RULES)
     if wrong:
         raise DevsetError(f"{who}: {len(wrong)} unit(s) with a rule outside {', '.join(RULES)}")
+    no_v3 = sorted(u for u, (lab, rule) in sheet.items() if lab == "unclear" and rule != "V3")
+    if no_v3:
+        raise DevsetError(f"{who}: {len(no_v3)} unclear unit(s) without rule V3")
 
 
 # --- tau* ------------------------------------------------------------------------------------

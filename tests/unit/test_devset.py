@@ -32,7 +32,8 @@ def _cand(i: int, cond: str = "retrieval", basis: str = "model_inference", item:
     item = item or f"L{i}#d1"
     letter = letter or item.split("#")[0]
     unit = ds.DevsetUnit(
-        unit_id=f"{i:064x}:a0:c0", claim_sha256="a" * 64, cited_in_context=["g-a#body#0"],
+        unit_id=f"{i:064x}:a0:c0", item_id=item, claim_sha256="a" * 64,
+        cited_in_context=["g-a#body#0"],
         stratum=f"{cond}/{basis}", letter_id=letter, family_id=f"fam-{letter}",
     )  # fmt: skip
     return ds.Candidate(unit, cond, item)
@@ -174,6 +175,10 @@ def test_sheets_keep_typed_labels_on_re_export_and_validation_catches_gaps(tmp_p
         ds.validate_sheet({**full, "u9": ("supported", "")}, ["u1", "u2", "u3"], "R1")
     with pytest.raises(ds.DevsetError, match="rule outside"):
         ds.validate_sheet({**full, "u1": ("supported", "V9")}, ["u1", "u2", "u3"], "R1")
+    with pytest.raises(ds.DevsetError, match=r"unclear unit\(s\) without rule V3"):
+        ds.validate_sheet({**full, "u3": ("unclear", "V1")}, ["u1", "u2", "u3"], "R1")
+    with pytest.raises(ds.DevsetError, match=r"unclear unit\(s\) without rule V3"):
+        ds.validate_sheet({**full, "u3": ("unclear", "")}, ["u1", "u2", "u3"], "R1")
 
 
 def test_frozen_files_refuse_other_bytes(tmp_path: Path) -> None:
@@ -293,10 +298,11 @@ def test_the_packet_path_must_be_git_ignored(world: dict[str, Any]) -> None:
 
 
 def _label_all(w: dict[str, Any], man: ds.DevsetManifest, labels: list[str]) -> None:
-    ds.write_sheet(ds.sheet_path(w["ann"], "R1"), [u.unit_id for u in man.units])
+    opaque = sorted(ds.opaque_ids(man, "R1"))  # raters label opaque ids only
+    ds.write_sheet(ds.sheet_path(w["ann"], "R1"), opaque)
     rows = []
-    for u, lab in zip(sorted(man.units, key=lambda u: u.unit_id), labels, strict=True):
-        rows.append({"unit_id": u.unit_id, "label": lab, "rule": "V1"})
+    for u, lab in zip(opaque, labels, strict=True):
+        rows.append({"unit_id": u, "label": lab, "rule": "V3" if lab == "unclear" else "V1"})
     with ds.sheet_path(w["ann"], "R1").open("w", newline="") as fh:
         wr = csv.DictWriter(fh, ["unit_id", "label", "rule"], lineterminator="\n")
         wr.writeheader()
@@ -305,7 +311,7 @@ def _label_all(w: dict[str, Any], man: ds.DevsetManifest, labels: list[str]) -> 
 
 def test_import_checks_the_exact_unit_set_and_r2_is_the_overlap(world: dict[str, Any]) -> None:
     man = _draw(world)
-    ds.write_sheet(ds.sheet_path(world["ann"], "R1"), [u.unit_id for u in man.units])
+    ds.write_sheet(ds.sheet_path(world["ann"], "R1"), sorted(ds.opaque_ids(man, "R1")))
     with pytest.raises(ds.DevsetError, match="without a valid label"):
         dr.run_import(man, "R1", world["ann"])
     _label_all(world, man, ["supported", "unclear"])
@@ -419,7 +425,101 @@ def test_the_lock_contract_is_shared_with_the_scorer(tmp_path: Path) -> None:
         devset_manifest_sha256="b" * 64, labels_sha256="c" * 64, n_units=10, n_supported=5,
         n_not_supported=4, n_unclear=1, bacc_at_tau=0.9, bacc_at_tau_ci=(0.8, 1.0),
         bacc_at_0_5=0.8, bacc_at_0_5_ci=(0.7, 0.9), n_families=5, kappa_r1_r2=None, n_overlap=2,
+        labels_r2_sha256=None,
     )  # fmt: skip
     path = tmp_path / "lock.json"
     path.write_text(lock.model_dump_json(indent=2) + "\n")
     assert t4.load_lock(path) == lock  # what the writer wrote, the reader accepts
+
+
+def test_raters_see_only_opaque_ids_never_unit_ids_cache_keys_or_strata(
+    world: dict[str, Any],
+) -> None:
+    man = _draw(world)
+    for rater in ("R1", "R2"):
+        pkt, sheet, _ = dr.run_export(
+            world["src"], man, world["cs"], rater, annotation_dir=world["ann"],
+            is_ignored=lambda _p: True,
+        )  # fmt: skip
+        seen = pkt.read_text() + sheet.read_text()
+        for u in man.units:
+            assert u.unit_id not in seen
+            assert u.unit_id.split(":")[0] not in seen  # the run cache key
+            assert u.stratum not in seen
+            assert u.stratum.split("/")[1] not in seen  # the basis
+        assert set(re.findall(r"U\d{3}", sheet.read_text())) == {
+            r["unit_id"] for r in csv.DictReader(sheet.read_text().splitlines())
+        }
+    assert set(ds.opaque_ids(man, "R1")) == {"U001", "U002"}
+    # R2 sees only the overlap, under its own numbering
+    assert set(ds.opaque_ids(man, "R2").values()) == set(man.overlap)
+
+
+def test_opaque_ids_map_back_on_threshold_import(world: dict[str, Any]) -> None:
+    man = _draw(world)
+    mapping = ds.opaque_ids(man, "R1")
+    assert sorted(mapping.values()) == sorted(u.unit_id for u in man.units)
+    assert mapping == ds.opaque_ids(man, "R1")  # stable
+
+
+def test_the_lock_binds_the_r2_sheet_when_there_is_one(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    man = _draw(world)
+    fake = FakeVerifier({}, default=0.0)
+    cache = VerifierCache(world["tmp"] / "runs" / "verifier")
+    verify_matrix(world["src"].m, world["src"].resolved, world["src"].store,
+                  world["src"].contexts, world["cs"], fake, cache,
+                  conditions=(Condition.RETRIEVAL,), versions=VERSIONS)  # fmt: skip
+    monkeypatch.setattr(dr, "verifier_version", lambda _c: fake.version)
+    monkeypatch.setattr(dr, "verifier_config_sha256", lambda _c: fake.config_sha256)
+    _label_all(world, man, ["supported", "not_supported"])
+    kw: dict[str, Any] = {
+        "verifier_path": REPO / "configs" / "verifier.yaml", "runs_dir": world["tmp"] / "runs",
+        "manifest_dir": world["man_dir"], "annotation_dir": world["ann"], "export": EXPORT,
+        "n_resamples": 20, "reports_dir": world["tmp"] / "reports",
+    }  # fmt: skip
+    lock, path, _ = dr.run_threshold(man, world["src"], world["cs"], **kw)
+    assert lock.labels_r2_sha256 is None
+    path.unlink()
+    r2 = ds.sheet_path(world["ann"], "R2")
+    ds.write_sheet(r2, sorted(ds.opaque_ids(man, "R2")))
+    with r2.open() as fh:
+        rows = list(csv.DictReader(fh))
+    for r in rows:
+        r["label"], r["rule"] = "supported", "V1"
+    with r2.open("w", newline="") as fh:
+        wr = csv.DictWriter(fh, ["unit_id", "label", "rule"], lineterminator="\n")
+        wr.writeheader()
+        wr.writerows(rows)
+    from crl_bench.hashing import sha256_file
+
+    lock2, _, _ = dr.run_threshold(man, world["src"], world["cs"], **kw)
+    assert lock2.labels_r2_sha256 == sha256_file(r2)
+
+
+def test_extend_refuses_after_a_lock_or_typed_labels_and_v1_needs_200(
+    world: dict[str, Any],
+) -> None:
+    man = _draw(world)
+    kw: dict[str, Any] = {"manifest_dir": world["man_dir"], "export": EXPORT,
+                          "annotation_dir": world["ann"]}  # fmt: skip
+    with pytest.raises(ds.DevsetError, match="needs at least 200"):
+        dr.run_sample(world["src"], n=2, devset="v1", **kw)
+    ds.lock_path(world["man_dir"], "v1-smoke").write_text("{}")
+    with pytest.raises(ds.DevsetError, match="can no longer be extended"):
+        dr.run_sample(world["src"], n=2, extend_to=3, devset="v1-smoke", **kw)
+    ds.lock_path(world["man_dir"], "v1-smoke").unlink()
+    _label_all(world, man, ["supported", "not_supported"])
+    with pytest.raises(ds.DevsetError, match="shift the opaque ids"):
+        dr.run_sample(world["src"], n=2, extend_to=3, devset="v1-smoke", **kw)
+
+
+def test_units_drawn_earlier_count_toward_the_item_cap_even_if_no_longer_candidates() -> None:
+    old = [_cand(1, item="L1#d1").unit, _cand(2, item="L1#d1").unit]
+    pool = [_cand(i, item="L1#d1") for i in range(10, 14)] + [_cand(20 + i) for i in range(3)]
+    more = ds.draw(pool, 5, 1, taken=old)  # the old two are gone from the pool but still count
+    assert len(more) == 3
+    assert all(c.item_id != "L1#d1" for c in more)
+    with pytest.raises(ds.DevsetError, match="only 3 eligible"):
+        ds.draw(pool, 6, 1, taken=old)

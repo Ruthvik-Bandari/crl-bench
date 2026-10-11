@@ -107,7 +107,24 @@ TAUS: Final = tuple(round(0.1 * i, 1) for i in range(1, 10))
 PROVISIONAL_TAU: Final = 0.5
 NOT_EVALUATED: Final = "NOT EVALUATED (run crl-bench verify run)"
 PROVISIONAL_BANNER: Final = "PROVISIONAL threshold 0.5 (not locked, D-007)"
+FULL_DEVSET_N: Final = 200
 EXPLORATORY: Final = "exploratory (D-010): self-reported links, no paired test"
+
+
+def require_release_lock(lock: ThresholdLock | None, manifest_dir: Path) -> ThresholdLock:
+    """A test-split score or audit needs the real dev set's lock (C-6, C-10, D-007): devset
+    ``v1``, at least 200 units, and the manifest on disk is the one the lock was fitted on."""
+    if lock is None:
+        raise ScoreError("a test-split T4 score needs --threshold-lock (C-10, D-007)")
+    if lock.devset != "v1" or lock.n_units < FULL_DEVSET_N:
+        raise ScoreError(
+            f"the threshold lock is for dev set {lock.devset!r} with {lock.n_units} units; a "
+            f"test-split run needs the full dev set v1 (at least {FULL_DEVSET_N} units, C-6)"
+        )
+    manifest = manifest_dir / f"verifier-devset-{lock.devset}.json"
+    if not manifest.is_file() or sha256_file(manifest) != lock.devset_manifest_sha256:
+        raise ScoreError("the lock's dev set manifest sha256 does not match the file on disk")
+    return lock
 
 
 def load_lock(path: Path) -> ThresholdLock:
@@ -804,8 +821,8 @@ def run_score_remediation(
         m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
     )
     locked = load_lock(lock) if lock is not None else None
-    if m.split == "test" and locked is None:
-        raise ScoreError("a test-split T4 score needs --threshold-lock (C-10, D-007)")
+    if m.split == "test":
+        require_release_lock(locked, manifest_dir)
     out_path = default_out_path(m.split, m.name, model)
     store = RunStore(runs_dir)
     t1 = load_prompt(m.prompts.T1)

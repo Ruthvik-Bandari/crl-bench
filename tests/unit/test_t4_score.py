@@ -252,6 +252,7 @@ def _lock_dict(**kw: Any) -> dict[str, Any]:
         "n_units": 10, "n_supported": 5, "n_not_supported": 4, "n_unclear": 1,
         "bacc_at_tau": 0.9, "bacc_at_tau_ci": [0.8, 1.0], "bacc_at_0_5": 0.8,
         "bacc_at_0_5_ci": [0.7, 0.9], "n_families": 5, "kappa_r1_r2": 0.7, "n_overlap": 2,
+        "labels_r2_sha256": "d" * 64,
     }  # fmt: skip
     return {**base, **kw}
 
@@ -475,3 +476,29 @@ def test_only_scores_of_the_selected_verifier_are_used_and_the_rest_counted(
     assert (len(index), other) == (1, 1)
     assert index.get(premise_of(TEXTS[P1]), RUN) is not None
     assert index.get(premise_of(TEXTS[P1]), RUN).score == 0.9  # type: ignore[union-attr]
+
+
+def test_a_test_score_needs_the_real_dev_set_lock(tmp_path: Path) -> None:
+    from crl_bench.hashing import sha256_file
+    from crl_bench.schemas import ThresholdLock
+
+    man = tmp_path / "verifier-devset-v1.json"
+    man.write_text("{}")
+    ok = ThresholdLock.model_validate(
+        _lock_dict(n_units=200, devset_manifest_sha256=sha256_file(man))
+    )
+    assert t4.require_release_lock(ok, tmp_path) == ok
+    with pytest.raises(ScoreError, match="needs --threshold-lock"):
+        t4.require_release_lock(None, tmp_path)
+    smoke = ok.model_copy(update={"devset": "v1-smoke"})
+    with pytest.raises(ScoreError, match="full dev set v1"):
+        t4.require_release_lock(smoke, tmp_path)
+    small = ok.model_copy(update={"n_units": 199})
+    with pytest.raises(ScoreError, match="at least 200"):
+        t4.require_release_lock(small, tmp_path)
+    changed = ok.model_copy(update={"devset_manifest_sha256": "e" * 64})
+    with pytest.raises(ScoreError, match="does not match the file on disk"):
+        t4.require_release_lock(changed, tmp_path)
+    (tmp_path / "verifier-devset-v1.json").unlink()
+    with pytest.raises(ScoreError, match="does not match the file on disk"):
+        t4.require_release_lock(ok, tmp_path)

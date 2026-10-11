@@ -45,6 +45,7 @@ from crl_bench.verification.base import (
 from crl_bench.verification.claims import split_claims
 from crl_bench.verification.devset import (
     DEFAULT_SEED,
+    FULL_LABEL,
     FULL_N,
     TRIALS,
     Candidate,
@@ -52,7 +53,6 @@ from crl_bench.verification.devset import (
     DevsetManifest,
     DevsetUnit,
     Scored,
-    _rng,
     bacc_ci,
     balanced_accuracy,
     draw,
@@ -62,6 +62,7 @@ from crl_bench.verification.devset import (
     load_manifest,
     lock_path,
     manifest_path,
+    opaque_ids,
     packet_path,
     read_sheet,
     render_manifest,
@@ -175,6 +176,7 @@ def candidates_of(src: Source) -> list[Candidate]:
             for j, claim in enumerate(split_claims(action.action)):
                 unit = DevsetUnit(
                     unit_id=f"{key}:a{i}:c{j}",
+                    item_id=item_id,
                     claim_sha256=sha256_text(claim),
                     cited_in_context=cited,
                     stratum=f"{cond}/{action.basis.value}",
@@ -194,6 +196,7 @@ def run_sample(
     devset: str | None,
     manifest_dir: Path,
     export: str,
+    annotation_dir: Path = Path("annotation"),
 ) -> tuple[str, DevsetManifest, str]:
     """Draw (or extend) and freeze the manifest. Returns (path name, manifest, status)."""
     cands = candidates_of(src)
@@ -201,8 +204,10 @@ def run_sample(
         {c.unit.letter_id for c in cands}, manifest_dir, export, purpose="verifier dev set"
     )
     cache_keys = [k for k, *_ in src.records]
+    label = devset or label_for(extend_to or n)
+    if label == FULL_LABEL and (extend_to or n) < FULL_N:
+        raise DevsetError(f"the label {FULL_LABEL} needs at least {FULL_N} units (C-6)")
     if extend_to is None:
-        label = devset or label_for(n)
         path = manifest_path(manifest_dir, label)
         if path.exists():
             raise DevsetError(f"{path.name} exists: a second draw refuses (use --extend-to)")
@@ -215,9 +220,13 @@ def run_sample(
             source_cells_sha256=source_sha(cache_keys), units=units, overlap=overlap,
         )  # fmt: skip
         return path.name, man, write_frozen(path, render_manifest(man), "the dev set")
-    label = devset or label_for(n)
     path = manifest_path(manifest_dir, label)
     old = load_manifest(path)
+    if lock_path(manifest_dir, label).exists():
+        raise DevsetError("a threshold lock exists for this dev set: it can no longer be extended")
+    r1 = sheet_path(annotation_dir, "R1")
+    if r1.exists() and any(lab for lab, _ in read_sheet(r1).values()):
+        raise DevsetError("R1 has typed labels: extending would shift the opaque ids")
     if (old.matrix, old.model, old.seed) != (src.m.name, src.model, seed):
         raise DevsetError("--extend-to needs the same matrix, model and seed as the draw")
     more = draw(cands, extend_to, seed, taken=old.units)
@@ -268,19 +277,20 @@ def render_packet(
     """Rater packet: quote, action, claim, passages; no model, condition, trial, basis or
     score. Units in a seeded shuffled order."""
     by_id = {u.unit_id: u for u in man.units}
-    order = sorted(ids)
-    _rng(f"{man.seed}:order:{rater}").shuffle(order)
+    opaque = opaque_ids(man, rater)  # the rater sees U001..., never the unit id
+    wanted = set(ids)
+    order = [(o, uid) for o, uid in opaque.items() if uid in wanted]
     inputs = _t4_inputs(
         src.m, src.model, src.version, src.resolved.letter_ids, src.resolved.golds,
         src.store, src.t1_sha, None,
     )  # fmt: skip
     lines = [f"# Verifier labelling packet, rater {rater}", "", f"{len(order)} units.", ""]
-    for n, uid in enumerate(order, 1):
+    for shown, uid in order:
         unit = by_id[uid]
         rec = _record_of(src, uid.split(":")[0])
         action, claim = _claim_of(rec, uid, unit.claim_sha256)
         quote = inputs[rec.key.item_id][0]
-        lines += [f"## Unit {n} ({uid})", "", f"Deficiency: {quote}", "", f"Action: {action}", ""]
+        lines += [f"## Unit {shown}", "", f"Deficiency: {quote}", "", f"Action: {action}", ""]
         lines += [f"Claim: **{claim}**", "", "Passages:", ""]
         for cid in unit.cited_in_context:
             text = premise_of(chunk_store.texts[chunk_store.position[cid]])
@@ -304,15 +314,14 @@ def run_export(
     require_ignored_output(pkt, is_ignored)  # the packet carries text: fail closed
     atomic_write_text(pkt, render_packet(man, src, chunk_store, rater, ids))
     sheet = sheet_path(annotation_dir, rater)
-    write_sheet(sheet, ids)
+    write_sheet(sheet, list(opaque_ids(man, rater)))  # keyed by opaque ids only
     return pkt, sheet, len(ids)
 
 
 def run_import(man: DevsetManifest, rater: str, annotation_dir: Path) -> dict[str, int]:
     """Validate a rater's sheet; return label counts."""
     sheet = read_sheet(sheet_path(annotation_dir, rater))
-    expected = [u.unit_id for u in man.units] if rater == "R1" else list(man.overlap)
-    validate_sheet(sheet, expected, f"{rater} sheet")
+    validate_sheet(sheet, list(opaque_ids(man, rater)), f"{rater} sheet")
     counts: dict[str, int] = {}
     for label, _ in sheet.values():
         counts[label] = counts.get(label, 0) + 1
@@ -399,8 +408,10 @@ def run_threshold(
     guard_dev_letters(
         {u.letter_id for u in man.units}, manifest_dir, export, purpose="verifier dev set"
     )
-    sheet1 = read_sheet(sheet_path(annotation_dir, "R1"))
-    validate_sheet(sheet1, [u.unit_id for u in man.units], "R1 sheet")
+    raw1 = read_sheet(sheet_path(annotation_dir, "R1"))
+    map1 = opaque_ids(man, "R1")
+    validate_sheet(raw1, list(map1), "R1 sheet")
+    sheet1 = {map1[o]: v for o, v in raw1.items()}  # back to unit ids
     cfg, _ = load_verifier_config(verifier_path)
     vversion, vconfig = verifier_version(cfg), verifier_config_sha256(cfg)
     index, _other = select_scores(VerifierCache(runs_dir / "verifier"), vversion, vconfig)
@@ -422,8 +433,10 @@ def run_threshold(
     note = "no R2 sheet"
     sheet2_path = sheet_path(annotation_dir, "R2")
     if sheet2_path.exists():
-        sheet2 = read_sheet(sheet2_path)
-        validate_sheet(sheet2, list(man.overlap), "R2 sheet")
+        raw2 = read_sheet(sheet2_path)
+        map2 = opaque_ids(man, "R2")
+        validate_sheet(raw2, list(map2), "R2 sheet")
+        sheet2 = {map2[o]: v for o, v in raw2.items()}
         k = cohen_kappa([(sheet1[u][0], sheet2[u][0]) for u in man.overlap])
         kappa = k.kappa
         note = f"kappa {fmt_metric(k.kappa)}, observed agreement {fmt_metric(k.raw_agreement)}"
@@ -434,6 +447,7 @@ def run_threshold(
         verifier_version=vversion, config_sha256=vconfig,
         devset_manifest_sha256=sha256_file(manifest_path(manifest_dir, man.label)),
         labels_sha256=sha256_file(sheet_path(annotation_dir, "R1")),
+        labels_r2_sha256=sha256_file(sheet2_path) if sheet2_path.exists() else None,
         n_units=len(sheet1), n_supported=sum(s.label == "supported" for s in scored),
         n_not_supported=sum(s.label == "not_supported" for s in scored), n_unclear=n_unclear,
         bacc_at_tau=bacc, bacc_at_tau_ci=(ci_t.lo, ci_t.hi), bacc_at_0_5=half,

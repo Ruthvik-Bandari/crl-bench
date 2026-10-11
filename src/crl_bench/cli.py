@@ -1382,6 +1382,7 @@ def devset_sample(
     seed: Annotated[int, typer.Option(help="Draw seed.")] = DEVSET_SEED,
     extend_to: Annotated[int | None, typer.Option(help="Append units up to this total.")] = None,
     devset: Annotated[str | None, typer.Option(help="Dev set label (default: by --n).")] = None,
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
     matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
     runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
     manifest_dir: ManifestDir = Path("data/manifests"),
@@ -1397,7 +1398,7 @@ def devset_sample(
                              contexts_dir, export)  # fmt: skip
         name, man, status = run_devset_sample(
             src, n=n, seed=seed, extend_to=extend_to, devset=devset, manifest_dir=manifest_dir,
-            export=export,
+            export=export, annotation_dir=annotation_dir,
         )  # fmt: skip
     except _VERIFY_ERRORS as exc:
         _fail(exc, "verify devset sample")

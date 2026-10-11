@@ -11,7 +11,9 @@ never committed) and fills the sheet `annotation/verifier-dev-labels-<rater>.csv
 ## What you see, and what you must not use
 
 A unit shows the deficiency quote, one action of a remediation plan, one claim of that action
-(highlighted), and the passages that action cites. Label from these alone. Do not consult the
+(highlighted), and the passages that action cites. Units are numbered `U001`, `U002`, ... in your own order; that number is the only id you see
+and the one the sheet uses (the real ids are never shown, so neither condition nor basis can be
+looked up). Label from these alone. Do not consult the
 verifier, other passages, the rest of the letter, or what you think the guidance says. The
 packet deliberately hides which model, condition, trial, basis or score a unit has; do not try
 to find out.
@@ -26,7 +28,7 @@ to find out.
   (rule V3). Unclear units are excluded from the threshold fit and counted.
 
 Put the rule that decided the label in the `rule` column (V1 to V5); leave it blank only when
-no rule applies.
+no rule applies. An `unclear` label must carry rule V3.
 
 ## Rules and synthetic examples
 

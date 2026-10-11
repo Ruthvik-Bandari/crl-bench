@@ -86,6 +86,8 @@ class BatchItem:
 
 
 DEFICIENCY_FIELD: Final = "deficiency_text"
+REQUESTS_FIELD: Final = "fda_requests_text"
+NO_REQUESTS: Final = "(none stated)"
 
 
 def model_item_id(letter_id: str, idx: int) -> str:
@@ -146,6 +148,57 @@ def context_item(
     )
 
 
+def requests_text(requests: Sequence[str]) -> str:
+    """The numbered request list a T4 prompt shows: ``[0] ...`` per line (the indexes
+    ``addresses_requests`` refers to), or ``(none stated)``. ``render`` neutralizes it."""
+    if not requests:
+        return NO_REQUESTS
+    return "\n".join(f"[{i}] {r}" for i, r in enumerate(requests))
+
+
+def remediation_item(item_id: str, quote: str, requests: Sequence[str]) -> BatchItem:
+    """The closed-book T4 item: the deficiency quote and its numbered FDA requests."""
+    return BatchItem(
+        item_id,
+        {DEFICIENCY_FIELD: quote, REQUESTS_FIELD: requests_text(requests)},
+        condition=Condition.CLOSED_BOOK,
+    )
+
+
+def remediation_context_item(
+    bundle: ContextBundle,
+    quote: str,
+    requests: Sequence[str],
+    store: ChunkStore,
+    *,
+    index_view_version: str | None = None,
+) -> BatchItem:
+    """The RETRIEVAL/ORACLE T4 item. ``context_item`` runs first, so every bundle, store, quote,
+    ``input_sha256`` and view check applies unchanged; this adds the request list to the fields
+    and to the key params (the bundle's ``input_sha256`` covers only the T2 fields)."""
+    base = context_item(bundle, quote, store, index_view_version=index_view_version)
+    fields = {
+        DEFICIENCY_FIELD: base.fields[DEFICIENCY_FIELD],
+        REQUESTS_FIELD: requests_text(requests),
+        PASSAGES_FIELD: base.fields[PASSAGES_FIELD],
+    }
+    params = {
+        **base.key_params,
+        "context_input_sha256": bundle.input_sha256 or sha256_text(canonical_json(base.fields)),
+        "requests_sha256": sha256_text(canonical_json(list(requests))),
+    }
+    return BatchItem(base.item_id, fields, params, base.condition)
+
+
+def gold_remediation_items(golds: Iterable[GoldLetter]) -> list[BatchItem]:
+    """Gold-input T4 items: ``<letter_id>#g<idx>`` with the gold deficiency's request quotes."""
+    return [
+        remediation_item(gold_item_id(g.letter_id, idx), d.quote, [r.quote for r in d.fda_requests])
+        for g in golds
+        for idx, d in enumerate(g.deficiencies, 1)
+    ]
+
+
 def gold_items(golds: Iterable[GoldLetter]) -> list[BatchItem]:
     """Gold-input T2/T3 items: ``<letter_id>#g<idx>`` for each gold deficiency, in gold order.
 
@@ -182,6 +235,27 @@ def model_items(
         for idx, d in enumerate(out.deficiencies, 1):
             item_id = model_item_id(letter_id, idx)
             items.append(deficiency_item(item_id, d.quote))
+            letters[item_id] = letter_id
+            texts[item_id] = d.quote
+    return items, letters, texts
+
+
+def model_remediation_items(
+    letter_ids: Sequence[str], t1_records: Mapping[tuple[str, int], RunRecord]
+) -> tuple[list[BatchItem], dict[str, str], dict[str, str]]:
+    """``model_items`` for T4: one ``#d`` item per deficiency of each letter's first-trial T1
+    output, with that deficiency's own ``fda_requests``. Same return shape as ``model_items``."""
+    items: list[BatchItem] = []
+    letters: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    for letter_id in letter_ids:
+        rec = t1_records.get((letter_id, 0))
+        out = None if rec is None else parse_t1(rec)
+        if out is None:
+            continue
+        for idx, d in enumerate(out.deficiencies, 1):
+            item_id = model_item_id(letter_id, idx)
+            items.append(remediation_item(item_id, d.quote, d.fda_requests))
             letters[item_id] = letter_id
             texts[item_id] = d.quote
     return items, letters, texts

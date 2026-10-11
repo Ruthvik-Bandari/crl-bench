@@ -75,9 +75,19 @@ def test_committed_matrices_load_and_hash_the_file() -> None:
         load_matrix(path, "nope")
 
 
-def test_rejects_t4() -> None:
-    with pytest.raises(ValidationError, match="no T4 prompt, gold or verifier: PR 7 scope, D-018"):
-        RunMatrix.model_validate(_spec(tasks=["T1", "T4"]))
+def test_t4_matrix_validates_and_oracle_on_model_inputs_is_refused() -> None:
+    m = RunMatrix.model_validate(
+        _spec(tasks=["T1", "T2", "T4"], conditions=["closed_book", "retrieval"], corpus="v1")
+    )
+    assert "T4" in m.tasks
+    assert (m.prompts.T4_closed, m.prompts.T4_rag) == (
+        "t4_remediation_closed.v1",
+        "t4_remediation_rag.v1",
+    )
+    with pytest.raises(ValidationError, match="oracle runs on gold inputs only"):
+        RunMatrix.model_validate(
+            _spec(tasks=["T4"], conditions=["oracle"], corpus="v1", t23_inputs=["model"])
+        )
 
 
 def test_rejects_test_with_pilot_gold_or_all() -> None:

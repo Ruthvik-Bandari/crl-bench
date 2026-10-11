@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -89,3 +91,40 @@ def test_at_most_three_references() -> None:
         ClassificationMappingOutput(
             primary_category=Category.OTHER, confidence=0.5, references=refs
         )
+
+
+def _action(**kw: Any) -> PlanAction:
+    return PlanAction(action="x", basis=ActionBasis.MODEL_INFERENCE, **kw)
+
+
+def test_remediation_plan_is_bounded_at_ten_actions() -> None:
+    assert (
+        len(RemediationOutput(status=PlanStatus.SUPPORTED, actions=[_action()] * 10).actions) == 10
+    )
+    with pytest.raises(ValidationError, match="at most 10"):
+        RemediationOutput(status=PlanStatus.SUPPORTED, actions=[_action()] * 11)
+
+
+def test_remediation_blank_abstain_reason_is_none() -> None:
+    out = RemediationOutput(status=PlanStatus.SUPPORTED, actions=[_action()], abstain_reason="  ")
+    assert out.abstain_reason is None
+    with pytest.raises(ValidationError, match="abstain_reason"):
+        RemediationOutput(status=PlanStatus.ABSTAIN, abstain_reason="")
+
+
+def test_abstain_reason_is_only_for_abstain() -> None:
+    for status in (
+        PlanStatus.SUPPORTED,
+        PlanStatus.REQUIRES_SPONSOR_INFO,
+        PlanStatus.REQUIRES_AGENCY_CLARIFICATION,
+    ):
+        with pytest.raises(ValidationError, match="only when status is abstain"):
+            RemediationOutput(status=status, actions=[_action()], abstain_reason="why")
+
+
+def test_addresses_requests_are_non_negative_and_unique() -> None:
+    assert _action(addresses_requests=[0, 3]).addresses_requests == [0, 3]
+    with pytest.raises(ValidationError, match="unique"):
+        _action(addresses_requests=[1, 1])
+    with pytest.raises(ValidationError, match=">= 0"):
+        _action(addresses_requests=[-1])

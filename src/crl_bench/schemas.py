@@ -440,6 +440,17 @@ class PlanAction(_Model):
         description="Zero-based indexes into the deficiency's fda_requests this action covers.",
     )
 
+    @field_validator("addresses_requests")
+    @classmethod
+    def _request_indexes(cls, v: list[int]) -> list[int]:
+        """Non-negative and unique. The upper bound depends on the request count, which the
+        schema cannot know; the scorer counts an out-of-range index as invalid."""
+        if any(i < 0 for i in v):
+            raise ValueError("addresses_requests indexes must be >= 0")
+        if len(set(v)) != len(v):
+            raise ValueError("addresses_requests indexes must be unique")
+        return v
+
     @model_validator(mode="after")
     def _guidance_needs_citation(self) -> Self:
         if self.basis is ActionBasis.GUIDANCE_SUPPORTED and not self.citation_ids:
@@ -451,13 +462,21 @@ class RemediationOutput(_Model):
     """T4: remediation plan. No fixed step count; abstention is a valid answer."""
 
     status: PlanStatus
-    actions: list[PlanAction] = Field(default_factory=list)
+    actions: list[PlanAction] = Field(default_factory=list, max_length=10)
     assumptions: list[NonEmptyStr] = Field(default_factory=list)
     missing_information: list[NonEmptyStr] = Field(default_factory=list)
     abstain_reason: str | None = None
 
+    @field_validator("abstain_reason", mode="before")
+    @classmethod
+    def _blank_abstain_is_none(cls, v: object) -> object:
+        """Local models emit "" for "no reason"; that means None."""
+        return None if isinstance(v, str) and not v.strip() else v
+
     @model_validator(mode="after")
     def _status_consistent(self) -> Self:
+        if self.status is not PlanStatus.ABSTAIN and self.abstain_reason is not None:
+            raise ValueError("abstain_reason is allowed only when status is abstain")
         if self.status is PlanStatus.ABSTAIN:
             if not self.abstain_reason:
                 raise ValueError("abstain requires abstain_reason")
@@ -996,6 +1015,8 @@ class MatrixPrompts(_Model):
     T1: NonEmptyStr = "t1_extraction.v2"
     T2_closed: NonEmptyStr = "t2t3_classify_map_closed.v1"
     T2_rag: NonEmptyStr = "t2t3_classify_map_rag.v1"
+    T4_closed: NonEmptyStr = "t4_remediation_closed.v1"
+    T4_rag: NonEmptyStr = "t4_remediation_rag.v1"
 
 
 class RunMatrix(_Model):
@@ -1012,7 +1033,7 @@ class RunMatrix(_Model):
     gold: NonEmptyStr | None = None  # frozen gold version (test: required)
     dev_gold: Path | None = None  # unfrozen dev annotation file (dev only)
     allow_unannotated_dev: bool = False  # C3: lets ``letters: all`` through
-    tasks: list[Literal["T1", "T2"]] = Field(min_length=1)
+    tasks: list[Literal["T1", "T2", "T4"]] = Field(min_length=1)
     t23_inputs: list[Literal["gold", "model"]] = Field(min_length=1)
     conditions: list[Condition] = Field(min_length=1)
     models: list[NonEmptyStr] = Field(min_length=1)
@@ -1020,13 +1041,6 @@ class RunMatrix(_Model):
     prompts: MatrixPrompts = MatrixPrompts()
     corpus: NonEmptyStr | None = None
     retriever: Literal["bm25", "dense", "hybrid"] = "hybrid"
-
-    @field_validator("tasks", mode="before")
-    @classmethod
-    def _no_t4(cls, v: object) -> object:
-        if isinstance(v, list) and "T4" in v:
-            raise ValueError("no T4 prompt, gold or verifier: PR 7 scope, D-018")
-        return v
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:

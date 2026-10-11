@@ -36,14 +36,13 @@ trials, family cluster-bootstrap CI.
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 
 from crl_bench.evaluation.agreement import (
     N_RESAMPLES,
@@ -59,6 +58,7 @@ from crl_bench.evaluation.score import (
     corpus_gold_targets,
     load_doc_targets,
 )
+from crl_bench.hashing import sha256_file
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.prompts import load_prompt
 from crl_bench.retrieval.base import ChunkStore
@@ -88,6 +88,7 @@ from crl_bench.schemas import (
     PlanStatus,
     RemediationOutput,
     Task,
+    ThresholdLock,
 )
 from crl_bench.verification.base import (
     load_verifier_config,
@@ -109,19 +110,10 @@ PROVISIONAL_BANNER: Final = "PROVISIONAL threshold 0.5 (not locked, D-007)"
 EXPLORATORY: Final = "exploratory (D-010): self-reported links, no paired test"
 
 
-class ThresholdLock(BaseModel):
-    """The part of ``verifier-threshold-v1.json`` this scorer needs (other keys are ignored)."""
-
-    model_config = ConfigDict(extra="ignore", frozen=True)
-
-    tau: float = Field(gt=0.0, lt=1.0)
-    verifier_version: str
-    config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 def load_lock(path: Path) -> ThresholdLock:
+    """The lock ``verify threshold`` wrote (the same model; unknown or missing keys refuse)."""
     try:
-        return ThresholdLock.model_validate(json.loads(path.read_text("utf-8")))
+        return ThresholdLock.model_validate_json(path.read_text("utf-8"))
     except (OSError, ValueError, ValidationError) as exc:
         raise ScoreError(f"{path}: unreadable threshold lock ({type(exc).__name__})") from None
 
@@ -448,6 +440,9 @@ class ScoreInfo:
     tau: float
     locked: bool
     verifier_version: str | None
+    lock_sha256: str | None = None  # sha256 of the lock file
+    devset: str | None = None  # the lock's dev set label and manifest sha
+    devset_manifest_sha256: str | None = None
     n_cells: int = 0
     n_missing: int = 0
     n_stale: int = 0
@@ -643,6 +638,14 @@ def render_t4_report(
         + ("" if info.scores_available else " (no cached scores)")
         + f"; tau {info.tau}"
         + (" (locked)" if info.locked else " (provisional)"),
+        *(
+            [
+                f"- threshold lock sha256 `{info.lock_sha256}`; dev set {info.devset} manifest "
+                f"sha256 `{info.devset_manifest_sha256}`"
+            ]
+            if info.locked
+            else []
+        ),
         f"- expected cells {info.n_cells}; missing (absent or error) {info.n_missing}; "
         f"stale records excluded {info.n_stale}; plans without complete scores "
         f"{info.n_unscored_plans}; other-verifier scores excluded {info.n_other_verifier}",
@@ -866,6 +869,9 @@ def run_score_remediation(
     info = ScoreInfo(
         matrix=m.name, split=m.split, model=model, model_version=version, gold_label=gold_label,
         tau=locked.tau if locked else PROVISIONAL_TAU, locked=locked is not None,
+        lock_sha256=sha256_file(lock) if lock is not None else None,
+        devset=locked.devset if locked else None,
+        devset_manifest_sha256=locked.devset_manifest_sha256 if locked else None,
         verifier_version=v_version, n_cells=got.n_cells, n_missing=got.n_missing,
         n_stale=got.n_stale, n_unscored_plans=got.n_unscored_plans, n_other_verifier=n_other,
         scores_available=index is not None, notes=notes,

@@ -245,15 +245,49 @@ def test_an_empty_run_renders() -> None:
     assert "# T4 remediation score" in text
 
 
-def test_threshold_lock_loads_and_bad_ones_are_typed_errors(tmp_path: Path) -> None:
+def _lock_dict(**kw: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "devset": "v1", "tau": 0.42, "grid_step": 0.01, "verifier_version": "v",
+        "config_sha256": "a" * 64, "devset_manifest_sha256": "b" * 64, "labels_sha256": "c" * 64,
+        "n_units": 10, "n_supported": 5, "n_not_supported": 4, "n_unclear": 1,
+        "bacc_at_tau": 0.9, "bacc_at_tau_ci": [0.8, 1.0], "bacc_at_0_5": 0.8,
+        "bacc_at_0_5_ci": [0.7, 0.9], "n_families": 5, "kappa_r1_r2": 0.7, "n_overlap": 2,
+    }  # fmt: skip
+    return {**base, **kw}
+
+
+def test_threshold_lock_loads_and_hand_typed_or_extended_locks_are_refused(
+    tmp_path: Path,
+) -> None:
     good = tmp_path / "lock.json"
-    good.write_text(json.dumps({"tau": 0.42, "verifier_version": "v", "config_sha256": "a" * 64,
-                                "extra": 1}))  # fmt: skip
+    good.write_text(json.dumps(_lock_dict()))
     assert t4.load_lock(good).tau == 0.42
-    bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"tau": 1.5, "verifier_version": "v", "config_sha256": "a" * 64}))
-    with pytest.raises(ScoreError, match="unreadable threshold lock"):
-        t4.load_lock(bad)
+    for name, content in (
+        ("three-key", {"tau": 0.5, "verifier_version": "v", "config_sha256": "a" * 64}),
+        ("extra key", _lock_dict(extra=1)),
+        ("bad tau", _lock_dict(tau=1.5)),
+        ("no devset sha", {k: v for k, v in _lock_dict().items() if k != "devset_manifest_sha256"}),
+    ):
+        bad = tmp_path / f"{name}.json"
+        bad.write_text(json.dumps(content))
+        with pytest.raises(ScoreError, match="unreadable threshold lock"):
+            t4.load_lock(bad)
+
+
+def test_the_header_prints_the_lock_and_devset_shas(rag_sample: t4.T4Sample) -> None:
+    text = t4.render_t4_report(
+        [rag_sample],
+        _info(
+            locked=True,
+            tau=0.4,
+            lock_sha256="d" * 64,
+            devset="v1",
+            devset_manifest_sha256="b" * 64,
+        ),
+        n_resamples=20,
+    )
+    assert "threshold lock sha256 `" + "d" * 64 in text
+    assert "manifest sha256 `" + "b" * 64 in text
 
 
 # --- from the run cache ---------------------------------------------------------------------

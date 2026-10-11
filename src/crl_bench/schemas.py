@@ -1122,3 +1122,28 @@ class SupportScoreRecord(_Model):
     score: float = Field(ge=0.0, le=1.0)
     n_chunks: int = Field(ge=1)
     truncated: bool = False
+
+
+class ThresholdLock(_Model):
+    """``data/manifests/verifier-threshold-<devset>.json``: the verifier threshold fitted on the
+    human-labelled dev set (D-007) and everything that pins it. The one definition both the
+    writer (``verify threshold``) and the reader (``score remediation``) use."""
+
+    devset: NonEmptyStr  # the dev set label, e.g. "v1" or "v1-smoke"
+    tau: float = Field(gt=0.0, lt=1.0)
+    grid_step: float = Field(gt=0, le=0.5)
+    verifier_version: NonEmptyStr
+    config_sha256: Sha256
+    devset_manifest_sha256: Sha256
+    labels_sha256: Sha256  # the R1 label sheet
+    n_units: int = Field(ge=2)
+    n_supported: int = Field(ge=1)
+    n_not_supported: int = Field(ge=1)
+    n_unclear: int = Field(ge=0)  # excluded from the fit
+    bacc_at_tau: float = Field(ge=0.0, le=1.0)
+    bacc_at_tau_ci: tuple[float | None, float | None]
+    bacc_at_0_5: float = Field(ge=0.0, le=1.0)
+    bacc_at_0_5_ci: tuple[float | None, float | None]
+    n_families: int = Field(ge=0)
+    kappa_r1_r2: float | None = None
+    n_overlap: int = Field(ge=0)

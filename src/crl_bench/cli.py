@@ -63,6 +63,7 @@ from crl_bench.corpus.text import TextExtractionError, document_text, ocr_page_t
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
+    N_RESAMPLES,
     AgreementError,
     compute_agreement,
     file_sha256,
@@ -182,6 +183,17 @@ from crl_bench.schema_export import stale_schemas, write_schemas
 from crl_bench.schemas import Condition, GoldLetter, LetterRecord, VerifierConfig
 from crl_bench.verification.base import Verifier, VerifierConfigError
 from crl_bench.verification.cli_support import pin_lines, run_verify
+from crl_bench.verification.devset import DEFAULT_SEED as DEVSET_SEED
+from crl_bench.verification.devset import DevsetError
+from crl_bench.verification.devset import load_manifest as load_devset_manifest
+from crl_bench.verification.devset import manifest_path as devset_manifest_path
+from crl_bench.verification.devset_run import Source as DevsetSource
+from crl_bench.verification.devset_run import load_chunk_store_for as load_devset_chunk_store
+from crl_bench.verification.devset_run import load_source as load_devset_source
+from crl_bench.verification.devset_run import run_export as run_devset_export
+from crl_bench.verification.devset_run import run_import as run_devset_import
+from crl_bench.verification.devset_run import run_sample as run_devset_sample
+from crl_bench.verification.devset_run import run_threshold as run_devset_threshold
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
@@ -1287,7 +1299,7 @@ def run_matrix_cmd(
 
 
 _VERIFY_ERRORS: tuple[type[Exception], ...] = (
-    *_CLI_ERRORS, DenseUnavailableError, WeightsError, VerifierConfigError,
+    *_CLI_ERRORS, DenseUnavailableError, WeightsError, VerifierConfigError, DevsetError,
 )  # fmt: skip
 verify_app = typer.Typer(no_args_is_help=True, help="Support verification of T4 plans.")
 app.add_typer(verify_app, name="verify")
@@ -1345,6 +1357,139 @@ def verify_run(
         _fail(exc, "verify run")
     for line in lines:
         typer.echo(line)
+
+
+devset_app = typer.Typer(no_args_is_help=True, help="The verifier dev set (human labels).")
+verify_app.add_typer(devset_app, name="devset")
+
+
+def _devset_source(
+    matrix: str, model: str, matrix_path: Path, runs_dir: Path, manifest_dir: Path,
+    gold_dir: Path, contexts_dir: Path, export: str,
+) -> DevsetSource:  # fmt: skip
+    return load_devset_source(
+        matrix=matrix, model=model, matrix_path=matrix_path, runs_dir=runs_dir,
+        manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir, export=export,
+        tag_exists=git_tag_exists,
+    )  # fmt: skip
+
+
+@devset_app.command("sample")
+def devset_sample(
+    matrix: Annotated[str, typer.Option(help="A dev T4 matrix in configs/runs.yaml.")],
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
+    n: Annotated[int, typer.Option(help="Units to draw (200 for v1; fewer is a v1-smoke).")] = 200,
+    seed: Annotated[int, typer.Option(help="Draw seed.")] = DEVSET_SEED,
+    extend_to: Annotated[int | None, typer.Option(help="Append units up to this total.")] = None,
+    devset: Annotated[str | None, typer.Option(help="Dev set label (default: by --n).")] = None,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Draw and freeze the dev set from dev-split T4 RAG records (a second draw refuses)."""
+    try:
+        src = _devset_source(matrix, model, matrix_path, runs_dir, manifest_dir, gold_dir,
+                             contexts_dir, export)  # fmt: skip
+        name, man, status = run_devset_sample(
+            src, n=n, seed=seed, extend_to=extend_to, devset=devset, manifest_dir=manifest_dir,
+            export=export,
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify devset sample")
+    typer.echo(
+        f"{status} {name}: {man.n} units (shortfall {man.shortfall}), "
+        f"{len(man.overlap)} in the R2 overlap"
+    )
+
+
+@devset_app.command("export")
+def devset_export(
+    devset: Annotated[str, typer.Option(help="Dev set label, e.g. v1.")],
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Write the rater's git-ignored packet and the text-free label sheet (blank labels)."""
+    try:
+        man = load_devset_manifest(devset_manifest_path(manifest_dir, devset))
+        src = _devset_source(man.matrix, man.model, matrix_path, runs_dir, manifest_dir, gold_dir,
+                             contexts_dir, export)  # fmt: skip
+        store = load_devset_chunk_store(src, corpus_dir, manifest_dir, retrieval_config)
+        pkt, sheet, count = run_devset_export(
+            src, man, store, rater, annotation_dir=annotation_dir
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify devset export")
+    typer.echo(f"wrote {pkt} (git-ignored) and {sheet}: {count} units")
+
+
+@devset_app.command("import")
+def devset_import(
+    devset: Annotated[str, typer.Option(help="Dev set label, e.g. v1.")],
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+) -> None:
+    """Validate a rater's committed label sheet (complete, valid labels, exact unit set)."""
+    try:
+        man = load_devset_manifest(devset_manifest_path(manifest_dir, devset))
+        counts = run_devset_import(man, rater, annotation_dir)
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify devset import")
+    typer.echo(f"{rater} sheet valid: {counts}")
+
+
+@verify_app.command("threshold")
+def verify_threshold(
+    devset: Annotated[str, typer.Option(help="Dev set label, e.g. v1.")],
+    verifier: Annotated[Path, typer.Option(help="Verifier config.")] = Path(
+        "configs/verifier.yaml"
+    ),
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+    reports_dir: Annotated[Path, typer.Option(help="Reports.")] = Path("reports"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Fit and freeze the verifier threshold on the R1 labels; aggregates only."""
+    try:
+        man = load_devset_manifest(devset_manifest_path(manifest_dir, devset))
+        src = _devset_source(man.matrix, man.model, matrix_path, runs_dir, manifest_dir, gold_dir,
+                             contexts_dir, export)  # fmt: skip
+        store = load_devset_chunk_store(src, corpus_dir, manifest_dir, retrieval_config)
+        lock, lock_file, report = run_devset_threshold(
+            man, src, store, verifier_path=verifier, runs_dir=runs_dir, manifest_dir=manifest_dir,
+            annotation_dir=annotation_dir, export=export, n_resamples=N_RESAMPLES,
+            reports_dir=reports_dir,
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify threshold")
+    typer.echo(f"tau* {lock.tau}; wrote {lock_file} and {report}")
 
 
 def _minicheck(cfg: VerifierConfig) -> Verifier:

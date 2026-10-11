@@ -95,6 +95,8 @@ module = [
     "sentence_transformers.*",
     "huggingface_hub",
     "torch",
+    "transformers",
+    "transformers.*",
 ]
 ignore_missing_imports = true
 

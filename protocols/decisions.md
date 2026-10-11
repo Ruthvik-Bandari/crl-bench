@@ -633,7 +633,10 @@ headline number; the module docstring states the same rules.
 
 **Open items** (known, deliberately not done in PR 5):
 - Gold-free citation validity on test-unannotated letters (D-016 item 6) is not implemented in
-  PR 5.
+  PR 5. (PR 7 adds `crl-bench score gold-free`: schema health, citation status per kind, the
+  nonexistent-citation lower bound, closed-book fabricated ids and the retrieval in-context id rate,
+  on the `#d` records of the unannotated test letters; C2-gated, and a gold-sample letter among the
+  records is a hard error.)
 - No CLI yet runs T1 on test letters or T2/T3 on gold-input `#g` items (`runner.gold_items` has
   no caller); the full-runs PR adds `crl-bench run`. `crl-bench score` is tested on synthetic
   records only.

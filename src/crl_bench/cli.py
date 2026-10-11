@@ -73,6 +73,7 @@ from crl_bench.evaluation.agreement import (
     render_disagreements,
 )
 from crl_bench.evaluation.baselines import run_baselines
+from crl_bench.evaluation.gold_free import run_gold_free
 from crl_bench.evaluation.pilot import write_gold_template
 from crl_bench.evaluation.retrieval_eval import (
     DEFAULT_EXPORT,
@@ -1865,6 +1866,70 @@ def score_baseline(
         FileNotFoundError,
     ) as exc:
         _fail(exc, "score baseline")
+    atomic_write_text(out, report)
+    typer.echo(f"wrote {out}")
+
+
+@score_app.command("gold-free")
+def score_gold_free(
+    gold: Annotated[str, typer.Option(help="Frozen gold version (gates the command; test).")],
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
+    out: Annotated[Path, typer.Option(help="Report, e.g. runs/reports/gold-free-<model>.md.")],
+    condition: Annotated[Condition, typer.Option(help="closed_book or retrieval.")] = (
+        Condition.CLOSED_BOOK
+    ),
+    corpus: Annotated[str | None, typer.Option(help="Corpus version (retrieval).")] = None,
+    model_version: Annotated[
+        str | None, typer.Option(help="Pinned version; default: the one in the cache.")
+    ] = None,
+    t1_prompt: Annotated[str, typer.Option(help="T1 prompt (prompts/<name>.md).")] = T1_PROMPT,
+    t23_prompt: Annotated[
+        str | None, typer.Option(help="T2+T3 prompt (default: by condition).")
+    ] = None,
+    trials: Annotated[
+        int | None, typer.Option(help="Expected trials per item (default: the most seen).")
+    ] = None,
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    catalog_dir: CatalogDir = Path("data/catalogs"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
+        "data/contexts"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+) -> None:
+    """Gold-free citation validity of a model's `#d` records on the unannotated test letters.
+
+    No gold-dependent number is computed. C2-gated: the frozen gold and its tag must exist and the
+    inputs stay at their defaults. A gold-sample letter among the records is a hard error.
+    """
+    try:
+        require_default_split_inputs(
+            "test", "gold-free scoring", manifest_dir=manifest_dir, gold_dir=gold_dir,
+            export=export,
+        )  # fmt: skip
+        report = run_gold_free(
+            gold_version=gold, model=model, model_version=model_version, condition=condition,
+            corpus=corpus, t1_prompt=t1_prompt, t23_prompt=t23_prompt, trials=trials,
+            gold_dir=gold_dir, manifest_dir=manifest_dir, catalog_dir=catalog_dir,
+            runs_dir=runs_dir, contexts_dir=contexts_dir, tag_exists=git_tag_exists,
+            export=export,
+        )  # fmt: skip
+    except (
+        ScoreError,
+        TestGateError,
+        ContextsError,
+        GoldError,
+        SplitError,
+        TaskExportError,
+        CacheError,
+        CatalogsMissingError,
+        PromptError,
+        FileNotFoundError,
+    ) as exc:
+        _fail(exc, "score gold-free")
     atomic_write_text(out, report)
     typer.echo(f"wrote {out}")
 

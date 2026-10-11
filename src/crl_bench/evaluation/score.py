@@ -658,13 +658,19 @@ def gold_targets(d: GoldDeficiency, *, chosen_only: bool = False) -> frozenset[s
     )
 
 
-def t3_sample(
-    item: GoldItem,
-    trial: int,
-    out: ClassificationMappingOutput | None,
-    letter_date: date | None,
-    catalogs: Catalogs,
-) -> T3Sample:
+@dataclass(frozen=True)
+class ResolvedRefs:
+    offers: tuple[tuple[str, ...], ...]  # per predicted reference string: its citations
+    rows: tuple[RefRowLite, ...]
+    n_refs: int
+    n_fabricated_refs: int  # references with a non-empty citation_ids
+    n_fabricated_ids: int
+
+
+def reference_rows_for(
+    out: ClassificationMappingOutput | None, letter_date: date | None, catalogs: Catalogs
+) -> ResolvedRefs:
+    """Resolve every predicted reference string on the letter date (no gold involved)."""
     offers: list[tuple[str, ...]] = []
     rows: list[RefRowLite] = []
     n_fab_refs = n_fab_ids = 0
@@ -678,6 +684,17 @@ def t3_sample(
         )
         n_fab_refs += bool(ref.citation_ids)
         n_fab_ids += len(ref.citation_ids)
+    return ResolvedRefs(tuple(offers), tuple(rows), len(refs), n_fab_refs, n_fab_ids)
+
+
+def t3_sample(
+    item: GoldItem,
+    trial: int,
+    out: ClassificationMappingOutput | None,
+    letter_date: date | None,
+    catalogs: Catalogs,
+) -> T3Sample:
+    r = reference_rows_for(out, letter_date, catalogs)
     return T3Sample(
         item.item_id,
         item.letter_id,
@@ -685,11 +702,11 @@ def t3_sample(
         trial,
         gold_targets(item.deficiency),
         gold_targets(item.deficiency, chosen_only=True),
-        tuple(offers),
-        tuple(rows),
-        len(refs),
-        n_fab_refs,
-        n_fab_ids,
+        r.offers,
+        r.rows,
+        r.n_refs,
+        r.n_fabricated_refs,
+        r.n_fabricated_ids,
     )
 
 
@@ -1138,6 +1155,28 @@ def _t2_section(samples: Sequence[T2Sample], n_resamples: int) -> list[str]:
     return out
 
 
+def status_table_lines(rows: Sequence[RefRowLite]) -> list[str]:
+    """The per-kind citation-status table (shared by the model and gold-free reports)."""
+    out = [
+        "",
+        "| kind | resolved | paragraph not checked | ambiguous | unresolved | unverifiable | "
+        "verified_invalid | rows |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for kind in KINDS:
+        of_kind = [row for row in rows if row.kind == kind]
+        pnc = sum(r.status == "resolved" and r.reason == PARAGRAPH_NOT_CHECKED for r in of_kind)
+        res = sum(r.status == "resolved" for r in of_kind) - pnc
+        cells = [
+            sum(r.status == st for r in of_kind)
+            for st in ("ambiguous", "unresolved", "unverifiable", "verified_invalid")
+        ]
+        out.append(
+            f"| {kind} | {res} | {pnc} | " + " | ".join(map(str, cells)) + f" | {len(of_kind)} |"
+        )
+    return out
+
+
 def t3_hit_lines(samples: Sequence[T3Sample], n_resamples: int) -> list[str]:
     """The Hit@k lines (with CIs and eligible counts) shared by the model report and baselines."""
 
@@ -1190,23 +1229,7 @@ def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -
         'codes absent from the catalog are "unverifiable"; CFR "paragraph not checked" is its '
         "own column):"
     )
-    out += [
-        "",
-        "| kind | resolved | paragraph not checked | ambiguous | unresolved | unverifiable | "
-        "verified_invalid | rows |",
-        "|---|---|---|---|---|---|---|---|",
-    ]
-    for kind in KINDS:
-        of_kind = [row for row in rows if row.kind == kind]
-        pnc = sum(r.status == "resolved" and r.reason == PARAGRAPH_NOT_CHECKED for r in of_kind)
-        res = sum(r.status == "resolved" for r in of_kind) - pnc
-        cells = [
-            sum(r.status == st for r in of_kind)
-            for st in ("ambiguous", "unresolved", "unverifiable", "verified_invalid")
-        ]
-        out.append(
-            f"| {kind} | {res} | {pnc} | " + " | ".join(map(str, cells)) + f" | {len(of_kind)} |"
-        )
+    out += status_table_lines(rows)
     out.append("")
     out.append(
         _line(

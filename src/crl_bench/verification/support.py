@@ -137,6 +137,96 @@ def _dedup(ids: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+_Shape = list[tuple[int, list[tuple[str, list[tuple[str, str]]]], list[str], list[str]]]
+
+
+def _shape(
+    out: RemediationOutput, context_ids: Sequence[str], passage_text: Callable[[str], str]
+) -> _Shape:
+    """Per action: (index, [(claim, [(passage id, premise)])], in-context ids, out-of-context
+    ids). The premise is ``premise_of`` of the stored passage text."""
+    in_ctx = set(context_ids)
+    shape: _Shape = []
+    for i, action in enumerate(out.actions):
+        cited = _dedup(action.citation_ids)
+        inside = [c for c in cited if c in in_ctx]
+        outside = [c for c in cited if c not in in_ctx]
+        claims = [
+            (claim, [(pid, premise_of(passage_text(pid))) for pid in inside])
+            for claim in split_claims(action.action)
+        ]
+        shape.append((i, claims, inside, outside))
+    return shape
+
+
+def _assemble(
+    shape: _Shape, resolved: dict[tuple[str, str], SupportScoreRecord]
+) -> list[ActionSupport]:
+    actions: list[ActionSupport] = []
+    for i, claims, inside, outside in shape:
+        built: list[ClaimSupport] = []
+        for claim, keyed in claims:
+            per = {pid: resolved[(prem, claim)].score for pid, prem in keyed}
+            counts = {pid: resolved[(prem, claim)].n_chunks for pid, prem in keyed}
+            cut = any(resolved[(prem, claim)].truncated for _, prem in keyed)
+            built.append(ClaimSupport(claim, per, counts, cut, max(per.values()) if per else None))
+        step = [c.score for c in built if c.score is not None]
+        actions.append(ActionSupport(i, built, inside, outside, min(step) if step else None))
+    return actions
+
+
+class ScoreIndex:
+    """Read-only view of the cached scores of one verifier version and config, by
+    (premise sha, claim sha). ``score remediation`` reads scores through this and never calls a
+    verifier."""
+
+    def __init__(self, records: Sequence[SupportScoreRecord]) -> None:
+        self._by: dict[tuple[str, str], SupportScoreRecord] = {
+            (r.premise_sha256, r.claim_sha256): r for r in records
+        }
+
+    def get(self, premise: str, claim: str) -> SupportScoreRecord | None:
+        return self._by.get((sha256_text(premise), sha256_text(claim)))
+
+    def __len__(self) -> int:
+        return len(self._by)
+
+
+def read_index(cache: VerifierCache, version: str, config_sha256: str) -> ScoreIndex:
+    return ScoreIndex(
+        [
+            r
+            for r in cache.iter_records()
+            if r.verifier_version == version and r.config_sha256 == config_sha256
+        ]
+    )
+
+
+def versions_in(cache: VerifierCache) -> list[tuple[str, str]]:
+    """The distinct (verifier version, config sha) pairs the cache holds, sorted."""
+    return sorted({(r.verifier_version, r.config_sha256) for r in cache.iter_records()})
+
+
+def lookup_plan(
+    out: RemediationOutput,
+    context_ids: Sequence[str],
+    passage_text: Callable[[str], str],
+    index: ScoreIndex,
+) -> PlanSupport | None:
+    """The plan's support from cached scores only; None when any (premise, claim) pair the plan
+    needs has no cached score."""
+    shape = _shape(out, context_ids, passage_text)
+    resolved: dict[tuple[str, str], SupportScoreRecord] = {}
+    for _, claims, _, _ in shape:
+        for claim, keyed in claims:
+            for _, premise in keyed:
+                hit = index.get(premise, claim)
+                if hit is None:
+                    return None
+                resolved[(premise, claim)] = hit
+    return PlanSupport(_assemble(shape, resolved), 0, len(resolved))
+
+
 def score_plan(
     out: RemediationOutput,
     context_ids: Sequence[str],
@@ -145,28 +235,18 @@ def score_plan(
     cache: VerifierCache,
 ) -> PlanSupport:
     """Score every claim of every action against each in-context passage it cites."""
-    in_ctx = set(context_ids)
     plan = PlanSupport()
     pending: list[tuple[str, str]] = []  # (premise, claim) pairs the cache lacks, in order
     resolved: dict[tuple[str, str], SupportScoreRecord] = {}
-    shape: list[tuple[int, list[tuple[str, list[tuple[str, str]]]], list[str], list[str]]] = []
-    for i, action in enumerate(out.actions):
-        cited = _dedup(action.citation_ids)
-        inside = [c for c in cited if c in in_ctx]
-        outside = [c for c in cited if c not in in_ctx]
-        claims: list[tuple[str, list[tuple[str, str]]]] = []
-        for claim in split_claims(action.action):
-            keyed: list[tuple[str, str]] = []
-            for pid in inside:
-                premise = premise_of(passage_text(pid))
+    shape = _shape(out, context_ids, passage_text)
+    for _, claims, _, _ in shape:
+        for claim, keyed in claims:
+            for _, premise in keyed:
                 hit = cache.get(verifier, premise, claim)
                 if hit is not None:
                     resolved.setdefault((premise, claim), hit)
                 elif (premise, claim) not in pending:
                     pending.append((premise, claim))
-                keyed.append((pid, premise))
-            claims.append((claim, keyed))
-        shape.append((i, claims, inside, outside))
     plan.n_cached = len(resolved)
     if pending:
         scores = verifier.score(pending)
@@ -186,13 +266,5 @@ def score_plan(
             cache.put(rec)
             resolved[(premise, claim)] = rec
         plan.n_new = len(pending)
-    for i, claims, inside, outside in shape:
-        built: list[ClaimSupport] = []
-        for claim, keyed in claims:
-            per = {pid: resolved[(prem, claim)].score for pid, prem in keyed}
-            counts = {pid: resolved[(prem, claim)].n_chunks for pid, prem in keyed}
-            cut = any(resolved[(prem, claim)].truncated for _, prem in keyed)
-            built.append(ClaimSupport(claim, per, counts, cut, max(per.values()) if per else None))
-        step = [c.score for c in built if c.score is not None]
-        plan.actions.append(ActionSupport(i, built, inside, outside, min(step) if step else None))
+    plan.actions = _assemble(shape, resolved)
     return plan

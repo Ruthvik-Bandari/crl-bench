@@ -91,6 +91,7 @@ from crl_bench.evaluation.retrieval_eval import (
     silver_queries,
 )
 from crl_bench.evaluation.score import ScoreError, run_score
+from crl_bench.evaluation.t4 import run_score_remediation, write_t4_report
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
     OcrUnavailableError,
@@ -1772,6 +1773,55 @@ def score_command(
     except _CLI_ERRORS as exc:
         _fail(exc, "score")
     _write_out(out, report, "score", test=split is GoldSplit.TEST)
+
+
+@score_app.command("remediation")
+def score_remediation(
+    matrix: Annotated[str, typer.Option(help="T4 matrix name in configs/runs.yaml.")],
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
+    threshold_lock: Annotated[
+        Path | None, typer.Option(help="Locked verifier threshold (needed for test).")
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option(help="Report (default: reports/ for dev, runs/reports/ test).")
+    ] = None,
+    model_version: Annotated[
+        str | None, typer.Option(help="Pinned version; default: the one in the cache.")
+    ] = None,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Score T4 remediation plans without gold plans (aggregates only; deterministic).
+
+    Reads the run cache, the frozen contexts and the verifier cache; never calls a model or a
+    verifier. Without verifier scores the verifier metrics read NOT EVALUATED.
+    """
+    try:
+        text, default, split = run_score_remediation(
+            matrix=matrix, model=model, lock=threshold_lock, matrix_path=matrix_path,
+            runs_dir=runs_dir, manifest_dir=manifest_dir, gold_dir=gold_dir,
+            contexts_dir=contexts_dir, corpus_dir=corpus_dir, retrieval_config=retrieval_config,
+            export=export, tag_exists=git_tag_exists, model_version=model_version,
+        )  # fmt: skip
+        target = out or default
+        write_t4_report(text, target, split)
+    except _CLI_ERRORS as exc:
+        _fail(exc, "score remediation")
+    typer.echo(f"wrote {target}")
 
 
 @score_app.command("baseline")

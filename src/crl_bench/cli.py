@@ -39,8 +39,8 @@ from crl_bench.corpus.fetch import (
     fetch_corpus,
     load_references,
     select_documents,
-    select_ich,
 )
+from crl_bench.corpus.ich_dates import IchDatesError, load_ich_chains, load_ich_dates
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
@@ -338,17 +338,28 @@ def corpus_fetch(
     profile: Annotated[
         str | None, typer.Option(help="Override the config profile: full | focused.")
     ] = None,
+    refreeze: Annotated[
+        bool,
+        typer.Option(help="Deliberately re-freeze a changed corpus (every byte is still pinned)."),
+    ] = False,
 ) -> None:
     """Fetch the corpus sources (sha-pinned, paced, resumable) and freeze their manifest."""
     try:
         cfg, _ = load_retrieval_config(config)
         if profile is not None:
+            if profile not in ("full", "focused"):
+                raise ValueError(f"--profile must be full or focused, not {profile!r}")
             cfg = cfg.model_copy(
                 update={"corpus": cfg.corpus.model_copy(update={"profile": profile})}
             )
-            cfg = type(cfg).model_validate(cfg.model_dump())
         catalogs = load_catalogs(manifest_dir, catalog_dir)
-        selection = select_documents(catalogs, load_references(manifest_dir), cfg)
+        selection = select_documents(
+            catalogs,
+            load_references(manifest_dir),
+            cfg,
+            ich_dates=load_ich_dates(catalog_dir / "ich-dates.yaml"),
+            ich_chains=load_ich_chains(catalog_dir / "ich-chains.yaml"),
+        )
         started = time.monotonic()
         res = fetch_corpus(
             selection,
@@ -358,6 +369,7 @@ def corpus_fetch(
             version=version,
             profile=cfg.corpus.profile,
             progress=typer.echo,
+            refreeze=refreeze,
         )
     except (
         CatalogsMissingError,
@@ -366,10 +378,10 @@ def corpus_fetch(
         SnapshotError,
         DownloadError,
         FileNotFoundError,
+        IchDatesError,
         ValueError,
     ) as exc:
         _fail(exc, "corpus fetch")
-    _, superseded = select_ich(catalogs.ich)
     typer.echo(
         f"profile {cfg.corpus.profile}: {len(selection)} documents; fetched {res.fetched}, "
         f"reused {res.reused}, removed-versions {res.removed}, missing {len(res.missing)}; "
@@ -377,12 +389,11 @@ def corpus_fetch(
     )
     for source_id, why in res.missing:
         typer.echo(f"missing: {source_id}: {why}")
-    for rec in superseded:
-        typer.echo(f"ICH superseded revision not ingested: {rec.code}")
     if not res.complete:
         typer.echo(
-            "incomplete: retryable failures remain; the manifest was NOT written. "
-            "Rerun the same command to resume.",
+            "incomplete: retryable failures remain"
+            + (" (stopped after repeated failures)" if res.stopped_early else "")
+            + "; the manifest was NOT written. Rerun the same command to resume.",
             err=True,
         )
         raise typer.Exit(code=2)

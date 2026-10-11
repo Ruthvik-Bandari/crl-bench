@@ -21,15 +21,16 @@ from crl_bench.corpus.fetch import (
     DocSelection,
     fetch_corpus,
     select_documents,
-    select_ich,
     sources_paths,
 )
+from crl_bench.corpus.ich_dates import IchChains, IchDate, IchDatesError, ich_validity
 from crl_bench.hashing import sha256_bytes
 from crl_bench.ingest.download import (
     CheckedRedirectHandler,
     DownloadError,
     ShaMismatchError,
 )
+from crl_bench.ingest.snapshot import SnapshotError
 from crl_bench.references.resolve import Catalogs
 from crl_bench.schemas import (
     GuidanceRecord,
@@ -94,6 +95,20 @@ ICH = [
 ]
 
 
+def _d(day: str) -> IchDate:
+    return IchDate(date=date.fromisoformat(day), source="page1", page=1, milestone="step4")
+
+
+DATES = {"E1": _d("1994-10-27"), "E6(R2)": _d("2016-11-09"), "E6(R3)": _d("2025-01-06")}
+CHAINS = IchChains(chains=[["E6(R2)", "E6(R3)"]], addenda=[])
+
+
+def _select(*args: Any, **kw: Any) -> list[DocSelection]:
+    kw.setdefault("ich_dates", DATES)
+    kw.setdefault("ich_chains", CHAINS)
+    return select_documents(*args, **kw)
+
+
 def _versions(items: list[tuple[str, str, bool]]) -> bytes:
     rows = [
         {"date": d, "identifier": i, "removed": r, "type": "section", "part": i.split(".")[0]}
@@ -104,7 +119,7 @@ def _versions(items: list[tuple[str, str, bool]]) -> bytes:
 
 def _catalogs(tmp_path: Path) -> Catalogs:
     cache = tmp_path / "catalog" / "ecfr"
-    cache.mkdir(parents=True)
+    cache.mkdir(parents=True, exist_ok=True)
     (cache / "versions-title-21-part-314.json").write_bytes(
         _versions(
             [
@@ -199,7 +214,7 @@ def _http_error(url: str, code: int, retry_after: str | None = None) -> urllib.e
 def _world(tmp_path: Path) -> tuple[Server, Clock, list[DocSelection]]:
     clock = Clock()
     server = Server(clock)
-    selection = select_documents(_catalogs(tmp_path), REFS, _cfg())
+    selection = _select(_catalogs(tmp_path), REFS, _cfg())
     for doc in selection:
         if doc.url is None:
             continue
@@ -235,8 +250,8 @@ def _guidance_calls(server: Server) -> list[tuple[str, float]]:
 
 def test_selection_is_deterministic_and_covers_cited(tmp_path: Path) -> None:
     cat = _catalogs(tmp_path)
-    a = select_documents(cat, REFS, _cfg("focused"))
-    b = select_documents(cat, list(reversed(REFS)), _cfg("focused"))
+    a = _select(cat, REFS, _cfg("focused"))
+    b = _select(cat, list(reversed(REFS)), _cfg("focused"))
     assert a == b
     ids = {d.source_id: d for d in a}
     assert ids["g-cdrh-cited"].reason == "cited"  # from a non-CDER/CBER center
@@ -247,7 +262,7 @@ def test_selection_is_deterministic_and_covers_cited(tmp_path: Path) -> None:
 
 def test_full_profile_takes_every_cder_cber_pdf_and_focused_samples(tmp_path: Path) -> None:
     cat = _catalogs(tmp_path)
-    full = {d.source_id: d.reason for d in select_documents(cat, REFS, _cfg("full"))}
+    full = {d.source_id: d.reason for d in _select(cat, REFS, _cfg("full"))}
     assert {k for k, v in full.items() if v == "distractor"} == {
         "g-cder-1",
         "g-cder-2",
@@ -255,35 +270,69 @@ def test_full_profile_takes_every_cder_cber_pdf_and_focused_samples(tmp_path: Pa
         "g-cber-4",
     }
     assert "g-cdrh-other" not in full  # not CDER/CBER and not cited
-    focused = {d.source_id for d in select_documents(cat, REFS, _cfg("focused", total=3))}
+    focused = {d.source_id for d in _select(cat, REFS, _cfg("focused", total=3))}
     # total 3 = the one cited PDF + 2 seeded distractors; undated documents are not eligible
     assert len(focused & {"g-cder-1", "g-cder-2", "g-cber-4"}) == 2
     assert "g-cder-undated" not in focused
-    assert focused == {d.source_id for d in select_documents(cat, REFS, _cfg("focused", total=3))}
+    assert focused == {d.source_id for d in _select(cat, REFS, _cfg("focused", total=3))}
 
 
 def test_gold_targets_and_unknown_targets(tmp_path: Path) -> None:
     cat = _catalogs(tmp_path)
-    sel = select_documents(cat, [], _cfg("focused", total=0), gold_targets=["g-cdrh-other"])
+    sel = _select(cat, [], _cfg("focused", total=0), gold_targets=["g-cdrh-other"])
     assert [(d.source_id, d.reason) for d in sel if d.kind == "fda_guidance"] == [
         ("g-cdrh-other", "gold")
     ]
     with pytest.raises(CorpusSelectionError, match="not in the catalog"):
-        select_documents(cat, [_ref("fda_guidance", ["nope"])], _cfg())
+        _select(cat, [_ref("fda_guidance", ["nope"])], _cfg())
 
 
-def test_ich_one_revision_per_code(tmp_path: Path) -> None:
-    chosen, superseded = select_ich(ICH)
-    assert [r.code for r in chosen] == ["E1", "E6(R3)"]
-    assert [r.code for r in superseded] == ["E6(R2)"]
-    sel = select_documents(_catalogs(tmp_path), REFS, _cfg())
-    assert [d.source_id for d in sel if d.kind == "ich"] == ["E1", "E6(R3)"]
+def test_ich_keeps_every_revision_with_chain_windows(tmp_path: Path) -> None:
+    sel = {d.source_id: d for d in _select(_catalogs(tmp_path), REFS, _cfg()) if d.kind == "ich"}
+    assert sorted(sel) == ["E1", "E6(R2)", "E6(R3)"]
+    assert (sel["E6(R2)"].valid_from, sel["E6(R2)"].valid_to) == (
+        date(2016, 11, 9),
+        date(2025, 1, 6),
+    )
+    assert (sel["E6(R3)"].valid_from, sel["E6(R3)"].valid_to) == (date(2025, 1, 6), None)
+    assert sel["E1"].valid_to is None
+
+
+def _chains(chains: list[list[str]], addenda: list[str] | None = None) -> IchChains:
+    return IchChains(chains=chains, addenda=addenda or [])
+
+
+def test_ich_validity_refuses_undated_misordered_and_loose() -> None:
+    with pytest.raises(IchDatesError, match="without a date"):
+        ich_validity(["E1", "Q9"], DATES, CHAINS)
+    swapped = {**DATES, "E6(R2)": _d("2026-01-01")}  # older revision dated after its successor
+    with pytest.raises(IchDatesError, match="strictly increasing"):
+        ich_validity(["E6(R2)", "E6(R3)"], swapped, CHAINS)
+    with pytest.raises(IchDatesError, match="neither chained nor addenda"):
+        ich_validity(["E6(R2)", "E6(R3)"], DATES, _chains([]))
+    with pytest.raises(IchDatesError, match="more than one chain"):
+        ich_validity(["E6(R2)"], DATES, _chains([["E6(R2)", "E6(R3)"], ["E6(R2)", "E6(R3)"]]))
+    with pytest.raises(IchDatesError, match="mixes guidelines"):
+        ich_validity(["E1"], DATES, _chains([["E1", "E6(R3)"]]))
+
+
+def test_ich_addendum_supersedes_nothing_and_windows_are_exclusive() -> None:
+    dates = {"E9": _d("1998-02-05"), "E9(R1)": _d("2019-11-20"), **DATES}
+    v = ich_validity(
+        ["E9", "E9(R1)", "E6(R2)", "E6(R3)"], dates, _chains([["E6(R2)", "E6(R3)"]], ["E9(R1)"])
+    )
+    assert v["E9"] == (date(1998, 2, 5), None)  # the parent stays valid beside its addendum
+    assert v["E9(R1)"] == (date(2019, 11, 20), None)
+    old, new = v["E6(R2)"], v["E6(R3)"]
+    assert old[1] == new[0]  # one revision eligible on any day: [from, to) tiles the chain
+    with pytest.raises(IchDatesError, match="outside the"):  # a loose original beside a chain
+        ich_validity(["E6", "E6(R2)", "E6(R3)"], {**dates, "E6": _d("1996-05-01")}, CHAINS)
 
 
 def test_cfr_versions_close_valid_to_and_removed(tmp_path: Path) -> None:
     sel = {
         (d.source_id, d.version): d
-        for d in select_documents(_catalogs(tmp_path), REFS, _cfg())
+        for d in _select(_catalogs(tmp_path), REFS, _cfg())
         if d.kind == "cfr"
     }
     assert sel[("314.50", "2016-12-23")].valid_to == date(2019, 1, 1)
@@ -309,7 +358,7 @@ def test_fetch_freezes_manifest_and_rerun_makes_no_requests(tmp_path: Path) -> N
     assert first.complete
     assert first.manifest_path is not None
     assert first.reused == 0
-    assert first.fetched == 3 + 2 + 5
+    assert first.fetched == 3 + 3 + 5
     assert first.removed == 1
     assert first.missing == [("g-office-nopdf", "no pdf_url in the catalog")]
     rows = [json.loads(x) for x in first.manifest_path.read_text().splitlines()]
@@ -338,7 +387,7 @@ def test_resume_after_interrupt_refetches_nothing_that_matches(tmp_path: Path) -
     server, clock, selection = _world(tmp_path)
     _serve_ecfr(server, selection)
     n_cfr = sum(d.kind == "cfr" and not d.removed for d in selection)
-    server.interrupt_after = n_cfr + 2 + 2  # cfr + both ICH + two guidance PDFs, then Ctrl-C
+    server.interrupt_after = n_cfr + 3 + 2  # cfr + all ICH + two guidance PDFs, then Ctrl-C
     with pytest.raises(KeyboardInterrupt):
         _run(tmp_path, selection, server, clock)
     assert not sources_paths(tmp_path / "manifests", "v1")[0].exists()
@@ -384,7 +433,7 @@ def test_guidance_requests_are_paced_on_the_fake_clock(tmp_path: Path) -> None:
     _serve_ecfr(server, selection)
     _run(tmp_path, selection, server, clock)
     ich_and_guidance = [c[1] for c in server.calls if "/download" in c[0] or "ich.org" in c[0]]
-    assert len(ich_and_guidance) == 7
+    assert len(ich_and_guidance) == 8
     gaps = [b - a for a, b in itertools.pairwise(ich_and_guidance)]
     assert all(g >= 1.0 for g in gaps), gaps
 
@@ -486,3 +535,207 @@ def test_frozen_permanent_gap_is_not_requested_again(tmp_path: Path) -> None:
     second = _run(tmp_path, selection, server, clock)
     assert second.requests == 0
     assert [s for s, _ in second.missing].count("g-cber-4") == 1
+
+
+# ---- eCFR failures, circuit breaker, frozen-set guard, refreeze --------------------------------
+
+
+def _cfr_doc(selection: list[DocSelection], section: str = "314.50") -> DocSelection:
+    return next(
+        d for d in selection if d.kind == "cfr" and d.source_id == section and not d.removed
+    )
+
+
+def test_ecfr_429_honours_retry_after_and_succeeds(tmp_path: Path) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    target = _cfr_doc(selection)
+    assert target.url is not None
+    server.serve(target.url, _http_error(target.url, 429, "7"), b"<DIV8/>text")
+    res = _run(tmp_path, selection, server, clock)
+    assert res.complete
+    assert 7.0 in clock.sleeps
+    assert [c[0] for c in server.calls].count(target.url) == 2
+
+
+@pytest.mark.parametrize("failure", ["503", "429", "oserror"])
+def test_ecfr_transient_failure_is_not_frozen_as_a_gap(tmp_path: Path, failure: str) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    target = _cfr_doc(selection)
+    assert target.url is not None
+    err: BaseException = (
+        urllib.error.URLError("reset")
+        if failure == "oserror"
+        else _http_error(target.url, int(failure))
+    )
+    server.serve(target.url, err)
+    res = _run(tmp_path, selection, server, clock)
+    assert not res.complete
+    assert res.manifest_path is None
+    assert any("transient" in why for _, why in res.missing)
+    assert not sources_paths(tmp_path / "manifests", "v1")[0].exists()
+    server.serve(target.url, b"<DIV8/>recovered")  # the host recovers; the rerun freezes
+    again = _run(tmp_path, selection, server, clock)
+    assert again.complete
+    assert again.missing == [("g-office-nopdf", "no pdf_url in the catalog")]
+
+
+def test_ecfr_non_429_4xx_is_a_permanent_gap(tmp_path: Path) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    target = _cfr_doc(selection)
+    assert target.url is not None
+    server.serve(target.url, _http_error(target.url, 404))
+    res = _run(tmp_path, selection, server, clock)
+    assert res.complete
+    assert ("314.50", f"{target.url}: HTTP 404") in res.missing
+    assert [c[0] for c in server.calls].count(target.url) == 1
+
+
+def test_circuit_breaker_stops_after_three_consecutive_transient_failures(tmp_path: Path) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    for d in selection:
+        if d.kind == "fda_guidance" and d.url:
+            server.serve(d.url, _http_error(d.url, 503))
+    res = _run(tmp_path, selection, server, clock)
+    assert res.stopped_early
+    assert not res.complete
+    tried = {c[0] for c in server.calls if c[0].startswith(GUIDANCE_HOST)}
+    assert len(tried) == 3  # the 4th document is never attempted (3 retries each = 12 requests)
+
+
+def test_selection_absent_from_frozen_manifest_is_refused_before_any_download(
+    tmp_path: Path,
+) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    assert _run(tmp_path, selection, server, clock).complete
+    extra = DocSelection(
+        "fda_guidance",
+        "g-new",
+        "2021-01-01",
+        f"{GUIDANCE_HOST}/99/download",
+        None,
+        "distractor",
+        "fdag-g-new",
+    )
+    server.serve(f"{GUIDANCE_HOST}/99/download", pdf("new"))
+    server.calls.clear()
+    with pytest.raises(SnapshotError, match="absent from it"):
+        _run(tmp_path, [*selection, extra], server, clock)
+    assert server.calls == []  # refused up front, nothing fetched
+    assert not (tmp_path / "raw/fda-guidance/pdfs/g-new.pdf").exists()
+
+
+def test_refreeze_rewrites_the_manifest_offline_and_keeps_the_pins(tmp_path: Path) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    first = _run(tmp_path, selection, server, clock)
+    assert first.manifest_path is not None
+    before = first.manifest_path.read_bytes()
+    shifted = _select(
+        _catalogs(tmp_path),
+        REFS,
+        _cfg(),
+        ich_dates={**DATES, "E6(R3)": _d("2025-02-01")},  # a corrected date changes valid_to
+    )
+    server.calls.clear()
+    with pytest.raises(SnapshotError, match="classification or IDs changed"):
+        _run(tmp_path, shifted, server, clock)
+    res = _run(tmp_path, shifted, server, clock, refreeze=True)
+    assert res.complete
+    assert res.requests == 0
+    assert server.calls == []
+    assert first.manifest_path.read_bytes() != before
+    rows = {r["doc_id"]: r for r in map(json.loads, first.manifest_path.read_text().splitlines())}
+    assert rows["ich-e6-r2"]["valid_to"] == "2025-02-01"
+    assert rows["ich-e6-r2"]["valid_from"] == "2016-11-09"
+    # a refreeze is still idempotent and keeps the frozen meta in step with the manifest
+    again = _run(tmp_path, shifted, server, clock)
+    assert again.complete
+
+
+# ---- CLI -----------------------------------------------------------------------------------
+
+CONFIG = Path(__file__).resolve().parents[2] / "configs" / "retrieval.yaml"
+
+
+def _cli_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Server, list[str]]:
+    import crl_bench.cli as cli
+
+    catalogs = _catalogs(tmp_path)
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    cat_dir = tmp_path / "catalog"
+    (cat_dir / "ich-dates.yaml").write_text(
+        "entries:\n"
+        + "".join(
+            f"  {k}: {{date: {v.date}, source: page1, page: 1, milestone: step4}}\n"
+            for k, v in DATES.items()
+        ),
+        "utf-8",
+    )
+    (cat_dir / "ich-chains.yaml").write_text(
+        "chains:\n  - [E6(R2), E6(R3)]\naddenda: []\n", "utf-8"
+    )
+    real = fetch_corpus
+    monkeypatch.setattr(cli, "load_catalogs", lambda *_: catalogs)
+    monkeypatch.setattr(cli, "load_references", lambda *_: REFS)
+    monkeypatch.setattr(cli, "https_open", server)
+    monkeypatch.setattr(
+        cli, "fetch_corpus", lambda *a, **k: real(*a, **k, sleep=clock.sleep, clock=clock)
+    )
+    args = [
+        "corpus",
+        "fetch",
+        "--raw-dir",
+        str(tmp_path / "raw"),
+        "--manifest-dir",
+        str(tmp_path / "manifests"),
+        "--catalog-dir",
+        str(cat_dir),
+        "--config",
+        str(CONFIG),
+    ]
+    return server, args
+
+
+def test_cli_exit_2_when_retryable_failures_remain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from crl_bench.cli import app
+
+    server, args = _cli_world(tmp_path, monkeypatch)
+    target = next(u for u in server.script if u.startswith(GUIDANCE_HOST))
+    server.serve(target, _http_error(target, 503))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2
+    assert "NOT written" in result.stderr
+    assert not sources_paths(tmp_path / "manifests", "v1")[0].exists()
+    server.serve(target, pdf("recovered"))
+    assert CliRunner().invoke(app, args).exit_code == 0
+
+
+def test_cli_profile_override_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from crl_bench.cli import app
+
+    _, args = _cli_world(tmp_path, monkeypatch)
+    bad = CliRunner().invoke(app, [*args, "--profile", "nope"])
+    assert bad.exit_code == 1
+    assert "--profile must be full or focused" in bad.stderr
+    focused = CliRunner().invoke(app, [*args, "--profile", "focused", "--version", "f"])
+    assert focused.exit_code == 0, focused.output
+    assert "profile focused" in focused.stdout
+    meta = json.loads(sources_paths(tmp_path / "manifests", "f")[1].read_text())
+    assert meta["profile"] == "focused"
+    # the config's own profile is "full": it takes more guidance than the 150-capped focused run
+    full = CliRunner().invoke(app, [*args, "--version", "g"])
+    assert "profile full" in full.stdout

@@ -695,9 +695,11 @@ class CorpusDoc(_Model):
     """One retrievable document: a CFR section version, an ICH guideline or an FDA guidance.
 
     Point-in-time fields: eCFR ``valid_from`` is the version date and ``valid_to`` the next
-    version's date; ICH ``valid_from`` is the Step 4 date (``None`` when undated, never
-    eligible); guidance has ``valid_from = None`` (date unknown, eligible for every letter,
-    controller ruling R2) and the catalog issue date lives in ``version``.
+    version's date. ICH ``valid_from`` is the Step 4 (or adoption) date (``None`` when undated,
+    never eligible) and ``valid_to`` the next revision's date in its supersession chain
+    (``None`` for the newest revision and for addenda, which supersede nothing). Guidance has
+    ``valid_from = None`` (date unknown, eligible for every letter, controller ruling R2) and
+    the catalog issue date lives in ``version``.
     """
 
     doc_id: DocId
@@ -726,8 +728,8 @@ class CorpusDoc(_Model):
             raise ValueError("valid_to must be after valid_from")
         if self.kind == "fda_guidance" and (self.valid_from or self.valid_to):
             raise ValueError("fda_guidance carries no validity dates (ruling R2)")
-        if self.kind == "ich" and self.valid_to is not None:
-            raise ValueError("ich valid_to must be null")
+        if self.kind == "ich" and self.valid_to is not None and self.valid_from is None:
+            raise ValueError("an ich valid_to needs a valid_from")
         if self.kind == "cfr" and self.valid_from is None:
             raise ValueError("cfr documents need a version date")
         return self

@@ -221,6 +221,22 @@ def test_context_is_frozen() -> None:
         ctx.clamp = True  # type: ignore[misc]
 
 
+def test_ich_valid_to_closes_a_superseded_revision() -> None:
+    old = _doc(
+        "ich",
+        source_id="Q2(R1)",
+        version="R1",
+        valid_from=date(2005, 11, 30),
+        valid_to=date(2023, 11, 1),
+        valid_from_source="ich_dates_yaml",
+    )
+    ctx = _ctx([old], date(2023, 10, 31))
+    assert eligible(old, ctx)
+    assert not eligible(old, _ctx([old], date(2023, 11, 1)))  # the successor takes over
+    with pytest.raises(ValidationError):
+        _doc("ich", valid_from=None, valid_to=date(2023, 11, 1), valid_from_source="ich_dates_yaml")
+
+
 def test_corpus_doc_validators() -> None:
     with pytest.raises(ValidationError):
         _doc(valid_from_source="catalog_issue_date")

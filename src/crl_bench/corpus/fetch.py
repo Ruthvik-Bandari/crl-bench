@@ -26,6 +26,7 @@ from urllib.parse import unquote, urlparse
 from pydantic import BaseModel, ConfigDict
 
 from crl_bench.catalogs.ecfr import BASE, EcfrClient, EcfrError, part_of
+from crl_bench.corpus.ich_dates import IchChains, IchDate, ich_validity
 from crl_bench.corpus.ids import cfr_doc_id, guidance_doc_id, ich_doc_id
 from crl_bench.hashing import sha256_bytes, sha256_file
 from crl_bench.ingest.download import DownloadError, ShaMismatchError, check_url, download
@@ -34,13 +35,13 @@ from crl_bench.references.resolve import Catalogs
 from crl_bench.schemas import (
     CorpusKind,
     GuidanceRecord,
-    IchRecord,
     LetterReference,
     RetrievalConfig,
 )
 
 PACE_S = 1.0
 RETRIES = 3
+MAX_CONSECUTIVE_TRANSIENT = 3
 MAX_PDF_BYTES = 100 * 1024 * 1024
 MAX_RETRY_AFTER_S = 120.0
 _CHUNK = 1 << 20
@@ -73,7 +74,8 @@ class DocSelection:
     reason: Reason
     doc_id: str
     removed: bool = False  # cfr only: no text exists for this version
-    valid_to: date | None = None  # cfr only: next version's date
+    valid_to: date | None = None  # cfr: next version's date; ich: next revision in its chain
+    valid_from: date | None = None  # ich only (ich-dates.yaml)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +88,7 @@ class FetchResult:
     requests: int  # network requests made (retries included)
     complete: bool  # False when a retryable failure left the manifest unwritten
     manifest_path: Path | None
+    stopped_early: bool = False  # the circuit breaker tripped
 
 
 class SourceRow(BaseModel):
@@ -100,6 +103,7 @@ class SourceRow(BaseModel):
     status: Status
     sha256: str | None
     bytes: int | None
+    valid_from: date | None = None  # ich only; cfr carries it in `version`, guidance has none (R2)
     valid_to: date | None
     detail: str | None  # why a document is missing
 
@@ -133,36 +137,6 @@ def load_references(manifest_dir: Path) -> list[LetterReference]:
         LetterReference.model_validate_json(line)
         for line in paths[0].read_text("utf-8").splitlines()
     ]
-
-
-def _ich_base(code: str) -> str:
-    return code.split("(", 1)[0]
-
-
-def _ich_rank(rec: IchRecord) -> int:
-    m = re.fullmatch(r"R(\d+)", rec.version or "")
-    return int(m.group(1)) if m else -1
-
-
-def select_ich(records: Iterable[IchRecord]) -> tuple[list[IchRecord], list[IchRecord]]:
-    """One revision per ICH code: the verified record with the highest revision.
-
-    Returns ``(chosen, superseded)``. Two revisions of one guideline would both be eligible
-    under the point-in-time rule, so uniqueness per code is asserted.
-    """
-    by_base: dict[str, list[IchRecord]] = {}
-    for rec in records:
-        if rec.verified and rec.pdf_url and rec.pdf_sha256:
-            by_base.setdefault(_ich_base(rec.code), []).append(rec)
-    chosen: list[IchRecord] = []
-    superseded: list[IchRecord] = []
-    for base in sorted(by_base):
-        ranked = sorted(by_base[base], key=lambda r: (-_ich_rank(r), r.code))
-        chosen.append(ranked[0])
-        superseded.extend(ranked[1:])
-    if len({_ich_base(r.code) for r in chosen}) != len(chosen):  # pragma: no cover
-        raise CorpusSelectionError("more than one ICH revision selected for a code")
-    return chosen, superseded
 
 
 def _guidance_targets(references: Iterable[LetterReference]) -> set[str]:
@@ -223,12 +197,16 @@ def select_documents(
     cfg: RetrievalConfig,
     *,
     gold_targets: Iterable[str] = (),
+    ich_dates: Mapping[str, IchDate],
+    ich_chains: IchChains,
 ) -> list[DocSelection]:
     """Every document the corpus holds under ``cfg.corpus.profile``, in a stable order.
 
     ``references`` is the letters' reference inventory (cited guidance); ``gold_targets`` are
-    guidance ids cited by gold references (empty until the gold freeze). doc ids are asserted
-    unique, so two inputs never silently share one document.
+    guidance ids cited by gold references (empty until the gold freeze). Every verified ICH
+    revision is selected; ``ich_dates``/``ich_chains`` give each its validity window and the
+    build refuses an undated revision or a chain that is not mutually exclusive. doc ids are
+    asserted unique, so two inputs never silently share one document.
     """
     versions = sorted(catalogs.ecfr.iter_versions())
     out: list[DocSelection] = []
@@ -249,7 +227,8 @@ def select_documents(
                 valid_to=valid_to,
             )
         )
-    chosen_ich, _ = select_ich(catalogs.ich)
+    verified = [r for r in catalogs.ich if r.verified and r.pdf_url and r.pdf_sha256]
+    windows = ich_validity([r.code for r in verified], ich_dates, ich_chains)
     out += [
         DocSelection(
             "ich",
@@ -259,8 +238,10 @@ def select_documents(
             r.pdf_sha256,
             "ich_catalog",
             ich_doc_id(r.code),
+            valid_from=windows[r.code][0],
+            valid_to=windows[r.code][1],
         )
-        for r in chosen_ich
+        for r in sorted(verified, key=lambda r: r.code)
     ]
     out += _select_guidance(
         catalogs.guidance, _guidance_targets(references), set(gold_targets), cfg
@@ -311,6 +292,11 @@ class _PdfBody:
 
 
 def _retry_delay(exc: urllib.error.HTTPError, attempt: int) -> float:
+    """Seconds to wait before retrying: ``Retry-After`` when it is a number of seconds.
+
+    An HTTP-date ``Retry-After`` (or any unparsable value) is not interpreted; the wait falls
+    back to the linear backoff ``2 s * attempt``, which is the safe side for a polite client.
+    """
     raw = exc.headers.get("Retry-After") if exc.headers is not None else None
     try:
         return min(max(float(raw), 0.0), MAX_RETRY_AFTER_S) if raw is not None else 2.0 * attempt
@@ -318,31 +304,55 @@ def _retry_delay(exc: urllib.error.HTTPError, attempt: int) -> float:
         return 2.0 * attempt
 
 
+def _open_retrying(
+    opener: HeaderOpener,
+    url: str,
+    headers: Mapping[str, str] | None,
+    stack: ExitStack,
+    pacer: _Pacer,
+    sleep: Callable[[float], None],
+) -> IO[bytes]:
+    """Open ``url``; 429/5xx/network errors retry ``RETRIES`` times (honouring Retry-After).
+
+    A non-429 4xx is permanent (``DownloadError``); exhausted retries are
+    ``TransientFetchError``, so a rerun may succeed.
+    """
+    check_url(url)
+    for attempt in range(1, RETRIES + 2):
+        pacer.wait()
+        try:
+            return stack.enter_context(opener(url, headers))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 and exc.code < 500:
+                raise DownloadError(f"{url}: HTTP {exc.code}") from exc
+            failure, delay = f"HTTP {exc.code}", _retry_delay(exc, attempt)
+        except OSError as exc:
+            failure, delay = f"network error: {exc}", 2.0 * attempt
+        if attempt > RETRIES:
+            raise TransientFetchError(f"{url}: {failure} after {RETRIES} retries")
+        sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def _polite_pdf_opener(
     opener: HeaderOpener, pacer: _Pacer, sleep: Callable[[float], None]
 ) -> Callable[[str], AbstractContextManager[IO[bytes]]]:
     @contextmanager
     def _open(url: str) -> Iterator[IO[bytes]]:
-        check_url(url)
         with ExitStack() as stack:
-            for attempt in range(1, RETRIES + 2):
-                pacer.wait()
-                try:
-                    response = stack.enter_context(opener(url, None))
-                    break
-                except urllib.error.HTTPError as exc:
-                    if exc.code != 429 and exc.code < 500:
-                        raise DownloadError(f"{url}: HTTP {exc.code}") from exc
-                    failure = f"HTTP {exc.code}"
-                    delay = _retry_delay(exc, attempt)
-                except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                    failure, delay = f"network error: {exc}", 2.0 * attempt
-                if attempt > RETRIES:
-                    raise TransientFetchError(f"{url}: {failure} after {RETRIES} retries")
-                sleep(delay)
-            else:  # pragma: no cover - the last attempt raises above
-                raise AssertionError("unreachable")
+            response = _open_retrying(opener, url, None, stack, pacer, sleep)
             yield cast(IO[bytes], _PdfBody(response, url))
+
+    return _open
+
+
+def _retrying_ecfr_opener(
+    opener: HeaderOpener, pacer: _Pacer, sleep: Callable[[float], None]
+) -> Callable[[str, Mapping[str, str]], AbstractContextManager[IO[bytes]]]:
+    @contextmanager
+    def _open(url: str, headers: Mapping[str, str]) -> Iterator[IO[bytes]]:
+        with ExitStack() as stack:
+            yield _open_retrying(opener, url, headers, stack, pacer, sleep)
 
     return _open
 
@@ -355,20 +365,29 @@ def sources_paths(manifest_dir: Path, version: str) -> tuple[Path, Path]:
     return manifest_dir / f"{stem}.jsonl", manifest_dir / f"{stem}.meta.json"
 
 
-def _load_frozen(
-    manifest_dir: Path, version: str
-) -> tuple[SourcesMeta | None, dict[str, str], dict[str, str]]:
-    """The frozen meta, its pinned shas, and the permanent gaps it recorded (doc_id -> why)."""
+@dataclass(frozen=True, slots=True)
+class _Frozen:
+    meta: SourcesMeta | None
+    shas: dict[str, str]  # doc_id -> pinned sha256
+    gaps: dict[str, str]  # doc_id -> why (permanent gaps are not requested again)
+    ids: frozenset[str]
+
+
+def _load_frozen(manifest_dir: Path, version: str) -> _Frozen:
     manifest_path, meta_path = sources_paths(manifest_dir, version)
     if not meta_path.is_file():
-        return None, {}, {}
+        return _Frozen(None, {}, {}, frozenset())
     meta = SourcesMeta.model_validate_json(meta_path.read_text("utf-8"))
     data = manifest_path.read_bytes()
     if sha256_bytes(data) != meta.manifest_sha256:
         raise SnapshotError(f"{manifest_path.name} does not match its meta")
     rows = [SourceRow.model_validate_json(x) for x in data.decode("utf-8").splitlines()]
-    gaps = {r.doc_id: r.detail or "" for r in rows if r.status == "missing"}
-    return meta, {r.doc_id: r.sha256 for r in rows if r.sha256}, gaps
+    return _Frozen(
+        meta,
+        {r.doc_id: r.sha256 for r in rows if r.sha256},
+        {r.doc_id: r.detail or "" for r in rows if r.status == "missing"},
+        frozenset(r.doc_id for r in rows),
+    )
 
 
 def _read_ledger(path: Path) -> dict[str, str]:
@@ -402,32 +421,46 @@ def fetch_corpus(
     clock: Callable[[], float] = time.monotonic,
     pace: float = PACE_S,
     progress: Callable[[str], None] | None = None,
+    refreeze: bool = False,
 ) -> FetchResult:
     """Fetch every selected document, then freeze (or verify) the sources manifest.
 
     Reruns only hit the network for what is missing; with everything present and matching
     their shas there are zero requests. A retryable failure leaves ``complete=False`` and the
     manifest unwritten so the next run can finish; permanent gaps (no PDF link, 404, non-PDF)
-    are recorded as ``missing`` rows.
+    are recorded as ``missing`` rows. After ``MAX_CONSECUTIVE_TRANSIENT`` retryable failures in
+    a row the run stops (``stopped_early``) instead of hammering a struggling host.
+
+    A frozen manifest pins every document's sha and fixes the document set: a selection that
+    differs from it is refused before anything is fetched, unless ``refreeze`` (a deliberate,
+    flagged re-freeze that still verifies every byte against the old pins).
     """
-    frozen_meta, frozen, gaps = _load_frozen(manifest_dir, version)
+    frozen = _load_frozen(manifest_dir, version)
+    frozen_meta, gaps = frozen.meta, frozen.gaps
+    if frozen_meta is not None and not refreeze:
+        chosen = {d.doc_id for d in selection}
+        absent, dropped = sorted(chosen - frozen.ids), sorted(frozen.ids - chosen)
+        if absent or dropped:
+            raise SnapshotError(
+                f"the selection differs from the frozen corpus-sources-{version} manifest "
+                f"({len(absent)} documents absent from it, e.g. {absent[:3]}; {len(dropped)} "
+                f"frozen documents not selected, e.g. {dropped[:3]}); nothing was fetched. "
+                "Re-freeze deliberately with --refreeze"
+            )
     ledger_path = raw_dir / f"corpus-fetch-{version}.progress.jsonl"
     ledger = _read_ledger(ledger_path)
     pacer = _Pacer(pace, sleep, clock)
     pdf_opener = _polite_pdf_opener(opener, pacer, sleep)
-    ecfr_requests = 0
-
-    def ecfr_open(url: str, headers: Mapping[str, str]) -> AbstractContextManager[IO[bytes]]:
-        nonlocal ecfr_requests
-        ecfr_requests += 1
-        return opener(url, headers)
-
-    ecfr = EcfrClient(raw_dir, ecfr_open, sleep=sleep, clock=clock)
+    ecfr_pacer = _Pacer(0.0, sleep, clock)  # EcfrClient paces itself; this only counts
+    ecfr = EcfrClient(
+        raw_dir, _retrying_ecfr_opener(opener, ecfr_pacer, sleep), sleep=sleep, clock=clock
+    )
     rows: list[SourceRow] = []
-    fetched = reused = transient = 0
+    fetched = reused = transient = streak = 0
+    stopped = False
 
     for n, doc in enumerate(selection, 1):
-        pinned = doc.expected_sha256 or frozen.get(doc.doc_id)
+        pinned = doc.expected_sha256 or frozen.shas.get(doc.doc_id)
         status: Status = "ok"
         sha: str | None = None
         size: int | None = None
@@ -461,10 +494,16 @@ def fetch_corpus(
                         fh.write(json.dumps({"doc_id": doc.doc_id, "sha256": sha}) + "\n")
         except ShaMismatchError:
             raise
-        except TransientFetchError as exc:
-            status, detail, transient = "missing", f"transient: {exc}", transient + 1
-        except (DownloadError, EcfrError) as exc:
-            status, detail = "missing", str(exc)
+        except (TransientFetchError, EcfrError) as exc:
+            if isinstance(exc, TransientFetchError) or isinstance(exc.__cause__, OSError):
+                status, detail = "missing", f"transient: {exc}"
+                transient, streak = transient + 1, streak + 1
+            else:
+                status, detail, streak = "missing", str(exc), 0
+        except DownloadError as exc:
+            status, detail, streak = "missing", str(exc), 0
+        else:
+            streak = 0
         rows.append(
             SourceRow(
                 doc_id=doc.doc_id,
@@ -476,30 +515,36 @@ def fetch_corpus(
                 status=status,
                 sha256=sha,
                 bytes=size,
+                valid_from=doc.valid_from,
                 valid_to=doc.valid_to,
                 detail=detail,
             )
         )
         if progress and n % 50 == 0:
             progress(f"{n}/{len(selection)} fetched={fetched} reused={reused}")
+        if streak >= MAX_CONSECUTIVE_TRANSIENT:
+            stopped = True
+            break
 
     rows.sort(key=lambda r: r.doc_id)
     missing = [(r.source_id, r.detail or "") for r in rows if r.status == "missing"]
     removed = sum(r.status == "removed" for r in rows)
     total_bytes = sum(r.bytes or 0 for r in rows)
-    requests = pacer.requests + ecfr_requests
+    requests = pacer.requests + ecfr_pacer.requests
     if transient:
-        return FetchResult(fetched, reused, missing, removed, total_bytes, requests, False, None)
+        return FetchResult(
+            fetched, reused, missing, removed, total_bytes, requests, False, None, stopped
+        )
     manifest_path, meta_path = sources_paths(manifest_dir, version)
     text = to_jsonl(rows)
     manifest_sha = sha256_bytes(text.encode("utf-8"))
     guard_frozen(
-        frozen_meta.manifest_sha256 if frozen_meta else None,
+        None if refreeze or frozen_meta is None else frozen_meta.manifest_sha256,
         manifest_sha,
         meta_path,
         "corpus sources",
     )
-    if frozen_meta is None:
+    if frozen_meta is None or frozen_meta.manifest_sha256 != manifest_sha:
         by_kind: dict[str, int] = {}
         for r in rows:
             by_kind[r.kind] = by_kind.get(r.kind, 0) + (r.status == "ok")

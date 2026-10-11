@@ -1,0 +1,92 @@
+# ICH revision dates (point-in-time validity). One entry per ingested revision.
+# Built offline from the sha-verified local PDFs (data/raw/ich). `source`: page1 = the
+# "Current Step 4 version dated" line on the cover; adopted_line = the "Final version Adopted
+# on" line; history_table = the Document History table. `page` is the 1-based PDF page.
+# milestone step2_draft = a draft with no Step 4 yet (the Step 2 endorsement date stands in).
+# Month-only dates (Q2(R1) November 2005, Q8(R2) August 2009) use the LAST day of the month
+# so a letter inside that month never sees a revision that may not yet exist.
+entries:
+  E1: {date: 1994-10-27, milestone: step4, page: 1, source: page1}
+  E10: {date: 2000-07-20, milestone: step4, page: 1, source: page1}
+  E11(R1): {date: 2017-08-18, milestone: step4, page: 1, source: adopted_line}
+  E14: {date: 2005-05-12, milestone: step4, page: 1, source: page1}
+  E15: {date: 2007-11-01, milestone: step4, page: 1, source: page1}
+  E16: {date: 2010-08-20, milestone: step4, page: 1, source: page1}
+  E17: {date: 2017-11-16, milestone: step4, page: 1, source: adopted_line}
+  E18: {date: 2017-08-03, milestone: step4, page: 1, source: page1}
+  E19: {date: 2022-09-27, milestone: step4, page: 1, source: adopted_line}
+  E21: {date: 2025-05-14, milestone: step2_draft, page: 1, source: page1}
+  E22: {date: 2025-11-19, milestone: step2_draft, page: 1, source: page1}
+  E2A: {date: 1994-10-27, milestone: step4, page: 1, source: page1}
+  E2C(R2): {date: 2012-12-17, milestone: step4, page: 1, source: page1}
+  E2D(R1): {date: 2025-09-15, milestone: step4, page: 1, source: adopted_line}
+  E2E: {date: 2004-11-18, milestone: step4, page: 1, source: page1}
+  E2F: {date: 2010-08-17, milestone: step4, page: 1, source: page1}
+  E3: {date: 1995-11-30, milestone: step4, page: 1, source: page1}
+  E4: {date: 1994-03-10, milestone: step4, page: 1, source: page1}
+  E5(R1): {date: 1998-02-05, milestone: step4, page: 1, source: page1}
+  E6(R2): {date: 2016-11-09, milestone: step4, page: 1, source: page1}
+  E6(R3): {date: 2025-01-06, milestone: step4, page: 1, source: adopted_line}
+  E7: {date: 1993-06-24, milestone: step4, page: 1, source: page1}
+  E8(R1): {date: 2021-10-06, milestone: step4, page: 1, source: adopted_line}
+  E9: {date: 1998-02-05, milestone: step4, page: 1, source: page1}
+  E9(R1): {date: 2019-11-20, milestone: step4, page: 1, source: adopted_line}
+  M10: {date: 2022-05-24, milestone: step4, page: 1, source: adopted_line}
+  M11: {date: 2025-11-19, milestone: step4, page: 1, source: adopted_line}
+  M12: {date: 2024-05-21, milestone: step4, page: 1, source: adopted_line}
+  M13A: {date: 2024-07-23, milestone: step4, page: 1, source: adopted_line}
+  M13B: {date: 2025-03-13, milestone: step2_draft, page: 1, source: page1}
+  M14: {date: 2025-09-04, milestone: step4, page: 1, source: adopted_line}
+  M15: {date: 2026-01-29, milestone: step4, page: 1, source: adopted_line}
+  M3(R2): {date: 2009-06-11, milestone: step4, page: 1, source: page1}
+  M4Q(R1): {date: 2002-09-12, milestone: step4, page: 1, source: page1}
+  M7(R1): {date: 2017-03-31, milestone: step4, page: 1, source: page1}
+  M7(R2): {date: 2023-04-03, milestone: step4, page: 1, source: adopted_line}
+  M9: {date: 2019-11-20, milestone: step4, page: 1, source: adopted_line}
+  Q10: {date: 2008-06-04, milestone: step4, page: 1, source: page1}
+  Q11: {date: 2012-05-01, milestone: step4, page: 1, source: page1}
+  Q12: {date: 2019-11-20, milestone: step4, page: 1, source: adopted_line}
+  Q13: {date: 2022-11-16, milestone: step4, page: 1, source: adopted_line}
+  Q14: {date: 2023-11-01, milestone: step4, page: 1, source: adopted_line}
+  Q1A(R2): {date: 2003-02-06, milestone: step4, page: 1, source: page1}
+  Q1B: {date: 1996-11-06, milestone: step4, page: 1, source: page1}
+  Q1C: {date: 1996-11-06, milestone: step4, page: 1, source: page1}
+  Q1D: {date: 2002-02-07, milestone: step4, page: 1, source: page1}
+  Q1E: {date: 2003-02-06, milestone: step4, page: 1, source: page1}
+  Q2(R1): {date: 2005-11-30, milestone: step4, page: 2, source: history_table}
+  Q2(R2): {date: 2023-11-01, milestone: step4, page: 1, source: adopted_line}
+  Q3A(R2): {date: 2006-10-25, milestone: step4, page: 1, source: page1}
+  Q3B(R2): {date: 2006-06-02, milestone: step4, page: 1, source: page1}
+  Q3C(R8): {date: 2021-04-22, milestone: step4, page: 1, source: page1}
+  Q3C(R9): {date: 2024-01-24, milestone: step4, page: 1, source: page1}
+  Q3D(R1): {date: 2019-03-22, milestone: step4, page: 1, source: adopted_line}
+  Q3D(R2): {date: 2022-04-26, milestone: step4, page: 1, source: adopted_line}
+  Q3E: {date: 2025-08-01, milestone: step2_draft, page: 1, source: page1}
+  Q4B: {date: 2007-11-01, milestone: step4, page: 1, source: page1}
+  Q5A(R1): {date: 1999-09-23, milestone: step4, page: 1, source: page1}
+  Q5A(R2): {date: 2023-11-01, milestone: step4, page: 1, source: adopted_line}
+  Q5B: {date: 1995-11-30, milestone: step4, page: 1, source: page1}
+  Q5C: {date: 1995-11-30, milestone: step4, page: 1, source: page1}
+  Q5D: {date: 1997-07-16, milestone: step4, page: 1, source: page1}
+  Q5E: {date: 2004-11-18, milestone: step4, page: 1, source: page1}
+  Q6A: {date: 1999-10-06, milestone: step4, page: 1, source: page1}
+  Q6B: {date: 1999-03-10, milestone: step4, page: 1, source: page1}
+  Q7: {date: 2000-11-10, milestone: step4, page: 1, source: page1}
+  Q8(R2): {date: 2009-08-31, milestone: step4, page: 2, source: history_table}
+  Q9(R1): {date: 2023-01-18, milestone: step4, page: 1, source: adopted_line}
+  S10: {date: 2013-11-13, milestone: step4, page: 1, source: page1}
+  S11: {date: 2020-04-14, milestone: step4, page: 1, source: adopted_line}
+  S12: {date: 2023-03-14, milestone: step4, page: 1, source: adopted_line}
+  S1A: {date: 1995-11-29, milestone: step4, page: 1, source: page1}
+  S1B(R1): {date: 2022-08-04, milestone: step4, page: 1, source: adopted_line}
+  S1C(R2): {date: 2008-03-11, milestone: step4, page: 1, source: page1}
+  S2(R1): {date: 2011-11-09, milestone: step4, page: 1, source: page1}
+  S3A: {date: 1994-10-27, milestone: step4, page: 1, source: page1}
+  S3B: {date: 1994-10-27, milestone: step4, page: 1, source: page1}
+  S4: {date: 1998-09-02, milestone: step4, page: 1, source: page1}
+  S5(R3): {date: 2020-02-18, milestone: step4, page: 1, source: adopted_line}
+  S6(R1): {date: 2011-06-12, milestone: step4, page: 2, source: history_table}
+  S7A: {date: 2000-11-08, milestone: step4, page: 1, source: page1}
+  S7B: {date: 2005-05-12, milestone: step4, page: 1, source: page1}
+  S8: {date: 2005-09-15, milestone: step4, page: 1, source: page1}
+  S9: {date: 2009-10-29, milestone: step4, page: 1, source: page1}

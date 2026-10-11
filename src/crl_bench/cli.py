@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import shutil
 import time
 from collections import Counter
 from datetime import date
@@ -123,12 +124,24 @@ from crl_bench.providers.config import load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
 from crl_bench.references.resolve import CatalogsMissingError, load_catalogs, resolve_text
+from crl_bench.retrieval.base import ChunkStore, RetrievalError
+from crl_bench.retrieval.dense import (
+    PROBE_QUERIES,
+    DenseUnavailableError,
+    SentenceTransformerEncoder,
+    WeightsError,
+    build_dense_index,
+    check_sample,
+    index_dir,
+    index_meta_path,
+    load_embeddings,
+)
 from crl_bench.runs.cache import CacheError
 from crl_bench.runs.missing import missing_runs
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
-from crl_bench.schemas import Condition, GoldLetter, LetterRecord
+from crl_bench.schemas import Condition, DenseIndexMeta, GoldLetter, LetterRecord
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
@@ -143,6 +156,8 @@ references_app = typer.Typer(no_args_is_help=True, help="Find and resolve citati
 app.add_typer(references_app, name="references")
 corpus_app = typer.Typer(no_args_is_help=True, help="Build the retrieval corpus.")
 app.add_typer(corpus_app, name="corpus")
+retrieval_app = typer.Typer(no_args_is_help=True, help="Retrieval indexes and evaluation.")
+app.add_typer(retrieval_app, name="retrieval")
 
 pilot_app = typer.Typer(
     invoke_without_command=True,
@@ -564,6 +579,86 @@ def corpus_build(
     for doc_id, why in sorted(st.no_text.items()):
         typer.echo(f"no text: {doc_id}: {why}")
     typer.echo(f"wrote {res.docs_path}, {res.chunks_path}, {res.meta_path}")
+
+
+@retrieval_app.command("index")
+def retrieval_index(
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    indexes_dir: Annotated[Path, typer.Option(help="Embeddings (never committed).")] = Path(
+        "data/indexes"
+    ),
+    config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    version: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+    device: Annotated[str, typer.Option(help="auto, cpu, mps or cuda.")] = "auto",
+    check_sample_n: Annotated[
+        int,
+        typer.Option(
+            "--check-sample",
+            min=0,
+            help="Re-encode N seeded chunks against the existing embeddings; no rebuild.",
+        ),
+    ] = 0,
+    batch: Annotated[int, typer.Option(min=1, help="Texts per encode call.")] = 256,
+    shard_size: Annotated[int, typer.Option(min=1, help="Chunks per resumable shard.")] = 2048,
+) -> None:
+    """Embed every indexable chunk with BGE-M3 (resumable; reruns continue from the shards)."""
+    try:
+        cfg, cfg_sha = load_retrieval_config(config)
+        d = cfg.dense
+        if d.revision is None:
+            raise RetrievalError("dense.revision is not pinned in the config")
+        out = index_dir(indexes_dir, version, d.model, d.revision)
+        meta_path = index_meta_path(manifest_dir, version, d.revision)
+        store = ChunkStore.load(corpus_dir, manifest_dir, version, cfg.pit)
+        typer.echo(f"{len(store)} indexable chunks (corpus {version}, verified)")
+        if check_sample_n:
+            have = DenseIndexMeta.model_validate_json(meta_path.read_text("utf-8"))
+            vectors = load_embeddings(out / "embeddings.npy", have.embeddings_sha256)
+            encoder = SentenceTransformerEncoder(cfg, device)
+            res = check_sample(
+                store, encoder, vectors, check_sample_n, cfg.m1.query_seed, PROBE_QUERIES
+            )
+            typer.echo(
+                f"re-encoded {res.sampled} chunks on {encoder.device}: min cosine "
+                f"{res.min_cosine:.6f}; top-8 overlap over {res.probe_queries} probes: "
+                f"mean {res.mean_top8_overlap:.2f}, min {res.min_top8_overlap}"
+            )
+            return
+        encoder = SentenceTransformerEncoder(cfg, device)
+        typer.echo(f"encoder ready on {encoder.device} (dim {encoder.dim}); embedding...")
+        meta = build_dense_index(
+            store,
+            encoder,
+            cfg,
+            cfg_sha,
+            version,
+            out,
+            device=encoder.device,
+            batch=batch,
+            shard_size=shard_size,
+            progress=lambda m: typer.echo(m),
+        )
+        atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
+        shutil.rmtree(out / "shards")
+    except (
+        DenseUnavailableError,
+        RetrievalConfigError,
+        RetrievalError,
+        WeightsError,
+        CorpusBuildError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:
+        _fail(exc, "retrieval index")
+    typer.echo(
+        f"embeddings {meta.shape} sha256 {meta.embeddings_sha256}; device {meta.device}; "
+        f"{meta.chunks_per_second} chunks/s over {meta.encode_seconds}s; wrote {meta_path}"
+    )
 
 
 @corpus_app.command("ocr")

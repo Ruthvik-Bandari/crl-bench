@@ -53,7 +53,7 @@ def test_model_defaults_equal_file() -> None:
         ({"corpus": {"profile": "full", "bogus": 1}}, "corpus.bogus"),
         ({"bogus": {}}, "bogus"),
         ({"corpus": {"profile": "huge"}}, "corpus.profile"),
-        ({"dense": {"revision": REV}}, "dense"),
+        ({"dense": {"revision": REV, "weights_sha256": None}}, "dense"),
         ({"dense": {"revision": "main", "weights_sha256": SHA}}, "dense.revision"),
         ({"rerank": {"revision": REV}}, "rerank"),
         ({"rerank": {"enabled": True}}, "rerank"),

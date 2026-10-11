@@ -1,0 +1,23 @@
+{
+  "corpus_version": "v1",
+  "model": "BAAI/bge-m3",
+  "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+  "weights_sha256": "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38",
+  "sentence_transformers": "6.1.0",
+  "transformers": "5.17.0",
+  "torch": "2.14.0",
+  "device": "mps",
+  "dtype": "float32",
+  "max_seq_length": 1024,
+  "batch": 16,
+  "chunk_manifest_sha256": "2249ce155c50fd676dfd5066f7459e1b936aea8b2d03dab51630b69648f9d0ee",
+  "config_sha256": "de8493521fdd5c0739428696bd3f05629f57e0514c2458ce9319968761175e63",
+  "chunk_ids_sha256": "4c0db4c8b6ccae019fc671b8d0ba251aeea83179a6dace1aa283bb16b46966e3",
+  "embeddings_sha256": "39da7ac9046c22c24264ec55ff8eb2c3adc779755ac56d06feba7acef0213114",
+  "shape": [
+    62476,
+    1024
+  ],
+  "encode_seconds": 2290.9,
+  "chunks_per_second": 27.27
+}

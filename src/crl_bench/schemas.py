@@ -837,9 +837,11 @@ def _check_pinned(revision: str | None, weights_sha256: str | None) -> None:
 
 class DenseSection(_Model):
     model: NonEmptyStr = "BAAI/bge-m3"
-    revision: GitSha | None = None  # pinned at fetch time (Task 2)
+    revision: GitSha | None = "5617a9f61b028005a4858fdac845db406aefb181"
     weights_file: NonEmptyStr = "pytorch_model.bin"
-    weights_sha256: Sha256 | None = None
+    weights_sha256: Sha256 | None = (
+        "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38"
+    )
     max_seq_length: int = Field(default=1024, ge=1)
     batch: int = Field(default=16, ge=1)
     dtype: Literal["float32"] = "float32"
@@ -899,3 +901,26 @@ class RetrievalConfig(_Model):
     rerank: RerankSection = RerankSection()
     context: ContextSection = ContextSection()
     m1: M1Section = M1Section()
+
+
+class DenseIndexMeta(_Model):
+    """Provenance of one dense embedding index. Committed text-free (no vectors, no text)."""
+
+    corpus_version: NonEmptyStr
+    model: NonEmptyStr
+    revision: GitSha
+    weights_sha256: Sha256
+    sentence_transformers: NonEmptyStr
+    transformers: NonEmptyStr
+    torch: NonEmptyStr
+    device: NonEmptyStr
+    dtype: Literal["float32"]
+    max_seq_length: int = Field(ge=1)
+    batch: int = Field(ge=1)
+    chunk_manifest_sha256: Sha256
+    config_sha256: Sha256  # the retrieval.yaml the index was built under
+    chunk_ids_sha256: Sha256  # sha256 of the newline-joined, sorted indexed chunk ids
+    embeddings_sha256: Sha256
+    shape: tuple[int, int]
+    encode_seconds: float = Field(ge=0)  # summed over every (resumed) session
+    chunks_per_second: float = Field(ge=0)

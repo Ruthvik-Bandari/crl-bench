@@ -165,13 +165,25 @@
 
 **Interfaces:**
 ```python
-class Hit(NamedTuple): chunk_id: str; score: float; rank: int  # rank is 1-based
+class Hit(NamedTuple):
+    chunk_id: str
+    score: float
+    rank: int  # rank is 1-based
+
+
 class Retriever(Protocol):
     name: str
-    def search(self, query: str, *, on: date, k: int,
-               restrict_to: frozenset[str] | None = None) -> list[Hit]: ...
+
+    def search(
+        self, query: str, *, on: date, k: int, restrict_to: frozenset[str] | None = None
+    ) -> list[Hit]: ...
+
+
 class Encoder(Protocol):
-    model_id: str; revision: str; dim: int
+    model_id: str
+    revision: str
+    dim: int
+
     def encode(self, texts: Sequence[str]) -> np.ndarray: ...  # float32, L2-normalized rows
 ```
 - `ChunkStore.load(corpus_dir, manifest_dir, version)`: chunk ids, texts and doc rows, verified against the committed chunk manifest. `ChunkStore.eligible(on) -> np.ndarray[bool]` (PIT mask, Task 1).

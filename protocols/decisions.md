@@ -956,7 +956,9 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    - T2 retrieval `#d`: 147 of 147 ok (49 `#d` items, 49 bundles, committed under `data/manifests/contexts/`).
    - Ledger latency p50 / p95: T1 38.43 / 177.93 s, closed-book T2 4.20 / 6.76 s, retrieval T2 8.57 / 24.80 s; cost 0.0000 USD.
    - `run --matrix smoke-dev --offline` re-rendered the report with 0 provider calls, byte-identical (sha256 `9c13110012fa...`,
-     `report-online.sha`).
+     `report-online.sha`). After the F1 contexts-meta re-freeze (`items_source` gained `#t1prompt=`), the offline
+     re-render changed only the contexts provenance line; the committed report is sha256 `e44ec411c3e3...`, with 0 calls
+     and the cache unchanged.
    - The smoke is a pipeline check on development letters, not a result.
 9. **Open items** (known, deliberately not done in PR 7):
    - T1 prompt v3 (C10) must fix the ambiguous quote-end wording before the freeze (D-016 open items; D-015 item 8).

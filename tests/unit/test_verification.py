@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from crl_bench.schemas import (
 )
 from crl_bench.verification.base import (
     FakeVerifier,
+    PairScore,
     VerifierConfigError,
     load_verifier_config,
     verifier_config_sha256,
@@ -91,6 +93,8 @@ def test_joined_claims_reproduce_the_normalized_action(action: str) -> None:
     claims = split_claims(action)
     assert " ".join(claims) == " ".join(action.split())
     assert bool(claims) == bool(action.split())
+    if any(ch.isalpha() for ch in action):
+        assert all(any(ch.isalpha() for ch in c) for c in claims)
 
 
 # --- config and fake ---------------------------------------------------------------------------
@@ -124,7 +128,7 @@ def _cfg_dict() -> dict[str, object]:
 
 def test_fake_verifier_uses_the_table_then_the_default_and_records_calls() -> None:
     fake = FakeVerifier({("p", "c"): 0.7}, default=0.1)
-    assert fake.score([("p", "c"), ("q", "c")]) == [0.7, 0.1]
+    assert fake.score([("p", "c"), ("q", "c")]) == [PairScore(0.7), PairScore(0.1)]
     assert fake.calls == [("p", "c"), ("q", "c")]
 
 
@@ -235,9 +239,9 @@ def test_cache_files_hold_shas_and_numbers_only(tmp_path: Path) -> None:
 def test_long_premises_are_scored_in_500_word_windows_with_the_max(tmp_path: Path) -> None:
     words = [f"w{i}" for i in range(1200)]
     long_text = " ".join(words)
-    chunks = chunk_premise(long_text)
+    chunks = chunk_premise(long_text, 500)
     assert [len(c.split()) for c in chunks] == [500, 500, 200]
-    assert chunk_premise("short text") == ["short text"]
+    assert chunk_premise("short text", 500) == ["short text"]
     claim = "Claim one."
     fake = FakeVerifier({(chunks[1], claim): 0.8, (chunks[0], claim): 0.2}, default=0.1)
     cache = VerifierCache(tmp_path / "v")
@@ -252,7 +256,7 @@ def test_long_premises_are_scored_in_500_word_windows_with_the_max(tmp_path: Pat
 
 def test_the_wrong_number_of_scores_is_refused(tmp_path: Path) -> None:
     class Short(FakeVerifier):
-        def score(self, pairs: object) -> list[float]:
+        def score(self, pairs: Sequence[tuple[str, str]]) -> list[PairScore]:
             return []
 
     with pytest.raises(ValueError, match="0 scores for 1 pairs"):
@@ -282,3 +286,41 @@ def test_the_verification_package_and_cli_import_without_torch_or_transformers()
 
 def test_the_default_verifier_cache_dir_is_git_ignored() -> None:
     assert git_ignored(REPO / "runs" / "verifier" / "ab" / "x.json")
+
+
+def test_a_different_chunk_words_is_a_different_cache_key(tmp_path: Path) -> None:
+    out = _plan(_act("Claim one.", P1))
+    cache = VerifierCache(tmp_path / "v")
+    a, b = FakeVerifier({}, chunk_words=500), FakeVerifier({}, chunk_words=400)
+    assert a.config_sha256 != b.config_sha256
+    score_plan(out, [P1], _text, a, cache)
+    res = score_plan(out, [P1], _text, b, cache)
+    assert res.n_new == 1  # not served from the 500-word record
+    assert len(cache.iter_records()) == 2
+    long_text = " ".join(f"w{i}" for i in range(1000))
+    score_plan(out, [P1], lambda _p: long_text, b, cache)
+    assert [r.n_chunks for r in cache.iter_records() if r.n_chunks > 1] == [3]  # 400-word windows
+
+
+def test_truncation_is_recorded_and_surfaces_on_the_claim_and_survives_the_cache(
+    tmp_path: Path,
+) -> None:
+    claim = "Claim one."
+    prem = premise_of(TEXTS[P1])
+    fake = FakeVerifier({}, truncated=[(prem, claim)])
+    cache = VerifierCache(tmp_path / "v")
+    out = _plan(_act(claim, P1, P2))
+    res = score_plan(out, [P1, P2], _text, fake, cache)
+    (act,) = res.actions
+    assert act.claims[0].truncated
+    assert sorted(r.truncated for r in cache.iter_records()) == [False, True]
+    again = score_plan(out, [P1, P2], _text, FakeVerifier({}), cache)
+    assert again.actions[0].claims[0].truncated  # read back from the cached records
+    clean = score_plan(_plan(_act("Other claim.", P2)), [P2], _text, FakeVerifier({}), cache)
+    assert not clean.actions[0].claims[0].truncated
+
+
+def test_has_out_of_context_is_set_for_mixed_and_outside_only_actions(tmp_path: Path) -> None:
+    out = _plan(_act("A.", P1), _act("B.", P1, "g-x#body#0"), _act("C.", "g-x#body#0"), _act("D."))
+    res = score_plan(out, [P1], _text, FakeVerifier({}), VerifierCache(tmp_path / "v"))
+    assert [a.has_out_of_context for a in res.actions] == [False, True, True, False]

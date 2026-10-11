@@ -24,7 +24,6 @@ from crl_bench.verification.base import Verifier
 from crl_bench.verification.claims import split_claims
 
 DEFAULT_VERIFIER_CACHE = Path("runs/verifier")
-CHUNK_WORDS = 500
 
 
 def premise_of(stored_text: str) -> str:
@@ -32,7 +31,7 @@ def premise_of(stored_text: str) -> str:
     return neutralize(stored_text)
 
 
-def chunk_premise(premise: str, words: int = CHUNK_WORDS) -> list[str]:
+def chunk_premise(premise: str, words: int) -> list[str]:
     """The premise itself when it has at most ``words`` whitespace words, else consecutive
     ``words``-word windows (MiniCheck's rule; the score is the max over windows)."""
     toks = premise.split()
@@ -110,6 +109,7 @@ class ClaimSupport:
     claim: str
     passage_scores: dict[str, float]  # in-context cited id -> support score
     n_chunks: dict[str, int]
+    truncated: bool  # any scored (premise, claim) pair had its input cut
     score: float | None  # max over the passages; None when no in-context passage was cited
 
 
@@ -120,6 +120,11 @@ class ActionSupport:
     cited_in_context: list[str]
     cited_out_of_context: list[str]
     score: float | None  # min over the claims' scores; None when nothing was scored
+
+    @property
+    def has_out_of_context(self) -> bool:
+        """Cites at least one id the prompt never showed (alone or beside in-context ones)."""
+        return bool(self.cited_out_of_context)
 
     @property
     def uncited(self) -> bool:
@@ -147,8 +152,6 @@ def score_plan(
     passage_text: Callable[[str], str],
     verifier: Verifier,
     cache: VerifierCache,
-    *,
-    chunk_words: int = CHUNK_WORDS,
 ) -> PlanSupport:
     """Score every claim of every action against each in-context passage it cites."""
     in_ctx = set(context_ids)
@@ -169,7 +172,7 @@ def score_plan(
                 if hit is not None:
                     resolved.setdefault((premise, claim), hit)
                 elif (premise, claim) not in pending:
-                    pending[(premise, claim)] = chunk_premise(premise, chunk_words)
+                    pending[(premise, claim)] = chunk_premise(premise, verifier.chunk_words)
                 keyed.append((pid, premise))
             claims.append((claim, keyed))
         shape.append((i, claims, inside, outside))
@@ -179,9 +182,11 @@ def score_plan(
         scores = verifier.score(flat)
         if len(scores) != len(flat):
             raise ValueError(f"verifier returned {len(scores)} scores for {len(flat)} pairs")
+        chunk_scores = scores
         at = 0
         for (premise, claim), chunks in pending.items():
-            best = max(scores[at : at + len(chunks)])
+            window = chunk_scores[at : at + len(chunks)]
+            best = max(w.score for w in window)
             at += len(chunks)
             rec = SupportScoreRecord(
                 cache_key=score_key(verifier.version, verifier.config_sha256, premise, claim),
@@ -191,6 +196,7 @@ def score_plan(
                 claim_sha256=sha256_text(claim),
                 score=best,
                 n_chunks=len(chunks),
+                truncated=any(w.truncated for w in window),
             )
             cache.put(rec)
             resolved[(premise, claim)] = rec
@@ -200,7 +206,8 @@ def score_plan(
         for claim, keyed in claims:
             per = {pid: resolved[(prem, claim)].score for pid, prem in keyed}
             counts = {pid: resolved[(prem, claim)].n_chunks for pid, prem in keyed}
-            built.append(ClaimSupport(claim, per, counts, max(per.values()) if per else None))
+            cut = any(resolved[(prem, claim)].truncated for _, prem in keyed)
+            built.append(ClaimSupport(claim, per, counts, cut, max(per.values()) if per else None))
         got = [c.score for c in built if c.score is not None]
         plan.actions.append(ActionSupport(i, built, inside, outside, min(got) if got else None))
     return plan

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -17,6 +18,14 @@ class VerifierConfigError(ValueError):
     """``configs/verifier.yaml`` is unreadable or invalid."""
 
 
+@dataclass(frozen=True)
+class PairScore:
+    """One support score in [0, 1]; ``truncated`` when the verifier had to cut its input."""
+
+    score: float
+    truncated: bool = False
+
+
 class Verifier(Protocol):
     """Scores how well a premise supports a claim, in [0, 1]. ``version`` is
     ``<hf id>@<revision>#<weights sha12>``; ``config_sha256`` covers the scoring settings."""
@@ -24,8 +33,9 @@ class Verifier(Protocol):
     name: str
     version: str
     config_sha256: str
+    chunk_words: int  # the premise window size; part of config_sha256, so of every cache key
 
-    def score(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
+    def score(self, pairs: Sequence[tuple[str, str]]) -> list[PairScore]:
         """One score per (premise, claim) pair, in order."""
         ...
 
@@ -40,16 +50,21 @@ class FakeVerifier:
         table: Mapping[tuple[str, str], float],
         default: float = 0.0,
         version: str = "fake/verifier@" + "0" * 40 + "#" + "0" * 12,
+        *,
+        chunk_words: int = 500,
+        truncated: Collection[tuple[str, str]] = (),
     ) -> None:
         self.table = dict(table)
         self.default = default
         self.version = version
-        self.config_sha256 = sha256_text("fake-verifier-config")
+        self.chunk_words = chunk_words
+        self.truncated = set(truncated)
+        self.config_sha256 = sha256_text(f"fake-verifier-config:{chunk_words}")
         self.calls: list[tuple[str, str]] = []
 
-    def score(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
+    def score(self, pairs: Sequence[tuple[str, str]]) -> list[PairScore]:
         self.calls.extend(pairs)
-        return [self.table.get(p, self.default) for p in pairs]
+        return [PairScore(self.table.get(p, self.default), p in self.truncated) for p in pairs]
 
 
 def verifier_config_sha256(cfg: VerifierConfig) -> str:

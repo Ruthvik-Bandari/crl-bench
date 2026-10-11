@@ -759,7 +759,7 @@ The runbook is `docs/RETRIEVAL.md`.
    items) with page furniture, FOIA redaction markers and `Reference ID: N` footers removed and whitespace collapsed. No LLM
    query rewriting. **Queries keep literal citations** ("21 CFR 211.166"). Measured result of ruling R7 (item 15), on the review's query
    "The application lacks adequate stability data under 21 CFR 211.166 and 314.50 for the drug product container closure" dated 2020-01-01
-   [final-fix report, `rank211.py`]: before R7 the chunk text did not carry its own section number, so the first chunk of 21 CFR 211.166 ranked
+   [final-fix report, F4 rank block]: before R7 the chunk text did not carry its own section number, so the first chunk of 21 CFR 211.166 ranked
    **153** (BM25), **137** (dense) and **164** (hybrid); with the document-context header it ranks **3**, **41** and **7**. On the 20 `PROBE_QUERIES` the dense
    top-8 (all chunks, no date) of the old and the new embeddings share on average **4.2 of 8** chunks (min 2, max 8; per probe 5, 5, 2, 3, 4, 3, 4, 3, 5, 5, 2, 8, 3, 2, 4, 6, 6, 4, 4, 6): the
    header moves the dense ranking a lot, so old embeddings must not be reused. A literal citation now helps the lexical side, so **M1 and H3 must be, and are,
@@ -820,3 +820,6 @@ The runbook is `docs/RETRIEVAL.md`.
 - Corpus v2 at the gold freeze adds every guidance target referenced by dev or test gold: `select_documents(..., gold_targets=)` exists, but `corpus fetch` has no option that passes them yet (see `data/gold/README.md`).
 - Partially line-numbered documents, and the current-version-only guidance (item 3), are known limitations.
 - The published-embeddings release (item 2) and its `--check-sample` acceptance are not done; `--check-sample` prints min cosine and top-8 overlap and does not itself enforce a threshold.
+- `INDEX_VIEW_VERSION` (R7) is not yet part of a context bundle's `config_sha256` or the report headers; dense is pinned by `index_texts_sha256` and run caching keys on the rendered passages, so this is a provenance gap only. The full-runs PR adds it when bundles are written.
+- The reranker (disabled until after M1) scores the plain view, not the index view; decide when rerank is enabled.
+- The not-evaluated M1 report prints a vacuous strict-PIT line; it disappears once dev gold exists.

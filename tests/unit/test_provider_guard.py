@@ -88,3 +88,27 @@ def test_error_text_never_contains_the_env_value(monkeypatch: pytest.MonkeyPatch
             check_billing(cfg, allow_paid=allow, budget_usd=budget)
         assert SECRET not in str(info.value)
         assert "PAID_KEY" in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("url", "local"),
+    [
+        ("http://localhost:11434/v1", True),
+        ("http://LOCALHOST:11434/v1", True),
+        ("http://[::1]:8000/v1", True),
+        ("http://127.0.0.1/v1#frag", True),
+        ("http://localhost@evil.example/v1", False),  # userinfo
+        ("http://user:pw@localhost/v1", False),
+        ("http://localhost.evil.example/v1", False),  # suffix domain
+        ("http://evil.example/localhost", False),
+        ("http://localhost./v1", False),  # trailing dot is not in the allow-list
+        ("http://evil.example\\@localhost/v1", False),  # backslash
+        ("http://local\nhost/v1", False),  # control char
+        ("http://local host/v1", False),  # whitespace
+        ("localhost:11434/v1", False),  # no scheme
+        ("ftp://localhost/v1", False),
+        ("http://[::1/v1", False),  # malformed bracket
+    ],
+)
+def test_is_local_fails_closed(url: str, local: bool) -> None:
+    assert is_local(_cfg(base_url=url)) is local

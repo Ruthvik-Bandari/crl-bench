@@ -30,13 +30,14 @@ from crl_bench.evaluation.retrieval_eval import (
     pilot_letters,
 )
 from crl_bench.hashing import sha256_bytes
-from crl_bench.pilot import OfflineIncompleteError, discover_model_version
+from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.prompts import PromptTemplate, load_prompt
 from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.runs.ledger import compute_cost
 from crl_bench.runs.missing import ExpectedRun, missing_runs
 from crl_bench.runs.runner import (
+    _REPO_ROOT,
     _git,
     effective_max_tokens,
     gold_items,
@@ -48,6 +49,9 @@ from crl_bench.schemas import Condition, GoldLetter, RunMatrix, RunRecord, Task
 DEFAULT_MATRIX_PATH: Final = Path("configs/runs.yaml")
 UNKNOWN_VERSION: Final = "unknown"
 CALLS_PER_CELL: Final = 2  # the primary call plus at most one repair
+# Assumed ceiling on deficiencies per letter, only to bound the T2 calls of letters whose T1
+# output is not cached yet (their #d items do not exist). Not measured; raise it if T1 exceeds it.
+ASSUMED_MAX_DEFICIENCIES: Final = 25
 NO_BUNDLE: Final = "no bundle: run `crl-bench retrieval contexts --matrix {matrix}`"
 
 Inputs = Literal["letter", "g", "d"]
@@ -86,8 +90,24 @@ def load_matrix(
     return matrix, sha256_bytes(raw_bytes)
 
 
-def git_tag_exists(tag: str, cwd: Path | None = None) -> bool:
-    return bool(_git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd or Path.cwd()))
+def git_tag_exists(tag: str) -> bool:
+    """Whether the repo this code lives in has the tag (not the process cwd's repo)."""
+    return bool(_git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}"], _REPO_ROOT))
+
+
+def require_default_inputs(
+    m: RunMatrix, *, manifest_dir: Path, gold_dir: Path, export: str
+) -> None:
+    """C2: a test matrix reads the repo's own frozen gold and split, never a redirected copy."""
+    if m.split == "test" and (
+        manifest_dir != Path("data/manifests")
+        or gold_dir != Path("data/gold")
+        or export != DEFAULT_EXPORT
+    ):
+        raise TestGateError(
+            f"test matrix {m.name!r} refused: --manifest-dir, --gold-dir and --export "
+            "must stay at their defaults (the gate reads the repo's frozen gold)"
+        )
 
 
 # --- letters --------------------------------------------------------------------------------
@@ -334,9 +354,17 @@ def dry_run_lines(
             f"{task:<5} {cond:<13} {model} {len(cs)} {len(cs) - n_missing} "
             f"{n_missing} (absent {absent}, error {n_missing - absent}) {calls} {cost}"
         )
+    n_d_conditions = len([c for c in m.conditions if c is not Condition.ORACLE])
     for model, ids in sorted(plan.pending_d.items()):
         if ids:
+            calls = len(ids) * ASSUMED_MAX_DEFICIENCIES * m.trials * n_d_conditions * CALLS_PER_CELL
+            bound = cost_upper_bound(cfgs[model], Task.T2_CLASSIFICATION, calls)
+            cost = "unbounded" if bound is None else f"{bound:.2f}"
             out.append(f"pending #d: {model}: {len(ids)} letters have no T1 trial 0 yet: {ids}")
+            out.append(
+                f"  pending #d T2 upper bound: {calls} calls, {cost} USD (assumes at most "
+                f"{ASSUMED_MAX_DEFICIENCIES} deficiencies per letter; not measured)"
+            )
     for (cond, model), n in sorted(skipped.items()):
         out.append(f"skipped {n} items: {cond} {model}: {NO_BUNDLE.format(matrix=m.name)}")
     return out
@@ -368,7 +396,7 @@ def dry_run(
             versions[alias] = model_version or discover_model_version(
                 store.cache, alias, t1, resolved.letter_ids
             )
-        except OfflineIncompleteError:
+        except NoCachedVersionError:
             versions[alias] = UNKNOWN_VERSION
     plan = plan_matrix(
         m,

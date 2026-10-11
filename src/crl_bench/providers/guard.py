@@ -24,9 +24,19 @@ class PaidProviderError(ProviderError):
 
 
 def is_local(cfg: ModelConfig) -> bool:
+    """True only for an unambiguous http(s) URL whose host is this machine. Anything odd
+    (backslash, whitespace, control character, userinfo, no scheme) fails closed, because
+    parsers disagree about where the host ends."""
+    url = cfg.base_url
+    if any(ch == "\\" or ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return False
     try:
-        host = urlparse(cfg.base_url).hostname
+        parts = urlparse(url)
+        host = parts.hostname
+        _ = parts.port
     except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or "@" in parts.netloc:
         return False
     return host in _LOCAL_HOSTS
 

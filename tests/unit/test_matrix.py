@@ -14,6 +14,7 @@ from crl_bench.annotation.freeze import GoldError
 from crl_bench.cli import app
 from crl_bench.evaluation.retrieval_eval import RetrievalEvalError
 from crl_bench.hashing import cache_key
+from crl_bench.pilot import OfflineIncompleteError
 from crl_bench.prompts import load_prompt
 from crl_bench.providers.config import ModelConfig
 from crl_bench.runs.cache import ResponseCache
@@ -25,6 +26,7 @@ from crl_bench.runs.matrix import (
     resolve_letters,
 )
 from crl_bench.runs.runner import build_key
+from crl_bench.runs.store import RunStore
 from crl_bench.schemas import (
     Category,
     CitationStatus,
@@ -401,3 +403,56 @@ def test_test_matrix_is_refused_by_the_cli(tmp_path: Path) -> None:
     )
     assert result.exit_code != 0
     assert "refused" in result.output
+
+
+def test_t1_trial0_format_failure_leaves_d_pending(tmp_path: Path) -> None:
+    cache = ResponseCache(tmp_path)
+    _put(cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=T1_RAW, status="format_failure")
+    plan = _plan(RunMatrix.model_validate(_spec()), cache)
+    assert plan.pending_d == {"m": ["D1", "D2"]}
+    assert [c for c in plan.cells if c.inputs == "d"] == []
+
+
+def test_letters_all_resolves_only_with_the_c3_flag(tmp_path: Path) -> None:
+    man = _manifests(tmp_path)
+    (man / f"gold-sample-{EXPORT}.json").write_text(json.dumps({"letter_ids": ["T1"]}))
+    with pytest.raises(ValidationError, match="allow_unannotated_dev"):
+        RunMatrix.model_validate(_spec(letters="all"))
+    m = RunMatrix.model_validate(_spec(letters="all", allow_unannotated_dev=True))
+    assert _resolve(m, man).letter_ids == ["D1", "D2", "D3"]
+
+
+def test_several_cached_versions_surface_instead_of_unknown(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "runs")
+    _put(store.cache, Task.T1_EXTRACTION, "D1", 0, T1, version="fake:1b@sha256:aaa111")
+    _put(store.cache, Task.T1_EXTRACTION, "D2", 0, T1, version="fake:1b@sha256:bbb222")
+    m = RunMatrix.model_validate(_spec())
+    with pytest.raises(OfflineIncompleteError, match="several model versions"):
+        matrix_mod.dry_run(
+            m,
+            {"m": _cfg()},
+            store,
+            manifest_dir=_manifests(tmp_path),
+            gold_dir=tmp_path,
+            export=EXPORT,
+            tag_exists=lambda _t: True,
+        )
+
+
+def test_dry_run_states_the_pending_d_bound(tmp_path: Path) -> None:
+    plan = _plan(RunMatrix.model_validate(_spec()), ResponseCache(tmp_path))
+    lines = matrix_mod.dry_run_lines(
+        RunMatrix.model_validate(_spec()), plan, {"m": _cfg()}, {"m": VERSION}
+    )
+    assert any("pending #d T2 upper bound: 300 calls" in ln for ln in lines)
+
+
+def test_test_matrix_refuses_redirected_inputs(tmp_path: Path) -> None:
+    m = _test_matrix()
+    with pytest.raises(TestGateError, match="defaults"):
+        matrix_mod.require_default_inputs(
+            m, manifest_dir=tmp_path, gold_dir=Path("data/gold"), export=EXPORT
+        )
+    matrix_mod.require_default_inputs(
+        m, manifest_dir=Path("data/manifests"), gold_dir=Path("data/gold"), export=EXPORT
+    )

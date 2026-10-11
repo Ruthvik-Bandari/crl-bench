@@ -496,6 +496,10 @@ class OfflineIncompleteError(ValueError):
     """The cache cannot render the pilot offline: records are missing or the version is unclear."""
 
 
+class NoCachedVersionError(OfflineIncompleteError):
+    """No cached T1 record exists for the alias, prompt and letters (not an ambiguity)."""
+
+
 def discover_model_version(
     cache: ResponseCache, model: str, t1_template: PromptTemplate, letter_ids: Sequence[str]
 ) -> str:
@@ -515,7 +519,7 @@ def discover_model_version(
         and r.status != "error"
     }
     if not versions:
-        raise OfflineIncompleteError(
+        raise NoCachedVersionError(
             f"no cached T1 records for model {model!r} and prompt {t1_template.name}: "
             f"missing letters {sorted(wanted)}"
         )

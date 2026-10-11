@@ -158,6 +158,7 @@ from crl_bench.runs.matrix import (
     MatrixError,
     git_tag_exists,
     load_matrix,
+    require_default_inputs,
 )
 from crl_bench.runs.matrix import (
     dry_run as dry_run_report,
@@ -1143,6 +1144,7 @@ def run_matrix_cmd(
         m, _ = load_matrix(matrix_path, matrix, allow_unannotated_dev=allow_unannotated_dev)
         if models is not None:
             m = m.model_copy(update={"models": [a.strip() for a in models.split(",") if a.strip()]})
+        require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
         cfgs = load_models(models_path)
         unknown = sorted(set(m.models) - cfgs.keys())
         if unknown or not m.models:
@@ -1170,6 +1172,7 @@ def run_matrix_cmd(
         PromptError,
         FileNotFoundError,
         SplitError,
+        OfflineIncompleteError,
     ) as exc:
         _fail(exc, "run")
     for line in lines:

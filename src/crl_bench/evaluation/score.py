@@ -100,6 +100,7 @@ from crl_bench.evaluation.agreement import (
     fmt_metric,
 )
 from crl_bench.evaluation.t1 import T1Match, t1_match
+from crl_bench.hashing import sha256_text
 from crl_bench.pilot_refs import resolve_reference_string, shown_status
 from crl_bench.prompts import load_prompt
 from crl_bench.references.resolve import Catalogs, load_catalogs
@@ -140,8 +141,20 @@ H1_CAVEAT: Final = (
 )
 
 
+T23_CLOSED_PROMPT: Final = "t2t3_classify_map_closed.v1"
+T23_RAG_PROMPT: Final = "t2t3_classify_map_rag.v1"  # the retrieval and oracle conditions
+
+
 class ScoreError(ValueError):
     """Scoring refused: stale anchor, mixed run parameters, ambiguous model version."""
+
+
+class DocsManifestMismatchError(ScoreError):
+    """A bundle names a passage whose document is not in the committed docs manifest."""
+
+
+class BundleGoldMismatchError(ScoreError):
+    """An ORACLE bundle's gold flags disagree with the gold the scorer computes."""
 
 
 # --- anchor and gold items -----------------------------------------------------------------
@@ -719,6 +732,7 @@ class RagContext:
     """The frozen contexts a retrieval/oracle score is made against."""
 
     bundles: Mapping[str, ContextBundle]  # item id -> bundle (gold ``#g`` items only)
+    quote_changed: frozenset[str]  # items whose bundle was built from another quote (not scored)
     doc_targets: Mapping[str, tuple[str, ...]]  # doc_id -> target_ids (committed docs manifest)
     meta: ContextsMeta
     verified: bool  # input hashes recomputed from the corpus text (--verify-contexts)
@@ -995,6 +1009,7 @@ class ScoreSetup:
     headline: bool
     excluded_stale: int = 0  # cached records not matching an expected run (older gold input)
     no_bundle: int = 0  # gold items without a frozen bundle (retrieval conditions): not scored
+    quote_changed: int = 0  # bundles built from another quote than the gold's now: stale
 
 
 @dataclass(frozen=True)
@@ -1367,6 +1382,8 @@ def render_score(
             f"index view {m.index_view_version}, bundles sha256 {m.bundles_sha256}",
             f"- retrieval config sha256 {m.retrieval_config_sha256}; chunk manifest "
             f"{m.chunk_manifest_sha256}",
+            f"- stale bundles, quote changed since they were built (not scored): "
+            f"{setup.quote_changed}",
             f"- gold items without a frozen bundle (not scored): {setup.no_bundle}; "
             + ("input hashes re-verified against the corpus text" if rag.verified
                else "input hashes taken from the bundles (not re-verified)"),
@@ -1423,6 +1440,9 @@ def _expected(
     if rag is not None:  # the bundles say what the RAG input is, and which items were scored
         items = [i for i in items if i.item_id in rag.bundles]
         t23_sha = {i: str(b.input_sha256) for i, b in rag.bundles.items()}
+        rag_params = tuple(sorted(_rag_params(rag.meta).items()))
+    else:
+        rag_params = None
     out = [
         ExpectedRun(
             g.letter_id,
@@ -1448,6 +1468,7 @@ def _expected(
                 setup.model_version,
                 setup.t23_prompt_sha256,
                 t23_sha[it.item_id],
+                rag_params,
             )
             for t in trials
         ]
@@ -1469,15 +1490,26 @@ def _load_rag(
     items: Sequence[GoldItem],
     manifest_dir: Path,
     chunk_store: ChunkStore | None,
+    *,
+    verify: bool = False,
+    corpus_dir: Path | None = None,
+    retrieval_config: Path | None = None,
 ) -> RagContext | None:
-    """The frozen bundles of a retrieval/oracle score, checked against their meta (and, with a
-    chunk store, re-verified: every bundle's input hash is rebuilt from the corpus text)."""
+    """The frozen bundles of a retrieval/oracle score, checked against their meta and the gold.
+
+    A bundle built from another quote than the gold's now (always checked, no corpus needed) is
+    stale: not scored and counted. ``verify`` (or an injected ``chunk_store``) rebuilds every
+    bundle's input hash from the corpus text. Raises when a passage's document is missing from the
+    docs manifest, and for ORACLE when a bundle's gold flags disagree with the computed gold.
+    """
     if condition is Condition.CLOSED_BOOK:
         if contexts is not None:
             raise ScoreError("--contexts is for --condition retrieval or oracle")
         return None
     if contexts is None:
         raise ScoreError(f"--condition {condition.value} needs --contexts <frozen bundles file>")
+    from crl_bench.corpus.config import load_retrieval_config
+    from crl_bench.retrieval.context import build_query, ordered_gold_targets
     from crl_bench.runs.contexts import ContextsError, meta_path_for, read_bundles
     from crl_bench.runs.runner import context_item
 
@@ -1490,26 +1522,61 @@ def _load_rag(
             f"{contexts.name} holds {meta.condition.value}/{meta.split}/#{meta.inputs} contexts, "
             f"not {condition.value}/{split}/#g"
         )
+    if any(
+        (b.corpus_version, b.retrieval_config_sha256)
+        != (meta.corpus_version, meta.retrieval_config_sha256)
+        for b in bundles
+    ):
+        raise ScoreError(f"{contexts.name}: a bundle disagrees with its meta (corpus or config)")
     if any(b.input_sha256 is None for b in bundles):
         raise ScoreError(f"{contexts.name}: a bundle has no input_sha256; rebuild the contexts")
-    by_id = {b.item_id: b for b in bundles}
-    quotes = {i.item_id: i.deficiency.quote for i in items}
-    unknown = sorted(set(by_id) - quotes.keys())
+    by_item = {i.item_id: i for i in items}
+    unknown = sorted({b.item_id for b in bundles} - by_item.keys())
     if unknown:
         raise ScoreError(f"bundles for items not in the gold: {unknown[:3]}")
+    changed = frozenset(
+        b.item_id
+        for b in bundles
+        if b.query_sha256 != sha256_text(build_query(by_item[b.item_id].deficiency.quote))
+    )
+    live = [b for b in bundles if b.item_id not in changed]
+    doc_targets = load_doc_targets(manifest_dir, meta.corpus_version)
+    for b in live:
+        missing = sorted({c.split("#", 1)[0] for c in b.passage_ids} - doc_targets.keys())
+        if missing:
+            raise DocsManifestMismatchError(
+                f"{b.item_id}: passage documents {missing[:3]} are not in the docs manifest of "
+                f"corpus {meta.corpus_version}; the manifest does not match the contexts"
+            )
+        if condition is Condition.ORACLE:
+            gold = frozenset(ordered_gold_targets(by_item[b.item_id].deficiency))
+            computed = {c for c in b.passage_ids if _chunk_is_gold(c, gold, doc_targets)}
+            if computed != {p.chunk_id for p in b.passages if p.is_gold}:
+                raise BundleGoldMismatchError(
+                    f"{b.item_id}: bundle gold flags disagree with gold; rebuild contexts"
+                )
+    if chunk_store is None and verify:
+        if corpus_dir is None or retrieval_config is None:
+            raise ScoreError("--verify-contexts needs the corpus directory and retrieval config")
+        chunk_store = ChunkStore.load(
+            corpus_dir,
+            manifest_dir,
+            meta.corpus_version,
+            load_retrieval_config(retrieval_config)[0].pit,
+        )
     if chunk_store is not None:
-        for b in bundles:
+        for b in live:
             try:
                 context_item(
-                    b, quotes[b.item_id], chunk_store, index_view_version=meta.index_view_version
+                    b,
+                    by_item[b.item_id].deficiency.quote,
+                    chunk_store,
+                    index_view_version=meta.index_view_version,
                 )
             except ValueError as exc:
                 raise ScoreError(f"--verify-contexts: {exc}") from exc
     return RagContext(
-        by_id,
-        load_doc_targets(manifest_dir, meta.corpus_version),
-        meta,
-        chunk_store is not None,
+        {b.item_id: b for b in live}, changed, doc_targets, meta, chunk_store is not None
     )
 
 
@@ -1521,7 +1588,7 @@ def run_score(
     model_version: str | None,
     condition: Condition,
     t1_prompt: str,
-    t23_prompt: str,
+    t23_prompt: str | None,
     trials: int | None,
     headline: bool | None,
     gold_dir: Path,
@@ -1535,15 +1602,20 @@ def run_score(
     dev_gold: Path | None = None,
     contexts: Path | None = None,
     chunk_store: ChunkStore | None = None,
-    tag_exists: Callable[[str], bool] | None = None,
+    verify_contexts: bool = False,
+    corpus_dir: Path | None = None,
+    retrieval_config: Path | None = None,
+    tag_exists: Callable[[str], bool],
 ) -> str:
     """Load gold and the run cache and render the report.
 
     Gold is frozen gold (``gold_version``) or, for the dev split only, an unfrozen dev file
-    (``dev_gold``, through ``load_dev_gold``). A test score needs the frozen gold and, when
-    ``tag_exists`` is given, its tag ``gold-<version>`` (C2). The retrieval conditions need
-    ``contexts`` (a frozen bundles file with its meta); ``chunk_store`` re-verifies the input
-    hashes against the corpus text.
+    (``dev_gold``, through ``load_dev_gold``). A test score needs the frozen gold and its tag
+    ``gold-<version>`` (C2; ``tag_exists`` is required, there is no way to skip it). The
+    retrieval conditions need ``contexts`` (a frozen bundles file with its meta); an injected
+    ``chunk_store`` (or ``verify_contexts``, which builds one from ``corpus_dir``) re-verifies the
+    input hashes against the corpus text.
+    ``t23_prompt`` defaults by condition.
 
     Refuses: a dev report asked to be a headline; gold whose text hash differs from the committed
     extraction anchor; several model versions, parameter sets or output schemas among the
@@ -1556,6 +1628,8 @@ def run_score(
         raise ScoreError("--dev-gold is for --split dev only; a test score needs frozen gold")
     if (gold_version is None) == (dev_gold is None):
         raise ScoreError("give exactly one of a frozen gold version and --dev-gold")
+    if t23_prompt is None:
+        t23_prompt = T23_CLOSED_PROMPT if condition is Condition.CLOSED_BOOK else T23_RAG_PROMPT
     t1_tpl, t23_tpl = load_prompt(t1_prompt), load_prompt(t23_prompt)
     if dev_gold is not None:
         from crl_bench.evaluation.retrieval_eval import RetrievalEvalError, load_dev_gold
@@ -1574,7 +1648,7 @@ def run_score(
     else:
         version = str(gold_version)
         golds = load_gold(version, split, gold_dir=gold_dir, manifest_dir=manifest_dir)
-        if split == "test" and tag_exists is not None and not tag_exists(f"gold-{version}"):
+        if split == "test" and not tag_exists(f"gold-{version}"):
             raise ScoreError(f"git tag gold-{version} does not exist; the test gold is not frozen")
         gold_label = version
     committed = committed_text_hashes(manifest_dir, export)
@@ -1605,7 +1679,10 @@ def run_score(
     gold_items = gold_item_index(golds, family_of)
     t1_sha, t23_sha = _input_shas(golds, gold_items, letters)
     wanted = None if trials is None else range(trials)
-    rag = _load_rag(contexts, condition, split, gold_items, manifest_dir, chunk_store)
+    rag = _load_rag(
+        contexts, condition, split, gold_items, manifest_dir, chunk_store,
+        verify=verify_contexts, corpus_dir=corpus_dir, retrieval_config=retrieval_config,
+    )  # fmt: skip
     t1_records, stale1 = select_current(
         records,
         inputs=t1_sha,
@@ -1652,7 +1729,8 @@ def run_score(
         anchor_digest=digest,
         headline=split == "test" if headline is None else headline,
         excluded_stale=stale1 + stale23,
-        no_bundle=0 if rag is None else len(gold_items) - len(t2_items),
+        no_bundle=0 if rag is None else len(gold_items) - len(t2_items) - len(rag.quote_changed),
+        quote_changed=0 if rag is None else len(rag.quote_changed),
     )
     return render_score(
         setup,

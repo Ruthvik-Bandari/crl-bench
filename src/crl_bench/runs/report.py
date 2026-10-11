@@ -69,7 +69,9 @@ def _records_of(
         for c in want.get((k.item_id, k.task, k.condition, k.model, k.trial_id), ()):
             if k.model_version != c.model_version or k.prompt_sha256 != c.prompt_sha256:
                 continue
-            if c.input_sha256 is not None and k.input_sha256 != c.input_sha256:
+            if (c.input_sha256 is not None and k.input_sha256 != c.input_sha256) or any(
+                k.params.get(name) != value for name, value in c.params
+            ):
                 stale[c] += 1
                 continue
             old = found.get(c)
@@ -96,7 +98,8 @@ def render_run_report(
     entries = defaultdict(list)
     attempts: Counter[tuple[str, str, str, str, int]] = Counter()  # calls per cell slot
     # Calls whose key has a cached record completed (or belong to another version, prompt or
-    # input); only the rest are attempts that ended without a record.
+    # input); only the rest are attempts that ended without a record. The ledger carries no model
+    # version, so a call made under another version that left no record still counts here.
     cached_keys = {r.cache_key for r in store.cache.iter_records()}
     for e in store.ledger.entries():
         entries[e.cache_key].append(e)

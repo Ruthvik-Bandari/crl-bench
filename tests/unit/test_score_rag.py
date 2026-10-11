@@ -27,12 +27,12 @@ from crl_bench.evaluation.score import (
     rag_sample,
     select_current,
 )
-from crl_bench.hashing import cache_key, sha256_text
+from crl_bench.hashing import cache_key, sha256_bytes, sha256_text
 from crl_bench.prompts import load_prompt
 from crl_bench.references.resolve import Catalogs
 from crl_bench.retrieval import BM25Retriever, ChunkStore
 from crl_bench.runs.cache import ResponseCache
-from crl_bench.runs.contexts import build_bundles, meta_path_for, write_bundles
+from crl_bench.runs.contexts import build_bundles, meta_path_for, render_bundles, write_bundles
 from crl_bench.runs.runner import gold_items
 from crl_bench.schemas import (
     ClassificationMappingOutput,
@@ -174,7 +174,14 @@ def _rrec(
 
 
 def _world(
-    tmp_path: Path, store: ChunkStore, monkeypatch: pytest.MonkeyPatch, *, extra: Sequence[Any] = ()
+    tmp_path: Path,
+    store: ChunkStore,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    extra: Sequence[Any] = (),
+    skip: Sequence[str] = (),
+    drop_docs: Sequence[str] = (),
+    golds_override: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Synthetic manifests, frozen bundles, T1 (closed-book) and T2 (retrieval) records."""
     golds = _golds()
@@ -184,9 +191,9 @@ def _world(
     (man / f"split-{EXPORT}.json").write_text(
         json.dumps({"letter_ids": {"dev": ["crl-a", "crl-b"], "test": ["crl-t"]}})
     )
-    docs = [_doc("cfr-211.68-v2000", source_id="211.68", target_ids=["21 CFR 211.68"])]
     (man / "corpus-v1.docs.jsonl").write_text(
-        "".join(d.model_dump_json() + "\n" for d in docs), "utf-8"
+        "".join(d.model_dump_json() + "\n" for d in store.docs if d.doc_id not in drop_docs),
+        "utf-8",
     )
     letter = SimpleNamespace(
         letter=SimpleNamespace(text=TEXT), letter_date=date(2020, 1, 1), text_sha256="a" * 64
@@ -198,7 +205,7 @@ def _world(
             return SimpleNamespace(letter_id=line, family_id=f"fam-{line[-1]}")
 
     monkeypatch.setattr(sc, "LetterRecord", _Rec)
-    monkeypatch.setattr(sc, "load_gold", lambda *a, **k: golds)
+    monkeypatch.setattr(sc, "load_gold", lambda *a, **k: list(golds_override or golds))
     monkeypatch.setattr(
         sc, "committed_text_hashes", lambda *a, **k: {g.letter_id: "a" * 64 for g in golds}
     )
@@ -244,6 +251,8 @@ def _world(
     ]  # fmt: skip
     by = {b.item_id: b for b in bundles}
     for item_id, b in by.items():
+        if item_id in skip:
+            continue
         recs.append(
             _rrec(item_id, 0, _t23("product_quality", 0.9), task=Task.T2_CLASSIFICATION,
                   cond=Condition.RETRIEVAL, input_sha=str(b.input_sha256),
@@ -262,6 +271,7 @@ def _score(tmp_path: Path, w: dict[str, Any], catalogs: Catalogs | None = None, 
         "gold_dir": tmp_path / "gold", "manifest_dir": w["man"], "interim_dir": tmp_path / "i",
         "catalog_dir": tmp_path, "runs_dir": tmp_path / "runs", "export": EXPORT,
         "n_resamples": 20, "contexts": w["path"], "catalogs": catalogs,
+        "tag_exists": lambda _t: True,
     }  # fmt: skip
     return sc.run_score(**{**args, **over})
 
@@ -339,7 +349,7 @@ def test_dev_gold_file_with_a_test_letter_refuses(tmp_path: Path) -> None:
             model="fake", model_version=None, condition=Condition.CLOSED_BOOK,
             t1_prompt="t1_extraction.v2", t23_prompt="t2t3_classify_map_closed.v1", trials=1,
             headline=None, gold_dir=tmp_path, manifest_dir=man, interim_dir=tmp_path,
-            catalog_dir=tmp_path, runs_dir=tmp_path, export=EXPORT,
+            catalog_dir=tmp_path, runs_dir=tmp_path, export=EXPORT, tag_exists=lambda _t: True,
         )  # fmt: skip
 
 
@@ -350,7 +360,7 @@ def test_test_split_with_dev_gold_refuses(tmp_path: Path) -> None:
             model="fake", model_version=None, condition=Condition.CLOSED_BOOK,
             t1_prompt="t1_extraction.v2", t23_prompt="t2t3_classify_map_closed.v1", trials=1,
             headline=None, gold_dir=tmp_path, manifest_dir=tmp_path, interim_dir=tmp_path,
-            catalog_dir=tmp_path, runs_dir=tmp_path, export=EXPORT,
+            catalog_dir=tmp_path, runs_dir=tmp_path, export=EXPORT, tag_exists=lambda _t: True,
         )  # fmt: skip
 
 
@@ -395,7 +405,102 @@ def test_dev_report_carries_the_banner_for_a_dev_gold_file(
         t1_prompt="t1_extraction.v2", t23_prompt="t2t3_classify_map_rag.v1", trials=1,
         headline=None, gold_dir=tmp_path, manifest_dir=w["man"], interim_dir=tmp_path,
         catalog_dir=tmp_path, runs_dir=tmp_path / "runs", export=EXPORT, n_resamples=20,
-        contexts=w["path"], catalogs=real_catalogs,
+        contexts=w["path"], catalogs=real_catalogs, tag_exists=lambda _t: True,
     )  # fmt: skip
     assert text.startswith(f"> **{DEV_BANNER}**")
     assert "gold dev file dev.jsonl" in text
+
+
+def test_a_record_with_only_another_param_is_missing_not_present(
+    tmp_path: Path, store: ChunkStore, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    probe = _world(tmp_path / "probe", store, monkeypatch)
+    variant = _rrec(
+        "crl-a#g1", 0, _t23("labeling", 0.5), task=Task.T2_CLASSIFICATION,
+        cond=Condition.RETRIEVAL, input_sha=str(probe["by"]["crl-a#g1"].input_sha256),
+        prompt=probe["t23p"].sha256, params={**probe["params"], "index_view_version": "index-0"},
+    )  # fmt: skip
+    w = _world(tmp_path / "real", store, monkeypatch, extra=[variant], skip=["crl-a#g1"])
+    text = _score(tmp_path / "real", w, real_catalogs)
+    assert "missing 1 (absent 1, error 0)" in text  # matches the sha but not the index view
+    assert "- excluded stale records: 1" in text
+
+
+def test_a_bundle_built_from_another_quote_is_stale(
+    tmp_path: Path, store: ChunkStore, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    g = _golds()
+    edited = g[0].deficiencies[0].model_copy(update={"quote": Q1 + " (edited)"})
+    g[0] = g[0].model_copy(update={"deficiencies": [edited, g[0].deficiencies[1]]})
+    w = _world(tmp_path, store, monkeypatch, golds_override=g)
+    text = _score(tmp_path, w, real_catalogs)
+    assert "stale bundles, quote changed since they were built (not scored): 1" in text
+    assert "gold items without a frozen bundle (not scored): 0" in text
+
+
+def test_a_passage_document_missing_from_the_docs_manifest_raises(
+    tmp_path: Path, store: ChunkStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _world(tmp_path, store, monkeypatch, drop_docs=["g-fill00", "g-fill01", "g-fill02"])
+    with pytest.raises(sc.DocsManifestMismatchError, match="docs manifest"):
+        _score(tmp_path, w)
+
+
+def _oracle_world(
+    tmp_path: Path, store: ChunkStore, flip: bool
+) -> tuple[Path, list[GoldItem], Path]:
+    base = _gold_letter("crl-c")
+    deficiency = base.deficiencies[1].model_copy(
+        update={"quote": "stability facility inspection data t5"}
+    )
+    gold = base.model_copy(update={"deficiencies": [deficiency]})
+    (b,) = build_bundles(
+        gold_items([gold]), Condition.ORACLE, golds=[gold], cfg=CFG, store=store,
+        retriever=BM25Retriever(store, CFG), corpus_version="v1",
+        letter_meta={"crl-c": LetterMeta(on=date(2020, 1, 1), family_id="fam-c")},
+    )  # fmt: skip
+    if flip:
+        b = b.model_copy(
+            update={"passages": [p.model_copy(update={"is_gold": False}) for p in b.passages]}
+        )
+    man = tmp_path / "man"
+    man.mkdir(parents=True)
+    (man / "corpus-v1.docs.jsonl").write_text(
+        "".join(d.model_dump_json() + "\n" for d in store.docs), "utf-8"
+    )
+    meta = ContextsMeta(
+        corpus_version="v1", corpus_meta_sha256=SHA, chunk_manifest_sha256=SHA,
+        docs_manifest_sha256=SHA, index_meta_sha256=None, index_view_version=INDEX_VIEW_VERSION,
+        retriever="bm25", retrieval_config_sha256=b.retrieval_config_sha256,
+        retrieval_config_file_sha256=SHA, condition=Condition.ORACLE, split="dev", inputs="g",
+        model=None, items_source="x", n_items=1, bundles_sha256=sha256_bytes(render_bundles([b])),
+    )  # fmt: skip
+    path = tmp_path / "ctx" / "contexts-v1-oracle-dev-g.jsonl"
+    write_bundles(path, meta_path_for(path), [b], meta)
+    return path, [GoldItem("crl-c#g1", "crl-c", "fam-c", deficiency)], man
+
+
+def test_oracle_gold_flags_must_agree_with_the_gold(tmp_path: Path, store: ChunkStore) -> None:
+    ok, items, man = _oracle_world(tmp_path / "ok", store, flip=False)
+    assert sc._load_rag(ok, Condition.ORACLE, "dev", items, man, None) is not None
+    bad, items, man = _oracle_world(tmp_path / "bad", store, flip=True)
+    with pytest.raises(sc.BundleGoldMismatchError, match="rebuild contexts"):
+        sc._load_rag(bad, Condition.ORACLE, "dev", items, man, None)
+
+
+def test_injected_chunk_store_verifies_the_bundles(
+    tmp_path: Path, store: ChunkStore, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    w = _world(tmp_path, store, monkeypatch)
+    # a store whose chunk text differs from the one the bundles were built on
+    other = ChunkStore.from_rows(
+        store.docs,
+        [_chunk(store.docs[0].doc_id, "a different text")]
+        + [_chunk(d.doc_id, f"stability facility inspection data t{i}")
+           for i, d in enumerate(store.docs[1:])],
+        CFG.pit,
+    )  # fmt: skip
+    with pytest.raises(ScoreError, match="verify-contexts"):
+        _score(tmp_path, w, real_catalogs, chunk_store=other)
+    text = _score(tmp_path, w, real_catalogs, chunk_store=store)
+    assert "input hashes re-verified against the corpus text" in text

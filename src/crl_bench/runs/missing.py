@@ -33,6 +33,9 @@ class ExpectedRun:
     model_version: str
     prompt_sha256: str
     input_sha256: str | None = None  # None: input not checked (e.g. letter text unavailable)
+    # key params the record must carry (retrieval conditions: corpus, config, index view); None:
+    # not checked. Sorted (name, value) pairs, so the run is hashable.
+    params: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,7 @@ def missing_runs(
         else:
             slot = _slot(exp.item_id, exp.task, exp.condition, exp.model, exp.trial)
             ck, ver, sha, inp = None, exp.model_version, exp.prompt_sha256, exp.input_sha256
+        need = () if isinstance(exp, RunKey) else (exp.params or ())
         found = [
             r
             for r in by_slot.get(slot, [])
@@ -80,6 +84,7 @@ def missing_runs(
             and (ver is None or r.key.model_version == ver)
             and (sha is None or r.key.prompt_sha256 == sha)
             and (inp is None or r.key.input_sha256 == inp)
+            and all(r.key.params.get(k) == v for k, v in need)
         ]
         if any(r.status != "error" for r in found):
             continue

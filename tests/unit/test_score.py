@@ -758,13 +758,27 @@ def test_cli_refuses_a_missing_frozen_gold(tmp_path: Path) -> None:
             "test",
             "--model",
             "m",
-            "--gold-dir",
-            str(tmp_path),
             "--out",
             str(tmp_path / "score-x.md"),
         ],
     )
     assert res.exit_code == 1
+    assert not (tmp_path / "score-x.md").exists()
+
+
+def test_cli_refuses_a_redirected_input_on_the_test_split(tmp_path: Path) -> None:
+    for redirect in (
+        ["--gold-dir", str(tmp_path)],
+        ["--manifest-dir", str(tmp_path)],
+        ["--export", "2000-01-01"],
+    ):
+        res = CliRunner().invoke(
+            app,
+            ["score", "--gold", "v1", "--split", "test", "--model", "m", *redirect,
+             "--out", str(tmp_path / "score-x.md")],
+        )  # fmt: skip
+        assert res.exit_code == 1, redirect
+        assert "defaults" in res.output
     assert not (tmp_path / "score-x.md").exists()
 
 
@@ -1046,6 +1060,7 @@ def _score_world(
         export="2026-10-05",
         catalogs=catalogs,
         n_resamples=20,
+        tag_exists=lambda _t: True,
     )
 
 
@@ -1128,7 +1143,7 @@ def test_cli_prompt_errors_are_one_line_without_a_traceback(tmp_path: Path) -> N
 
 def test_cli_missing_gold_and_prompt_name_their_producers(tmp_path: Path) -> None:
     base = ["score", "--split", "test", "--model", "m", "--out", str(tmp_path / "o.md")]
-    res = CliRunner().invoke(app, [*base, "--gold", "v9", "--gold-dir", str(tmp_path)])
+    res = CliRunner().invoke(app, [*base, "--gold", "v9"])
     assert res.exit_code == 1
     assert "crl-bench gold freeze" in res.output
     assert "the command that makes it" not in res.output

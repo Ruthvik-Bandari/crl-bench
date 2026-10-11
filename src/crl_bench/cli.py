@@ -106,7 +106,6 @@ from crl_bench.io import atomic_write_text, write_jsonl
 from crl_bench.pilot import (
     DEFAULT_SEED,
     T1_PROMPT,
-    T23_PROMPT,
     NoCachedVersionError,
     OfflineIncompleteError,
     SelectionError,
@@ -158,10 +157,8 @@ from crl_bench.retrieval.dense import (
 from crl_bench.runs.cache import CacheError
 from crl_bench.runs.contexts import (
     ContextsError,
-    bundle_shas,
     generate_contexts,
     load_contexts,
-    usable_bundles,
 )
 from crl_bench.runs.execute import (
     Budget,
@@ -173,10 +170,12 @@ from crl_bench.runs.execute import (
 )
 from crl_bench.runs.matrix import (
     MatrixError,
+    TestGateError,
     git_tag_exists,
     load_matrix,
     matrix_from_items,
     require_default_inputs,
+    require_default_split_inputs,
     resolve_letters,
 )
 from crl_bench.runs.matrix import (
@@ -214,7 +213,6 @@ app.add_typer(pilot_app, name="pilot")
 
 SchemaDir = Annotated[Path, typer.Option(help="Directory holding the committed schemas.")]
 RawDir = Annotated[Path, typer.Option(help="Where raw downloads go (never committed).")]
-RAG_PROMPT = "t2t3_classify_map_rag.v1"  # the T2+T3 prompt of the retrieval conditions
 ManifestDir = Annotated[Path, typer.Option(help="Where committed manifests go.")]
 CatalogDir = Annotated[
     Path, typer.Option(help="Committed catalog inputs (the eCFR history lives here).")
@@ -1287,10 +1285,8 @@ def run_matrix_cmd(
             lines = dry_run_report(
                 m, cfgs, RunStore(runs_dir), manifest_dir=manifest_dir, gold_dir=gold_dir,
                 export=export, tag_exists=git_tag_exists, model_version=model_version,
-                bundles=lambda v: bundle_shas(
-                    usable_bundles(
-                        load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir), v
-                    )
+                contexts_loader=lambda: load_contexts(
+                    m, manifest_dir=manifest_dir, contexts_root=contexts_dir
                 ),
                 texts_of=lambda ids: _texts_or_none(manifest_dir, interim_dir, export, ids),
             )  # fmt: skip
@@ -1752,22 +1748,17 @@ def score_command(
     `oracle` needs `--contexts` (the frozen #g bundles); T1 is always scored closed-book.
     """
     try:
-        chunk_store = None
-        if verify_contexts:
-            if contexts is None:
-                raise ScoreError("--verify-contexts needs --contexts")
-            rcfg, _ = load_retrieval_config(retrieval_config)
-            from crl_bench.runs.contexts import meta_path_for, read_bundles
-
-            corpus_version = read_bundles(contexts, meta_path_for(contexts))[1].corpus_version
-            chunk_store = ChunkStore.load(corpus_dir, manifest_dir, corpus_version, rcfg.pit)
-        if t23_prompt is None:
-            t23_prompt = T23_PROMPT if condition is Condition.CLOSED_BOOK else RAG_PROMPT
+        if split is GoldSplit.TEST:  # C2: the repo's own frozen gold, no redirected copy
+            require_default_split_inputs(
+                "test", "test scoring", manifest_dir=manifest_dir, gold_dir=gold_dir, export=export
+            )
         report = run_score(
             gold_version=gold,
             dev_gold=dev_gold,
             contexts=contexts,
-            chunk_store=chunk_store,
+            verify_contexts=verify_contexts,
+            corpus_dir=corpus_dir,
+            retrieval_config=retrieval_config,
             tag_exists=git_tag_exists,
             split=split.value,
             model=model,
@@ -1786,6 +1777,7 @@ def score_command(
         )
     except (
         ScoreError,
+        TestGateError,
         GoldError,
         TaskExportError,
         CacheError,

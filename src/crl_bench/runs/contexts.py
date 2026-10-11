@@ -19,7 +19,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from pydantic import ValidationError
 
@@ -270,6 +270,34 @@ def bundle_shas(
 ) -> dict[tuple[str, Condition], dict[str, str | None]]:
     """item id -> the bundle's ``input_sha256``, per (model, condition), for ``plan_matrix``."""
     return {k: {i: b.input_sha256 for i, b in v.items()} for k, v in usable.items()}
+
+
+def bundle_params(
+    loaded: LoadedContexts, versions: Mapping[str, str]
+) -> dict[tuple[str, Condition], dict[str, tuple[tuple[str, str], ...]]]:
+    """item id -> the key params a record of it must carry (corpus version, retrieval config
+    sha: what ``context_item`` writes from the bundle; index view version: the contexts meta's)."""
+    out: dict[tuple[str, Condition], dict[str, tuple[tuple[str, str], ...]]] = {}
+    for (model, cond), files in loaded.items():
+        out[(model, cond)] = {
+            b.item_id: (
+                ("corpus_version", b.corpus_version),
+                ("index_view_version", info.index_view_version),
+                ("retrieval_config_sha256", b.retrieval_config_sha256),
+            )
+            for info, bundles in files
+            if _usable(info, model, versions)
+            for b in bundles
+        }
+    return out
+
+
+def plan_bundle_args(loaded: LoadedContexts, versions: Mapping[str, str]) -> dict[str, Any]:
+    """The ``bundles`` and ``bundle_params`` arguments of ``plan_matrix`` for these contexts."""
+    return {
+        "bundles": bundle_shas(usable_bundles(loaded, versions)),
+        "bundle_params": bundle_params(loaded, versions),
+    }
 
 
 def usable_views(

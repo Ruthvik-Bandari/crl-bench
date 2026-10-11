@@ -224,9 +224,10 @@ def _contexts(bundle: Any) -> LoadedContexts:
     from crl_bench.schemas import ContextsMeta
 
     meta = ContextsMeta(
-        corpus_version="v1", corpus_meta_sha256="a" * 64, chunk_manifest_sha256="a" * 64,
+        corpus_version=bundle.corpus_version, corpus_meta_sha256="a" * 64,
+        chunk_manifest_sha256="a" * 64,
         docs_manifest_sha256="a" * 64, index_meta_sha256=None, index_view_version="index-2",
-        retriever="bm25", retrieval_config_sha256="b" * 64,
+        retriever="bm25", retrieval_config_sha256=bundle.retrieval_config_sha256,
         retrieval_config_file_sha256="c" * 64, condition=Condition.RETRIEVAL, split="dev",
         inputs="g", model=None, items_source="dev-gold:x.jsonl", n_items=1,
         bundles_sha256="d" * 64,

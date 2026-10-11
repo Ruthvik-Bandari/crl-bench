@@ -23,7 +23,7 @@ from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import (
     LoadedContexts,
-    bundle_shas,
+    plan_bundle_args,
     usable_bundles,
     usable_metas,
     usable_views,
@@ -226,8 +226,9 @@ def execute_matrix(
             ) -> MatrixPlan:
                 return plan_matrix(
                     mm, letters, store.cache, model_versions={model: version},
-                    bundles=bundle_shas(usable), golds=golds, prompts_dir=prompts_dir,
+                    golds=golds, prompts_dir=prompts_dir,
                     texts=texts if "T1" in m.tasks else None,
+                    **plan_bundle_args(contexts, {model: version}),
                 )  # fmt: skip
 
             if "T1" in m.tasks:
@@ -301,8 +302,8 @@ def execute_matrix(
                 break
     final = plan_matrix(
         m, letters, store.cache, model_versions=versions,
-        bundles=bundle_shas(usable_bundles(contexts, versions)), golds=golds,
-        prompts_dir=prompts_dir, texts=texts if "T1" in m.tasks else None,
+        golds=golds, prompts_dir=prompts_dir, texts=texts if "T1" in m.tasks else None,
+        **plan_bundle_args(contexts, versions),
     )  # fmt: skip
     notes = ["budget reached: the run stopped before the remaining items"] if stopped else []
     return MatrixResult(final, versions, summary, stopped, notes)
@@ -320,10 +321,9 @@ def plan_from_cache(
 ) -> MatrixPlan:
     """The plan from the cache alone (no provider): what ``run --offline`` renders. ``texts``
     (letter text) lets T1 cells check their inputs; without it they are unchecked."""
-    usable = usable_bundles(contexts, versions)
     return plan_matrix(
-        m, letters, store.cache, model_versions=versions, bundles=bundle_shas(usable),
-        golds=golds, prompts_dir=prompts_dir, texts=texts,
+        m, letters, store.cache, model_versions=versions, golds=golds, prompts_dir=prompts_dir,
+        texts=texts, **plan_bundle_args(contexts, versions),
     )  # fmt: skip
 
 

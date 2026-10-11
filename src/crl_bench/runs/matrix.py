@@ -15,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 import yaml
 from pydantic import ValidationError
@@ -45,6 +45,9 @@ from crl_bench.runs.runner import (
 )
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, GoldLetter, RunMatrix, RunRecord, Task
+
+if TYPE_CHECKING:
+    from crl_bench.runs.contexts import LoadedContexts
 
 DEFAULT_MATRIX_PATH: Final = Path("configs/runs.yaml")
 UNKNOWN_VERSION: Final = "unknown"
@@ -125,19 +128,30 @@ def git_tag_exists(tag: str) -> bool:
     return bool(_git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}"], _REPO_ROOT))
 
 
-def require_default_inputs(
-    m: RunMatrix, *, manifest_dir: Path, gold_dir: Path, export: str
+def require_default_split_inputs(
+    split: str, what: str, *, manifest_dir: Path, gold_dir: Path, export: str
 ) -> None:
-    """C2: a test matrix reads the repo's own frozen gold and split, never a redirected copy."""
-    if m.split == "test" and (
+    """C2: an operation on the test split reads the repo's own frozen gold and split, never a
+    redirected copy (``what`` names the operation in the message)."""
+    if split == "test" and (
         manifest_dir != Path("data/manifests")
         or gold_dir != Path("data/gold")
         or export != DEFAULT_EXPORT
     ):
         raise TestGateError(
-            f"test matrix {m.name!r} refused: --manifest-dir, --gold-dir and --export "
+            f"{what} refused: --manifest-dir, --gold-dir and --export "
             "must stay at their defaults (the gate reads the repo's frozen gold)"
         )
+
+
+def require_default_inputs(
+    m: RunMatrix, *, manifest_dir: Path, gold_dir: Path, export: str
+) -> None:
+    """C2 for a matrix."""
+    require_default_split_inputs(
+        m.split, f"test matrix {m.name!r}", manifest_dir=manifest_dir, gold_dir=gold_dir,
+        export=export,
+    )  # fmt: skip
 
 
 # --- letters --------------------------------------------------------------------------------
@@ -221,6 +235,8 @@ class Cell:
     # sha256 of the item's rendered input; None when it cannot be computed (clean clone, no
     # letter text), and then the cell matches on item, version and prompt only.
     input_sha256: str | None = None
+    # retrieval conditions: the key params a record must carry (from the frozen contexts meta)
+    params: tuple[tuple[str, str], ...] = ()
 
     def expected(self) -> ExpectedRun:
         return ExpectedRun(
@@ -232,6 +248,7 @@ class Cell:
             self.model_version,
             self.prompt_sha256,
             self.input_sha256,
+            self.params or None,
         )
 
     @property
@@ -304,6 +321,8 @@ def plan_matrix(
     golds: Sequence[GoldLetter] = (),
     prompts_dir: Path | None = None,
     texts: Mapping[str, str] | None = None,
+    bundle_params: Mapping[tuple[str, Condition], Mapping[str, tuple[tuple[str, str], ...]]]
+    | None = None,
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
@@ -342,10 +361,11 @@ def plan_matrix(
                 sha = have[item_id]  # RAG: the bundle's hash of the rendered input
             elif have is not None:
                 sha = None
+            need = (bundle_params or {}).get((model, cond), {}).get(item_id, ())
             for trial in range(m.trials):
                 cells.append(
                     Cell(item_id, task, cond, model, trial, inputs, versions[model],
-                         tpl.sha256, sha)
+                         tpl.sha256, sha, need)
                 )  # fmt: skip
 
     gold_in = [(i.item_id, fields_sha256(i.fields)) for i in gold_items(golds)]
@@ -445,17 +465,15 @@ def dry_run(
     tag_exists: Callable[[str], bool],
     model_version: str | None = None,
     prompts_dir: Path | None = None,
-    bundles: Callable[
-        [Mapping[str, str]],
-        Mapping[tuple[str, Condition], Collection[str] | Mapping[str, str | None]],
-    ]
-    | None = None,
+    contexts_loader: Callable[[], LoadedContexts] | None = None,
     texts_of: Callable[[Sequence[str]], Mapping[str, str] | None] | None = None,
 ) -> list[str]:
     """The plan's report lines. No network, no provider: the model version is ``model_version``,
-    else the one the cache holds for the alias, else ``unknown`` (every cell absent). No
-    contexts are read here: ``bundles`` (versions -> ids per (model, condition)) says which
-    items have one, and a RETRIEVAL/ORACLE cell without one shows as skipped."""
+    else the one the cache holds for the alias, else ``unknown`` (every cell absent).
+    ``contexts_loader`` is called after the letters are resolved (the C2 gate); a
+    RETRIEVAL/ORACLE cell without a usable frozen bundle shows as skipped."""
+    from crl_bench.runs.contexts import plan_bundle_args
+
     resolved = resolve_letters(
         m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
     )
@@ -474,10 +492,14 @@ def dry_run(
         resolved.letter_ids,
         store.cache,
         model_versions=versions,
-        bundles=bundles(versions) if bundles else {},
         golds=resolved.golds,
         prompts_dir=prompts_dir,
         texts=texts,
+        **(
+            plan_bundle_args(contexts_loader(), versions)
+            if contexts_loader is not None
+            else {"bundles": {}}
+        ),
     )
     lines = dry_run_lines(m, plan, cfgs, versions)
     if "T1" in m.tasks and texts is None:

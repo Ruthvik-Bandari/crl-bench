@@ -1,0 +1,37 @@
+[
+ {
+  "chunk_id": "cfr-211.22-v2000#body#0",
+  "claim": "Ensure that the quality control unit approves the procedures for facility, packaging, and labeling operations.",
+  "score": 0.62
+ },
+ {
+  "chunk_id": "cfr-211.68-v2000#body#0",
+  "claim": "Conduct a comprehensive validation of all computer systems used in the manufacture of the drug product in accordance with 21 CFR 211.68, including testing to ensure that the systems perform as intended and produce accurate results.",
+  "score": 0.62
+ },
+ {
+  "chunk_id": "cfr-211.68-v2000#body#0",
+  "claim": "Document all validation activities and maintain records that demonstrate compliance with FDA requirements.",
+  "score": 0.95
+ },
+ {
+  "chunk_id": "cfr-211.68-v2000#body#0",
+  "claim": "Document all validation activities, including test scripts, results, and any deviations from expected performance, and compile these documents into a validation record that satisfies the requirements of 21 CFR 211.68.",
+  "score": 0.62
+ },
+ {
+  "chunk_id": "g-syn10#body#0",
+  "claim": "Prepare and submit a complete environmental assessment as required by FDA guidance.",
+  "score": 0.38
+ },
+ {
+  "chunk_id": "ich-q1a-r2#body#0",
+  "claim": "Conduct long-term stability studies for the drug product over a period of twelve months, in accordance with ICH Q1A(R2) guidelines.",
+  "score": 0.12
+ },
+ {
+  "chunk_id": "ich-q1a-r2#body#0",
+  "claim": "Conduct twelve months of long-term stability testing in accordance with ICH Q1A(R2) to support the proposed shelf life and storage conditions.",
+  "score": 0.12
+ }
+]

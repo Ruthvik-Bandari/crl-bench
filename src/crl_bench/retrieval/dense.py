@@ -53,10 +53,12 @@ _MIN_TORCH = (2, 6)
 
 
 class DenseUnavailableError(RuntimeError):
-    """The ``dense`` extra is not installed."""
+    """An optional extra (``dense`` by default, ``verify`` for the support verifier) is not
+    installed."""
 
-    def __init__(self) -> None:
-        super().__init__("dense retrieval needs the extra: install with uv sync --extra dense")
+    def __init__(self, extra: str = "dense") -> None:
+        what = "dense retrieval" if extra == "dense" else "the support verifier"
+        super().__init__(f"{what} needs the extra: install with uv sync --extra {extra}")
 
 
 class WeightsError(RuntimeError):
@@ -264,6 +266,7 @@ def fetch_verified(
     weights_sha256: str | None,
     weights_file: str,
     patterns: Sequence[str],
+    extra: str = "dense",
 ) -> Path:
     """Download ``model`` at the pinned ``revision`` and verify the weight file's sha256.
 
@@ -275,7 +278,7 @@ def fetch_verified(
     try:
         from huggingface_hub import snapshot_download
     except ImportError:
-        raise DenseUnavailableError from None
+        raise DenseUnavailableError(extra) from None
     root = Path(snapshot_download(model, revision=revision, allow_patterns=list(patterns)))
     weights = (root / weights_file).resolve()
     actual = sha256_file(weights)
@@ -284,7 +287,7 @@ def fetch_verified(
     return root
 
 
-def _require_weights_only_torch() -> None:
+def require_weights_only_torch() -> None:
     import torch
 
     major, minor = (int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
@@ -297,7 +300,7 @@ class SentenceTransformerEncoder:
 
     def __init__(self, cfg: RetrievalConfig, device: str = "auto") -> None:
         library_versions()  # raises DenseUnavailableError when the extra is missing
-        _require_weights_only_torch()
+        require_weights_only_torch()
         d = cfg.dense
         root = fetch_verified(d.model, d.revision, d.weights_sha256, d.weights_file, _MODEL_FILES)
         from sentence_transformers import SentenceTransformer

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from crl_bench.hashing import canonical_json, sha256_bytes, sha256_text
 from crl_bench.schemas import VerifierConfig
+from crl_bench.verification.chunking import minicheck_chunks
 
 
 class VerifierConfigError(ValueError):
@@ -24,6 +25,7 @@ class PairScore:
 
     score: float
     truncated: bool = False
+    n_chunks: int = 1  # chunks the premise was scored in (the score is their max)
 
 
 class Verifier(Protocol):
@@ -33,10 +35,11 @@ class Verifier(Protocol):
     name: str
     version: str
     config_sha256: str
-    chunk_words: int  # the premise window size; part of config_sha256, so of every cache key
+    chunk_words: int  # MiniCheck's chunk size; part of config_sha256, so of every cache key
 
     def score(self, pairs: Sequence[tuple[str, str]]) -> list[PairScore]:
-        """One score per (premise, claim) pair, in order."""
+        """One score per (premise, claim) pair, in order. The verifier chunks a long premise
+        itself and returns the max over chunks."""
         ...
 
 
@@ -64,7 +67,14 @@ class FakeVerifier:
 
     def score(self, pairs: Sequence[tuple[str, str]]) -> list[PairScore]:
         self.calls.extend(pairs)
-        return [PairScore(self.table.get(p, self.default), p in self.truncated) for p in pairs]
+        out = []
+        for premise, claim in pairs:
+            chunks = minicheck_chunks(premise, self.chunk_words)
+            best = max(self.table.get((c, claim), self.default) for c in chunks)
+            if (premise, claim) in self.table:  # a whole-premise entry wins over per-chunk ones
+                best = self.table[(premise, claim)]
+            out.append(PairScore(best, (premise, claim) in self.truncated, len(chunks)))
+        return out
 
 
 def verifier_config_sha256(cfg: VerifierConfig) -> str:

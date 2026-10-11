@@ -224,6 +224,10 @@ dense = [
     { name = "torch" },
     { name = "transformers" },
 ]
+verify = [
+    { name = "torch" },
+    { name = "transformers" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -252,10 +256,12 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.18.1" },
     { name = "sentence-transformers", marker = "extra == 'dense'", specifier = "==6.1.0" },
     { name = "torch", marker = "extra == 'dense'", specifier = "==2.14.0" },
+    { name = "torch", marker = "extra == 'verify'", specifier = "==2.14.0" },
     { name = "transformers", marker = "extra == 'dense'", specifier = "==5.17.0" },
+    { name = "transformers", marker = "extra == 'verify'", specifier = "==5.17.0" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["dense"]
+provides-extras = ["dense", "verify"]
 
 [package.metadata.requires-dev]
 dev = [

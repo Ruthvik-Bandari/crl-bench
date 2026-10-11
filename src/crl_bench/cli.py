@@ -178,7 +178,9 @@ from crl_bench.runs.report import UnignoredOutputError, require_ignored_output
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
-from crl_bench.schemas import Condition, GoldLetter, LetterRecord
+from crl_bench.schemas import Condition, GoldLetter, LetterRecord, VerifierConfig
+from crl_bench.verification.base import Verifier, VerifierConfigError
+from crl_bench.verification.cli_support import pin_lines, run_verify
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
@@ -1281,6 +1283,73 @@ def run_matrix_cmd(
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "run")
+
+
+_VERIFY_ERRORS: tuple[type[Exception], ...] = (
+    *_CLI_ERRORS, DenseUnavailableError, WeightsError, VerifierConfigError,
+)  # fmt: skip
+verify_app = typer.Typer(no_args_is_help=True, help="Support verification of T4 plans.")
+app.add_typer(verify_app, name="verify")
+
+
+@verify_app.command("pin")
+def verify_pin(
+    verifier: Annotated[Path, typer.Option(help="Verifier config.")] = Path(
+        "configs/verifier.yaml"
+    ),
+) -> None:
+    """Print the pinned verifier (model, revision, weights sha256 and size); no download."""
+    try:
+        for line in pin_lines(verifier):
+            typer.echo(line)
+    except (VerifierConfigError, FileNotFoundError) as exc:
+        _fail(exc, "verify pin")
+
+
+@verify_app.command("run")
+def verify_run(
+    matrix: Annotated[str, typer.Option(help="Matrix name in configs/runs.yaml.")],
+    model: Annotated[str | None, typer.Option(help="Only this model alias.")] = None,
+    condition: Annotated[str, typer.Option(help="retrieval or oracle.")] = "retrieval",
+    verifier: Annotated[Path, typer.Option(help="Verifier config.")] = Path(
+        "configs/verifier.yaml"
+    ),
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+) -> None:
+    """Score the support of the matrix's current T4 RAG records. Prints counts only."""
+    try:
+        lines = run_verify(
+            matrix=matrix, model=model, condition=condition, verifier_path=verifier,
+            matrix_path=matrix_path, runs_dir=runs_dir, cache_dir=None,
+            manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir,
+            corpus_dir=corpus_dir, retrieval_config=retrieval_config, export=export,
+            tag_exists=git_tag_exists, verifier_factory=_minicheck,
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify run")
+    for line in lines:
+        typer.echo(line)
+
+
+def _minicheck(cfg: VerifierConfig) -> Verifier:
+    from crl_bench.verification.minicheck import MiniCheckT5  # torch is imported lazily inside
+
+    return MiniCheckT5(cfg)
 
 
 codebook_app = typer.Typer(no_args_is_help=True, help="Annotation codebook checks.")

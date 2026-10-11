@@ -6,6 +6,7 @@ model: lytang/MiniCheck-Flan-T5-Large
 revision: 96eafd01cee2d16cf81aaa2fb226b14f422a37b3
 weights_sha256: 41291881e13c6235ed47149cec903bee9493e45d9d7325587a9fa2e266c526c0
 weights_file: pytorch_model.bin
+weights_bytes: 3132786242
 input_format: minicheck-ft5-v1
 max_input_length: 2048
 chunk_words: 500

@@ -77,6 +77,7 @@ class Fake:
         self.interrupt_at = interrupt_at
         self.calls = 0
         self.fail_t2 = False
+        self.t4 = T4_OK
 
     def resolve_model_version(self) -> str:
         return VERSION
@@ -90,7 +91,7 @@ class Fake:
         if not is_t1 and self.fail_t2:
             raise ProviderError("down")
         self.calls += 1
-        text = T1_OK if is_t1 else T4_OK if is_t4 else (self.t2.pop(0) if self.t2 else T2_OK)
+        text = T1_OK if is_t1 else self.t4 if is_t4 else (self.t2.pop(0) if self.t2 else T2_OK)
         return ChatResponse(
             text=text,
             input_tokens=max(100, len(req.user) // 3),

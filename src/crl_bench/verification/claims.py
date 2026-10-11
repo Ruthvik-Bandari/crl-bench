@@ -15,7 +15,7 @@ _PROTECTED: Final = frozenset(
 )  # fmt: skip
 
 
-def _ends_in_abbreviation(head: str) -> bool:
+def ends_in_abbreviation(head: str) -> bool:
     token = head.rsplit(" ", 1)[-1].lower()
     return token in _PROTECTED or head.lower().endswith("et al.")
 
@@ -31,7 +31,7 @@ def split_claims(action: str) -> list[str]:
     pieces: list[str] = []
     start = 0
     for m in _BOUNDARY.finditer(text):
-        if _ends_in_abbreviation(text[start : m.start()]):
+        if ends_in_abbreviation(text[start : m.start()]):
             continue
         pieces.append(text[start : m.start()])
         start = m.end()

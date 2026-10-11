@@ -69,7 +69,7 @@ def error_bucket(reason: str) -> str:
     return "other"
 
 
-def _records_of(
+def records_of(
     store: RunStore, cells: Sequence[Cell]
 ) -> tuple[dict[Cell, RunRecord], Counter[Cell]]:
     """The cached record of each cell, and per cell how many records of other inputs were
@@ -110,7 +110,7 @@ def render_run_report(
     t1_unchecked: bool = False,
 ) -> str:
     cells = [c for c in plan.cells if c.model == model]
-    recs, stale = _records_of(store, cells)
+    recs, stale = records_of(store, cells)
     entries = defaultdict(list)
     attempts: Counter[tuple[str, str, str, str, int]] = Counter()  # calls per cell slot
     # Calls whose key has a cached record completed (or belong to another version, prompt or

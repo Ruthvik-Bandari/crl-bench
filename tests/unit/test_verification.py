@@ -32,10 +32,10 @@ from crl_bench.verification.base import (
     verifier_config_sha256,
     verifier_version,
 )
+from crl_bench.verification.chunking import minicheck_chunks, split_sentences
 from crl_bench.verification.claims import split_claims
 from crl_bench.verification.support import (
     VerifierCache,
-    chunk_premise,
     premise_of,
     score_plan,
 )
@@ -236,22 +236,42 @@ def test_cache_files_hold_shas_and_numbers_only(tmp_path: Path) -> None:
     assert not list((tmp_path / "v").rglob(".*.tmp"))
 
 
-def test_long_premises_are_scored_in_500_word_windows_with_the_max(tmp_path: Path) -> None:
-    words = [f"w{i}" for i in range(1200)]
-    long_text = " ".join(words)
-    chunks = chunk_premise(long_text, 500)
-    assert [len(c.split()) for c in chunks] == [500, 500, 200]
-    assert chunk_premise("short text", 500) == ["short text"]
+def _sentence(tag: str, n: int) -> str:
+    return f"Sentence{tag} " + " ".join(f"w{i}" for i in range(n - 1)) + "."
+
+
+def test_long_premises_are_scored_in_minicheck_chunks_with_the_max(tmp_path: Path) -> None:
+    sents = [_sentence(t, 300) for t in "ABC"]
+    long_text = " ".join(sents)
+    chunks = minicheck_chunks(long_text, 500)
+    assert chunks == sents  # 300 + 300 > 500: each sentence opens a new chunk
     claim = "Claim one."
     fake = FakeVerifier({(chunks[1], claim): 0.8, (chunks[0], claim): 0.2}, default=0.1)
     cache = VerifierCache(tmp_path / "v")
     res = score_plan(_plan(_act(claim, P1)), [P1], lambda _p: long_text, fake, cache)
-    assert len(fake.calls) == 3
+    assert fake.calls == [(long_text, claim)]  # the verifier owns the chunking
     assert res.actions[0].claims[0].score == 0.8
     assert res.actions[0].claims[0].n_chunks == {P1: 3}
     (rec,) = cache.iter_records()
     assert rec.n_chunks == 3
     assert rec.premise_sha256 == sha256_text(long_text)  # keyed on the whole premise
+
+
+def test_minicheck_chunk_rule() -> None:
+    assert minicheck_chunks("Short text. Two sentences.", 500) == ["Short text. Two sentences."]
+    assert minicheck_chunks("", 500) == [""]
+    assert minicheck_chunks("  a  b  ", 500) == ["a  b"]
+    # sentence packing: 300 + 150 fits in 500, the next 300 does not
+    a, b, c = _sentence("A", 300), _sentence("B", 150), _sentence("C", 300)
+    assert minicheck_chunks(f"{a} {b} {c}", 500) == [f"{a} {b}", c]
+    # a single sentence over the limit is one chunk, never cut
+    big = _sentence("Z", 700)
+    assert minicheck_chunks(big, 500) == [big]
+    # newlines survive as line breaks between blocks
+    assert minicheck_chunks("First line.\nSecond line.", 500) == ["First line.\nSecond line."]
+    # abbreviations and CFR numbers do not split
+    one = "See 21 CFR 211.166 e.g. the U.S. rules. Then act."
+    assert split_sentences(one) == ["See 21 CFR 211.166 e.g. the U.S. rules.", "Then act."]
 
 
 def test_the_wrong_number_of_scores_is_refused(tmp_path: Path) -> None:
@@ -297,9 +317,9 @@ def test_a_different_chunk_words_is_a_different_cache_key(tmp_path: Path) -> Non
     res = score_plan(out, [P1], _text, b, cache)
     assert res.n_new == 1  # not served from the 500-word record
     assert len(cache.iter_records()) == 2
-    long_text = " ".join(f"w{i}" for i in range(1000))
+    long_text = " ".join(_sentence(t, 300) for t in "AB")
     score_plan(out, [P1], lambda _p: long_text, b, cache)
-    assert [r.n_chunks for r in cache.iter_records() if r.n_chunks > 1] == [3]  # 400-word windows
+    assert [r.n_chunks for r in cache.iter_records() if r.n_chunks > 1] == [2]  # 300+300 > 400
 
 
 def test_truncation_is_recorded_and_surfaces_on_the_claim_and_survives_the_cache(

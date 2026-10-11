@@ -1099,6 +1099,7 @@ class VerifierConfig(_Model):
     revision: GitSha
     weights_sha256: Sha256
     weights_file: NonEmptyStr
+    weights_bytes: int | None = Field(default=None, ge=1)  # informational: the pin command's size
     input_format: Literal["minicheck-ft5-v1"] = "minicheck-ft5-v1"
     max_input_length: int = Field(default=2048, ge=1)
     chunk_words: int = Field(default=500, ge=1)

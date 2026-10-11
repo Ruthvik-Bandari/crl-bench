@@ -35,6 +35,13 @@ dense = [
     "transformers==5.17.0",
 ]
 
+# The support verifier (MiniCheck-Flan-T5-Large); same torch/transformers pins as `dense`.
+# CI never installs it.
+verify = [
+    "torch==2.14.0",
+    "transformers==5.17.0",
+]
+
 [dependency-groups]
 dev = [
     "hypothesis>=6.100",

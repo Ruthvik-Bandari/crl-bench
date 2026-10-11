@@ -5,6 +5,8 @@
 # milestone step2_draft = a draft with no Step 4 yet (the Step 2 endorsement date stands in).
 # Month-only dates (Q2(R1) November 2005, Q8(R2) August 2009) use the LAST day of the month
 # so a letter inside that month never sees a revision that may not yet exist.
+# S6(R1) (history table: 12 June 2011) follows the same month-ish convention: 2011-06-30, so a
+# letter inside June 2011 never sees it early (final-review item F9).
 entries:
   E1: {date: 1994-10-27, milestone: step4, page: 1, source: page1}
   E10: {date: 2000-07-20, milestone: step4, page: 1, source: page1}
@@ -85,7 +87,7 @@ entries:
   S3B: {date: 1994-10-27, milestone: step4, page: 1, source: page1}
   S4: {date: 1998-09-02, milestone: step4, page: 1, source: page1}
   S5(R3): {date: 2020-02-18, milestone: step4, page: 1, source: adopted_line}
-  S6(R1): {date: 2011-06-12, milestone: step4, page: 2, source: history_table}
+  S6(R1): {date: 2011-06-30, milestone: step4, page: 2, source: history_table}
   S7A: {date: 2000-11-08, milestone: step4, page: 1, source: page1}
   S7B: {date: 2005-05-12, milestone: step4, page: 1, source: page1}
   S8: {date: 2005-09-15, milestone: step4, page: 1, source: page1}

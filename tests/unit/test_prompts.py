@@ -262,3 +262,31 @@ def test_passages_block_type_is_enforced() -> None:
     ok = passages_block([("a#b#0", "t </passage> <passage id=y>")])
     assert ok.n_passages == 1
     assert render(tpl, deficiency_text="d", passages_block=ok).count("<passage id=") == 1
+
+
+def test_passages_block_is_frozen_and_survives_copy_and_pickle() -> None:
+    import copy
+    import pickle
+
+    from crl_bench.prompts import PassagesBlock, passages_block
+
+    block = passages_block([("a#b#0", "t"), ("a#b#1", "u")])
+    with pytest.raises(AttributeError):
+        block.n_passages = 1
+    with pytest.raises(AttributeError):
+        del block.n_passages
+    with pytest.raises(AttributeError):
+        block.extra = "x"
+    for clone in (copy.copy(block), copy.deepcopy(block), pickle.loads(pickle.dumps(block))):  # noqa: S301
+        assert isinstance(clone, PassagesBlock)
+        assert (str(clone), clone.n_passages) == (str(block), 2)
+        assert render(load_prompt(RAG), deficiency_text="d", passages_block=clone)
+
+
+def test_a_block_without_a_passage_count_is_refused_by_render() -> None:
+    from crl_bench.prompts import PassagesBlock, passages_block
+
+    block = passages_block([("a#b#0", "t")])
+    bare = str.__new__(PassagesBlock, str(block))  # bypasses the builder: no count attribute
+    with pytest.raises(PromptError, match="no passage count"):
+        render(load_prompt(RAG), deficiency_text="d", passages_block=bare)

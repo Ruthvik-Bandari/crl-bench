@@ -61,10 +61,11 @@ uv sync --locked --extra dense                    # adds torch, transformers, se
 uv run crl-bench retrieval index                  # --device auto|cpu|mps|cuda
 ```
 - Downloads BGE-M3 (`pytorch_model.bin`, 2.3 GB) at the pinned revision and refuses unless its sha256 equals the one in `configs/retrieval.yaml`.
-- Embeds the 62,476 indexable chunks. **Measured:** 38.2 min on MPS (27.27 chunks/s). **Not measured:** CPU only (expect 1 to 2 h, an estimate) and an HPC GPU.
+- Embeds the 62,476 indexable chunks. **Measured:** 41.6 min of encode time on MPS (25.01 chunks/s; the committed meta sums two resumed sessions). The first build, on the plain view before ruling R7, took 38.2 min. **Not measured:** CPU only (expect 1 to 2 h, an estimate) and an HPC GPU.
+- The embedded text is the index view with the document-context header (R7, D-017 item 15); the meta pins its sha256 (`index_texts_sha256`) and a load refuses a different view.
 - Resumable: an interrupted run continues from `data/indexes/v1/dense-bge-m3-5617a9f6/shards`.
 - It writes `embeddings.npy` and `data/manifests/index-dense-v1-5617a9f6.meta.json`. Compare the printed embedding sha256 with the committed meta
-  (`39da7ac9046c22c24264ec55ff8eb2c3adc779755ac56d06feba7acef0213114`). Do not expect an identical hash on other hardware (below); do not commit your meta if it differs, and tell Ruthvik.
+  (`e5da2bdd4f01f748f5a7d495b7b1f27cc61875ac8d08510ba181cfc806020648`). Do not expect an identical hash on other hardware (below); do not commit your meta if it differs, and tell Ruthvik.
 
 **HPC template (not run).** The vLLM job in [`docs/HPC.md`](HPC.md) serves a model; for embeddings a plain GPU job is enough. Fill the site values as in HPC.md section 1:
 ```bash
@@ -86,9 +87,9 @@ A release asset is not published yet (the PI decides, D-017 item 2). When one ex
    uv run crl-bench retrieval index --check-sample 200
    ```
    It refuses (exit 1) if the embeddings do not match the meta, the chunk ids or the corpus manifest. Otherwise it re-encodes 200 seeded chunks
-   plus the probe queries' own top-8 chunks (358 in total on the first run) and prints `min cosine` and the `top-8 overlap over 20 probes`.
+   plus the probe queries' own top-8 chunks (359 in total on the R7 index) and prints `min cosine` and the `top-8 overlap over 20 probes`.
 3. Accept the file when min cosine is at least 0.999 and the top-8 overlap is full on at least 19 of 20 probes. **The command prints these numbers and does not enforce the thresholds**: read them yourself.
-   **Measured on the build machine:** min cosine 1.000000, overlap 8.00 of 8 on every probe. Cross-hardware behavior is not measured.
+   **Measured on the build machine (359 chunks, after R7):** min cosine 1.000000, overlap 8.00 of 8 on every probe. Cross-hardware behavior is not measured.
 - Ranking across hardware is approximate: fp32 results differ slightly between MPS, CUDA and CPU, and that can swap near-tied chunks.
   What is reproducible exactly is the corpus (`corpus verify`) and the BM25 ranking; the dense ranking is reproducible up to such near-ties.
 

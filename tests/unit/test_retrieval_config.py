@@ -99,3 +99,14 @@ def test_non_mapping_and_bad_yaml_rejected(tmp_path: Path) -> None:
     bad.write_text("a: [unclosed", encoding="utf-8")
     with pytest.raises(RetrievalConfigError):
         load_retrieval_config(bad)
+
+
+def test_hybrid_depth_must_cover_the_shared_deep_search(tmp_path: Path) -> None:
+    with pytest.raises(RetrievalConfigError, match=r"hybrid\.depth 10 .* 19"):
+        load_retrieval_config(_write(tmp_path, {"hybrid": {"depth": 10}}))
+    cfg, _ = load_retrieval_config(_write(tmp_path, {"hybrid": {"depth": 19}}))  # exactly enough
+    assert cfg.hybrid.depth == 19
+    with pytest.raises(RetrievalConfigError, match=r"hybrid\.depth"):
+        load_retrieval_config(
+            _write(tmp_path, {"hybrid": {"depth": 19}, "context": {"k": 9, "max_gold": 3}})
+        )

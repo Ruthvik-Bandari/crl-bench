@@ -4,7 +4,10 @@
   exactly one version of a section is eligible inside its history. With ``cfr_clamp`` a date
   before the part's history start is evaluated at that start and flagged ``clamped``
   (ruling R3, as the PR 3 resolver does).
-* ICH: eligible iff Step 4 date ``<= on``; undated ICH is never eligible.
+* ICH (ruling R5): eligible iff ``valid_from <= on`` and (``valid_to`` is null or ``on <
+  valid_to``). ``valid_from`` is the Step 4 date from ``ich-dates.yaml``, ``valid_to`` the next
+  revision's date in its supersession chain (``ich-chains.yaml``; addenda supersede nothing), so
+  one revision per chain is eligible on any day; undated ICH is never eligible.
 * FDA guidance: eligible for every date (ruling R2), flagged ``anachronistic`` when the
   catalog issue date postdates ``on``; ``strict_guidance`` excludes those (sensitivity row).
 * Any other undated document is never eligible. This is always a pre-filter.
@@ -19,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from types import MappingProxyType
 from typing import NamedTuple
 
 import numpy as np
@@ -79,7 +83,7 @@ class PitContext:
             ("on", on),
             ("clamp", pit.cfr_clamp),
             ("strict_guidance", strict),
-            ("starts", history_starts(all_docs) if pit.cfr_clamp else {}),
+            ("starts", MappingProxyType(history_starts(all_docs) if pit.cfr_clamp else {})),
         ):
             object.__setattr__(ctx, name, value)
         return ctx

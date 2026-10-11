@@ -7,6 +7,7 @@ import json
 from datetime import date
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given, settings
@@ -822,3 +823,17 @@ def test_refresh_ocr_refuses_an_empty_scanned_set_and_keeps_the_committed_files(
     assert again is not None
     assert again.meta.files == before
     assert again.meta.fingerprint["tesseract"] == "9"
+
+
+def test_a_duplicate_chunk_id_is_a_chunking_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from crl_bench.corpus import chunk as chunk_mod
+    from crl_bench.corpus.chunk import ChunkingError
+
+    real = Chunk  # the module-level import of the schemas class
+
+    def same_id(**kw: Any) -> Chunk:
+        return real(**{**kw, "chunk_id": "doc-a#i#0", "section_path": "i", "chunk_index": 0})
+
+    monkeypatch.setattr(chunk_mod, "Chunk", same_id)
+    with pytest.raises(ChunkingError, match="duplicate chunk ids"):
+        chunks_of(f"I. INTRODUCTION\n\n{body(3)}\n\nII. BACKGROUND\n\n{body(3)}")

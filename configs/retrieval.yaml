@@ -1,5 +1,14 @@
-# Retrieval configuration (PR 6). Every key is validated; unknown keys are rejected.
-# The file's sha256 is recorded in the corpus and index metas.
+# Retrieval configuration (PR 6). Every key is validated; unknown keys and duplicate keys are rejected.
+# What is pinned where:
+#   - the corpus meta (corpus-v1.meta.json) pins the `chunking` section only (its sha256);
+#   - the dense index meta pins this whole file's sha256 (`config_sha256`) plus model, revision,
+#     weights sha, max_seq_length and dtype, which are checked again when the index is loaded;
+#   - every RETRIEVAL/ORACLE run key and context bundle pins `retrieval_config_sha256`: the
+#     chunking, pit, bm25, dense (without `batch`), hybrid, rerank and context sections (not
+#     `corpus` or `m1`);
+#   - `corpus` (profile, distractor seed) drives `corpus fetch` selection and is frozen by the
+#     sources manifest; `m1` (k, threshold, query seed) is read only by `retrieval eval`.
+# Constraint: hybrid.depth >= context.k + context.max_gold + 8 (both conditions share one deep search).
 corpus:
   profile: full            # "focused" is for fast local iteration and tests only (ruling R1)
   guidance_total: 150      # focused profile only

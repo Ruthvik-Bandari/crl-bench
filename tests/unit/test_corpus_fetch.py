@@ -642,7 +642,7 @@ def test_refreeze_rewrites_the_manifest_offline_and_keeps_the_pins(tmp_path: Pat
         ich_dates={**DATES, "E6(R3)": _d("2025-02-01")},  # a corrected date changes valid_to
     )
     server.calls.clear()
-    with pytest.raises(SnapshotError, match="classification or IDs changed"):
+    with pytest.raises(SnapshotError, match="changes 2 documents"):
         _run(tmp_path, shifted, server, clock)
     res = _run(tmp_path, shifted, server, clock, refreeze=True)
     assert res.complete
@@ -739,3 +739,74 @@ def test_cli_profile_override_and_validation(
     # the config's own profile is "full": it takes more guidance than the 150-capped focused run
     full = CliRunner().invoke(app, [*args, "--version", "g"])
     assert "profile full" in full.stdout
+
+
+# ---- final review: breaker reset, per-document pre-check, committed ICH files -----------------
+
+
+def test_circuit_breaker_resets_only_after_a_successful_request(tmp_path: Path) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    guidance = [d for d in selection if d.kind == "fda_guidance" and d.url]
+    nopdf = next(d for d in selection if d.kind == "fda_guidance" and d.url is None)
+    for d in guidance:
+        assert d.url is not None
+        server.serve(d.url, _http_error(d.url, 503))
+    # two failures, a document that needs no request, then a third failure: still three in a row
+    order = [guidance[0], guidance[1], nopdf, guidance[2], guidance[3]]
+    res = _run(tmp_path, order, server, clock)
+    assert res.stopped_early
+    tried = {c[0] for c in server.calls}
+    assert guidance[2].url in tried
+    assert guidance[3].url not in tried  # the breaker tripped on the third failure
+
+
+def test_circuit_breaker_does_reset_after_a_success(tmp_path: Path) -> None:
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    g = [d for d in selection if d.kind == "fda_guidance" and d.url]
+    for d in (g[0], g[1], g[3]):
+        assert d.url is not None
+        server.serve(d.url, _http_error(d.url, 503))  # g[2] still answers
+    res = _run(tmp_path, [g[0], g[1], g[2], g[3]], server, clock)
+    assert not res.stopped_early  # two, a success, one: the streak never reached three
+
+
+@pytest.mark.parametrize("change", ["url", "valid_to", "expected_sha256"])
+def test_frozen_precheck_compares_every_document_field(tmp_path: Path, change: str) -> None:
+    import dataclasses
+
+    server, clock, selection = _world(tmp_path)
+    _serve_ecfr(server, selection)
+    assert _run(tmp_path, selection, server, clock).complete
+    ich = next(d for d in selection if d.kind == "ich")
+    edits: dict[str, dict[str, Any]] = {
+        "url": {"url": (ich.url or "") + "?x=1"},
+        "valid_to": {"valid_to": date(2099, 1, 1)},
+        "expected_sha256": {"expected_sha256": "f" * 64},
+    }
+    edit = edits[change]
+    changed = [dataclasses.replace(d, **edit) if d is ich else d for d in selection]
+    server.calls.clear()
+    with pytest.raises(SnapshotError, match=rf"changes 1 documents .*{ich.doc_id} \({change}\)"):
+        _run(tmp_path, changed, server, clock)
+    assert server.calls == []
+
+
+def test_committed_ich_dates_and_chains_cover_the_committed_catalog() -> None:
+    from crl_bench.catalogs.ich import load_ich_records
+    from crl_bench.corpus.ich_dates import load_ich_chains, load_ich_dates
+
+    root = Path(__file__).resolve().parents[2]
+    dates = load_ich_dates(root / "data/catalogs/ich-dates.yaml")
+    chains = load_ich_chains(root / "data/catalogs/ich-chains.yaml")
+    verified = [
+        r.code for r in load_ich_records(root / "data/manifests")
+        if r.verified and r.pdf_url and r.pdf_sha256
+    ]  # fmt: skip
+    assert len(verified) == 84
+    windows = ich_validity(verified, dates, chains)  # raises on any gap or overlap
+    assert set(windows) == set(verified)
+    assert windows["S6(R1)"] == (date(2011, 6, 30), None)
+    assert windows["E6(R2)"][1] == windows["E6(R3)"][0]  # a chain closes at the next revision
+    assert all(v[1] is None or v[0] < v[1] for v in windows.values())

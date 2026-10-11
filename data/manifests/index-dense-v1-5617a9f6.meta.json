@@ -11,13 +11,14 @@
   "max_seq_length": 1024,
   "batch": 16,
   "chunk_manifest_sha256": "2249ce155c50fd676dfd5066f7459e1b936aea8b2d03dab51630b69648f9d0ee",
-  "config_sha256": "de8493521fdd5c0739428696bd3f05629f57e0514c2458ce9319968761175e63",
+  "config_sha256": "3c3287b4e2d7c0ae0164fa9f2c6f4f7931df8ac889a7a399b7a752ea8db99e9f",
   "chunk_ids_sha256": "4c0db4c8b6ccae019fc671b8d0ba251aeea83179a6dace1aa283bb16b46966e3",
-  "embeddings_sha256": "39da7ac9046c22c24264ec55ff8eb2c3adc779755ac56d06feba7acef0213114",
+  "index_texts_sha256": "49a7fddaeb338ec5484f9e050e81a2b5d6c48f4471861c10c165fb68302b668f",
+  "embeddings_sha256": "e5da2bdd4f01f748f5a7d495b7b1f27cc61875ac8d08510ba181cfc806020648",
   "shape": [
     62476,
     1024
   ],
-  "encode_seconds": 2290.9,
-  "chunks_per_second": 27.27
+  "encode_seconds": 2498.2,
+  "chunks_per_second": 25.01
 }

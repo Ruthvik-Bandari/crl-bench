@@ -347,3 +347,10 @@ def test_corpus_meta_counts_must_sum() -> None:
     CorpusMeta.model_validate(kw)
     with pytest.raises(ValidationError):
         CorpusMeta.model_validate({**kw, "doc_count": 4})
+
+
+def test_history_starts_are_read_only() -> None:
+    ctx = _ctx([_doc()], date(2020, 1, 1), clamp=True)
+    assert ctx.starts  # the clamp is on, so the starts are filled
+    with pytest.raises(TypeError):
+        ctx.starts["314"] = date(2000, 1, 1)  # type: ignore[index]

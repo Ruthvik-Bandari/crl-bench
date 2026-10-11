@@ -530,7 +530,7 @@ def test_max_gold_cuts_are_recorded_and_covered_targets_use_no_slot() -> None:
     o = oracle_context("m#g1", QUOTE, D, gold, Scripted(ranking), st, cfg, corpus_version=VERSION)
     # 314.50 is covered (free); 211.68 takes the one slot; 314.110 is cut
     assert o.inserted_gold == ["cfr-211.68-v2000#body#0"]
-    assert o.cut_targets == ["21 CFR 314.110"]
+    assert [(c.target, c.reason) for c in o.cut_targets] == [("21 CFR 314.110", "beyond_max_gold")]
     assert len(o.passages) == cfg.context.k
 
 
@@ -554,7 +554,9 @@ def test_all_gold_retrieved_leaves_nothing_to_displace_so_the_target_is_cut() ->
     ranking = [*gold50[:8], "cfr-211.68-v2000#body#0"]
     o = oracle_context("a#g1", QUOTE, D, _gold("21 CFR 314.50", "21 CFR 211.68"),
                        Scripted(ranking), st, CFG, corpus_version=VERSION)  # fmt: skip
-    assert o.cut_targets == ["21 CFR 211.68"]
+    assert [(c.target, c.reason) for c in o.cut_targets] == [
+        ("21 CFR 211.68", "nothing_to_displace")
+    ]
     assert sorted(o.passage_ids) == sorted(gold50[:8])
 
 
@@ -610,3 +612,82 @@ def test_context_item_checks_the_store(store: ChunkStore, retriever: HybridRetri
     with pytest.raises(ValueError, match="different chunk store"):
         context_item(forged, QUOTE, store)
     assert context_item(r, QUOTE, store).condition is Condition.RETRIEVAL
+
+
+# --- final-review fixes (F2, F6, F7) ------------------------------------------------------------
+
+
+class Recording(Scripted):
+    """A ``Scripted`` retriever that records the depth of every unrestricted search."""
+
+    def __init__(self, ranking: list[str]) -> None:
+        super().__init__(ranking)
+        self.depths: list[int] = []
+
+    def search(
+        self, query: str, *, on: date, k: int, restrict_to: frozenset[str] | None = None
+    ) -> list[Hit]:
+        if restrict_to is None:
+            self.depths.append(k)
+        return super().search(query, on=on, k=k, restrict_to=restrict_to)
+
+
+@pytest.mark.parametrize(("k", "max_gold"), [(8, 3), (4, 2), (6, 0), (5, 5)])
+def test_retrieval_and_oracle_start_from_one_deep_search(k: int, max_gold: int) -> None:
+    st, gold50, other = _synthetic()
+    cfg = CFG.model_copy(update={"context": CFG.context.model_copy(update={
+        "k": k, "max_gold": max_gold})})  # fmt: skip
+    RetrievalConfig.model_validate(cfg.model_dump())  # the combination validates
+    need = k + max_gold + 8
+    ranking = [*other[:10], *gold50]
+    rt, ot = Recording(ranking), Recording(ranking)
+    r = retrieval_context("d#g1", QUOTE, D, rt, st, cfg, corpus_version=VERSION)
+    o = oracle_context("d#g1", QUOTE, D, _gold("21 CFR 999.9"), ot, st, cfg, corpus_version=VERSION)
+    assert rt.depths == ot.depths == [need]  # the very same search, depth included
+    assert o.passage_ids == r.passage_ids  # nothing to insert: ORACLE is RETRIEVAL
+    assert len(r.passages) == k
+
+
+def test_fewer_than_k_hits_is_refused_in_both_conditions() -> None:
+    st, gold50, _ = _synthetic()
+    short = Scripted(gold50[: CFG.context.k - 1])
+    with pytest.raises(ContextError, match="fewer than K"):
+        retrieval_context("s#g1", QUOTE, D, short, st, CFG, corpus_version=VERSION)
+    with pytest.raises(ContextError, match="fewer than K"):
+        oracle_context("s#g1", QUOTE, D, _gold("21 CFR 314.50"), short, st, CFG,
+                       corpus_version=VERSION)  # fmt: skip
+
+
+def test_an_unavailable_target_is_reported_before_the_max_gold_cut() -> None:
+    st, _, other = _synthetic()
+    cfg = CFG.model_copy(update={"context": CFG.context.model_copy(update={"max_gold": 0})})
+    gold = _gold("21 CFR 999.9", "21 CFR 211.68")
+    o = oracle_context("a#g1", QUOTE, D, gold, Scripted(other), st, cfg, corpus_version=VERSION)
+    assert o.gold_unavailable == ["21 CFR 999.9"]  # no document at all: not a budget cut
+    assert [(c.target, c.reason) for c in o.cut_targets] == [("21 CFR 211.68", "beyond_max_gold")]
+    assert o.inserted_gold == []
+
+
+def test_a_store_of_another_corpus_version_is_refused() -> None:
+    docs = [_doc("cfr-314.50-v2020")]
+    chunks = [_chunk("cfr-314.50-v2020", f"submission content item{i} alpha", i) for i in range(9)]
+    st = ChunkStore.from_rows(docs, chunks, CFG.pit, corpus_version="v1")
+    ranking = list(st.chunk_ids)
+    retrieval_context("v#g1", QUOTE, D, Scripted(ranking), st, CFG, corpus_version="v1")
+    with pytest.raises(ContextError, match="corpus"):
+        retrieval_context("v#g1", QUOTE, D, Scripted(ranking), st, CFG, corpus_version="v2")
+    with pytest.raises(ContextError, match="corpus"):
+        oracle_context("v#g1", QUOTE, D, _gold("21 CFR 314.50"), Scripted(ranking), st, CFG,
+                       corpus_version="v2")  # fmt: skip
+
+
+def test_counted_gold_references_drop_statutes_and_unresolved() -> None:
+    from crl_bench.evaluation.score import counted_gold_references
+
+    gold = _gold(
+        "21 CFR 314.50", "21 CFR 211.68", "Q9",
+        statuses=(CitationStatus.RESOLVED, CitationStatus.UNRESOLVED, CitationStatus.AMBIGUOUS),
+    )  # fmt: skip
+    assert [t for _, t in counted_gold_references(gold)] == [["21 CFR 314.50"], ["Q9"]]
+    assert gold_groups(gold) == [["21 CFR 314.50"], ["Q9"]]
+    assert counted_gold_references(_gold("FD&C Act 505")) == []  # a statute is not in the corpus

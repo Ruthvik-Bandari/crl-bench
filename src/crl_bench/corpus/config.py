@@ -16,7 +16,7 @@ class RetrievalConfigError(ValueError):
     """The retrieval config is unreadable or invalid."""
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
+class UniqueKeyLoader(yaml.SafeLoader):
     """``safe_load`` that rejects duplicate mapping keys instead of keeping the last."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
@@ -39,7 +39,7 @@ def load_retrieval_config(path: Path) -> tuple[RetrievalConfig, str]:
     """
     data = path.read_bytes()
     try:
-        raw = yaml.load(data, Loader=_UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
+        raw = yaml.load(data, Loader=UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
     except yaml.YAMLError as exc:
         detail = getattr(exc, "problem", None) or "invalid YAML"
         raise RetrievalConfigError(f"{path}: {detail}") from None

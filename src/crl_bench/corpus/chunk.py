@@ -34,9 +34,11 @@ from math import ceil
 from crl_bench.corpus.ids import cfr_paragraph_slug, section_slug
 from crl_bench.corpus.text import DocText
 from crl_bench.hashing import sha256_text
-from crl_bench.schemas import Chunk, ChunkingSection, CorpusKind, SkipReason
+from crl_bench.schemas import Chunk, ChunkingSection, CorpusDoc, CorpusKind, SkipReason
 
 CHUNKER_VERSION = "chunk-2"
+INDEX_VIEW_VERSION = "index-2"  # R7: the document-context header in front of the index view
+_GUIDANCE_TITLE_CHARS = 200
 _CHARS_PER_TOKEN = 4
 _EDGE_LINES = 3
 _MAX_HEADING_CHARS = 120
@@ -564,19 +566,45 @@ _LIGATURES = {
 _LIGATURE_TABLE = str.maketrans(_LIGATURES)
 # a margin line number, optionally preceded by a page number ("124 1020 For ..."): both go
 _MARGIN_STRIP = re.compile(r"^[ \t]*(?:\d{1,3}[ \t]+(?=\d{3,4}(?:[ \t]|$)))?\d{1,4}(?:[ \t]+|$)")
+_CFR_HEADING = re.compile(r"^§\s*\S+\s*(?P<heading>.*)$")
 _NUMERAL_TOKEN = re.compile(r"^(?:\d{1,4}|[ivxlcIVXLC]+|page|of)[.)]?$")
 
 
-def index_text(text: str, *, line_numbered: bool = False) -> str:
+def cfr_heading(first_chunk_text: str) -> str:
+    """The eCFR section name from the first line of a section's text (``§ 314.50 <heading>``)."""
+    first = first_chunk_text.split("\n", 1)[0].strip()
+    match = _CFR_HEADING.match(first)
+    return match.group("heading").strip() if match else ""
+
+
+def index_context(doc: CorpusDoc, cfr_paragraph: str | None, heading: str) -> str:
+    """The document-context header of the index view (ruling R7), from manifest fields only.
+
+    CFR: ``21 CFR <section>[<top paragraph>] <section heading>``; ICH: ``ICH <code>``;
+    guidance: the title cut at 200 characters.
+    """
+    if doc.kind == "cfr":
+        return " ".join(
+            x for x in (f"21 CFR {doc.source_id}{cfr_paragraph or ''}", heading.strip()) if x
+        )
+    if doc.kind == "ich":
+        return f"ICH {doc.source_id}"
+    return doc.title[:_GUIDANCE_TITLE_CHARS].strip()
+
+
+def index_text(text: str, *, line_numbered: bool = False, context: str = "") -> str:
     """The retrieval/index view of chunk text; the chunk's offsets and sha stay on the original.
 
     Maps broken ligature glyphs, applies NFKC (math italic, compatibility forms) and, only when
     the whole document is line-numbered, strips the leading margin number of every line (a
-    line that is just a number becomes empty). Other documents never lose a digit.
+    line that is just a number becomes empty). Other documents never lose a digit. A non-empty
+    ``context`` (see ``index_context``) is put on its own first line (``INDEX_VIEW_VERSION``).
     """
     text = unicodedata.normalize("NFKC", text.translate(_LIGATURE_TABLE))
     if line_numbered:
         text = "\n".join(_MARGIN_STRIP.sub("", ln) for ln in text.split("\n"))
+    if context:
+        text = f"{unicodedata.normalize('NFKC', context.translate(_LIGATURE_TABLE))}\n{text}"
     return text
 
 

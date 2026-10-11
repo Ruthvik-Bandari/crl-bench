@@ -19,7 +19,7 @@ import numpy.typing as npt
 from pydantic import ValidationError
 
 from crl_bench.corpus.build import CorpusBuildError, corpus_paths
-from crl_bench.corpus.chunk import ChunkWithText, index_text
+from crl_bench.corpus.chunk import ChunkWithText, cfr_heading, index_context, index_text
 from crl_bench.corpus.pit import PitContext, eligible_mask
 from crl_bench.hashing import sha256_bytes, sha256_text
 from crl_bench.schemas import Chunk, CorpusDoc, CorpusMeta, PitSection
@@ -69,6 +69,7 @@ class ChunkStore:
     position: Mapping[str, int]  # chunk id -> row
     pit: PitSection
     chunk_manifest_sha256: str | None
+    corpus_version: str | None  # the label the store was loaded under; None: synthetic
 
     @classmethod
     def from_rows(
@@ -77,14 +78,27 @@ class ChunkStore:
         chunks: Sequence[ChunkWithText],
         pit: PitSection = PitSection(),  # noqa: B008 - frozen model
         chunk_manifest_sha256: str | None = None,
+        corpus_version: str | None = None,
     ) -> ChunkStore:
         by_doc = {d.doc_id: i for i, d in enumerate(docs)}
         rows = sorted((c for c in chunks if c.indexable), key=lambda c: c.chunk_id)
         unknown = [c.chunk_id for c in rows if c.doc_id not in by_doc]
         if unknown:
             raise RetrievalError(f"chunks of unknown documents: {unknown[:3]}")
+        headings = {  # the eCFR section name: the first line of each section's first chunk
+            c.doc_id: cfr_heading(c.text)
+            for c in chunks
+            if c.start == 0 and c.doc_id in by_doc and docs[by_doc[c.doc_id]].kind == "cfr"
+        }
         views = tuple(
-            index_text(c.text, line_numbered=docs[by_doc[c.doc_id]].line_numbered) for c in rows
+            index_text(
+                c.text,
+                line_numbered=docs[by_doc[c.doc_id]].line_numbered,
+                context=index_context(
+                    docs[by_doc[c.doc_id]], c.cfr_paragraph, headings.get(c.doc_id, "")
+                ),
+            )
+            for c in rows
         )
         # M5 + I2: identical text collapses only when the documents cite the same target(s)
         groups: dict[tuple[tuple[str, ...], str], int] = {}
@@ -105,6 +119,7 @@ class ChunkStore:
             ("position", {c.chunk_id: i for i, c in enumerate(rows)}),
             ("pit", pit),
             ("chunk_manifest_sha256", chunk_manifest_sha256),
+            ("corpus_version", corpus_version),
         ):
             object.__setattr__(store, name, value)
         return store
@@ -157,7 +172,7 @@ class ChunkStore:
             seen.add(row.chunk_id)
         if seen != manifest.keys():
             raise CorpusBuildError("local chunks and the committed manifest list different ids")
-        return cls.from_rows(docs, rows, pit, meta.chunks_manifest_sha256)
+        return cls.from_rows(docs, rows, pit, meta.chunks_manifest_sha256, version)
 
     def __len__(self) -> int:
         return len(self.chunk_ids)

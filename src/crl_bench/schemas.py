@@ -890,7 +890,11 @@ class M1Section(_Model):
 
 
 class RetrievalConfig(_Model):
-    """``configs/retrieval.yaml``: every retrieval knob and seed, validated and hashed."""
+    """``configs/retrieval.yaml``: every retrieval knob and seed, validated and hashed.
+
+    ``hybrid.depth`` must cover the deep search both condition contexts share
+    (``context.k + context.max_gold + 8``), so RETRIEVAL and ORACLE start from one list.
+    """
 
     corpus: CorpusSection = CorpusSection()
     chunking: ChunkingSection = ChunkingSection()
@@ -902,6 +906,15 @@ class RetrievalConfig(_Model):
     context: ContextSection = ContextSection()
     m1: M1Section = M1Section()
 
+    @model_validator(mode="after")
+    def _depth(self) -> Self:
+        need = self.context.k + self.context.max_gold + 8
+        if self.hybrid.depth < need:
+            raise ValueError(
+                f"hybrid.depth {self.hybrid.depth} is below context.k + max_gold + 8 = {need}"
+            )
+        return self
+
 
 class PassageRef(_Model):
     """One passage shown to the model: ids and flags only, never text."""
@@ -912,6 +925,13 @@ class PassageRef(_Model):
     # Metadata for analysis, never shown to the model (rulings R2, R3).
     anachronistic: bool = False
     clamped: bool = False
+
+
+class CutTarget(_Model):
+    """A gold target the ORACLE did not apply, with why."""
+
+    target: NonEmptyStr
+    reason: Literal["beyond_max_gold", "nothing_to_displace"]
 
 
 class ContextBundle(_Model):
@@ -931,7 +951,7 @@ class ContextBundle(_Model):
     # not applied (beyond max_gold, or nothing non-gold left to displace), approx token total.
     inserted_gold: list[str] = Field(default_factory=list)
     displaced: list[str] = Field(default_factory=list)
-    cut_targets: list[str] = Field(default_factory=list)
+    cut_targets: list[CutTarget] = Field(default_factory=list)
     passage_tokens: int = Field(default=0, ge=0)
 
     @property
@@ -956,6 +976,7 @@ class DenseIndexMeta(_Model):
     chunk_manifest_sha256: Sha256
     config_sha256: Sha256  # the retrieval.yaml the index was built under
     chunk_ids_sha256: Sha256  # sha256 of the newline-joined, sorted indexed chunk ids
+    index_texts_sha256: Sha256  # sha256 of the newline-joined index views that were embedded
     embeddings_sha256: Sha256
     shape: tuple[int, int]
     encode_seconds: float = Field(ge=0)  # summed over every (resumed) session

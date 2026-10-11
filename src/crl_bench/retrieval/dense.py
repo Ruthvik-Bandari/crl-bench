@@ -23,6 +23,7 @@ import numpy as np
 import numpy.typing as npt
 
 from crl_bench.hashing import sha256_file
+from crl_bench.io import atomic_write_text
 from crl_bench.retrieval.base import ChunkStore, Encoder, Hit, RetrievalError, rank_hits
 from crl_bench.schemas import DenseIndexMeta, RetrievalConfig
 
@@ -115,18 +116,17 @@ def chunk_ids_sha256(store: ChunkStore) -> str:
     return hashlib.sha256("\n".join(store.chunk_ids).encode("utf-8")).hexdigest()
 
 
+def index_texts_sha256(store: ChunkStore) -> str:
+    """Pins the exact text that is embedded (the index view, document-context header included)."""
+    return hashlib.sha256("\n".join(store.index_texts).encode("utf-8")).hexdigest()
+
+
 # --- building (resumable) -----------------------------------------------------------------------
 
 
 class EmbeddingRun(NamedTuple):
     vectors: Vectors
     encode_seconds: float  # summed over every session that contributed a shard
-
-
-def _atomic_json(path: Path, obj: object) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(obj, sort_keys=True), encoding="utf-8")
-    tmp.replace(path)
 
 
 def embed_chunks(
@@ -147,7 +147,8 @@ def embed_chunks(
     n = len(store)
     shards = range(0, n, shard_size)
     fingerprint = hashlib.sha256(
-        f"{encoder.model_id}|{encoder.revision}|{chunk_ids_sha256(store)}|{shard_size}".encode()
+        f"{encoder.model_id}|{encoder.revision}|{chunk_ids_sha256(store)}|"
+        f"{index_texts_sha256(store)}|{shard_size}".encode()
     ).hexdigest()
     done: dict[str, float] = {}
     state_path = shard_dir / "state.json" if shard_dir else None
@@ -188,7 +189,10 @@ def embed_chunks(
                     np.save(fh, shard, allow_pickle=False)
                 tmp.replace(shard_dir / name)
                 done[name] = time.monotonic() - t0
-                _atomic_json(state_path, {"fingerprint": fingerprint, "seconds": done})
+                atomic_write_text(
+                    state_path,
+                    json.dumps({"fingerprint": fingerprint, "seconds": done}, sort_keys=True),
+                )
             else:
                 done[name] = time.monotonic() - t0
             if progress is not None:
@@ -393,6 +397,7 @@ def build_dense_index(
         chunk_manifest_sha256=store.chunk_manifest_sha256,
         config_sha256=cfg_sha256,
         chunk_ids_sha256=chunk_ids_sha256(store),
+        index_texts_sha256=index_texts_sha256(store),
         embeddings_sha256=sha,
         shape=(int(run.vectors.shape[0]), int(run.vectors.shape[1])),
         encode_seconds=round(run.encode_seconds, 1),
@@ -439,9 +444,9 @@ def load_dense_index(
     """The only way to build a ``DenseRetriever`` from embeddings on disk.
 
     Refuses (``RetrievalError``) unless the meta, the config, the store and the array agree:
-    chunk manifest sha, chunk ids sha, model, revision, weights sha, max_seq_length, dtype and
-    shape. The embeddings file must match the meta's sha256. A library-version difference
-    only warns.
+    chunk manifest sha, chunk ids sha, index texts sha, model and revision (config and encoder),
+    weights sha, max_seq_length, dtype and shape. The embeddings file must match the meta's
+    sha256. A library-version difference only warns.
     """
     try:
         meta = DenseIndexMeta.model_validate_json(meta_path.read_text("utf-8"))
@@ -451,8 +456,11 @@ def load_dense_index(
     expected: dict[str, tuple[object, object]] = {
         "chunk_manifest_sha256": (meta.chunk_manifest_sha256, store.chunk_manifest_sha256),
         "chunk_ids_sha256": (meta.chunk_ids_sha256, chunk_ids_sha256(store)),
+        "index_texts_sha256": (meta.index_texts_sha256, index_texts_sha256(store)),
         "model": (meta.model, d.model),
         "revision": (meta.revision, d.revision),
+        "encoder model": (meta.model, encoder.model_id),
+        "encoder revision": (meta.revision, encoder.revision),
         "weights_sha256": (meta.weights_sha256, d.weights_sha256),
         "max_seq_length": (meta.max_seq_length, d.max_seq_length),
         "dtype": (meta.dtype, d.dtype),

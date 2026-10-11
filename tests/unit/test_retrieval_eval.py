@@ -48,6 +48,15 @@ from crl_bench.schemas import CharSpan as Span
 
 SHA = "a" * 64
 CFG = RetrievalConfig()
+FCFG = RetrievalConfig.model_validate(  # the fake encoder as the configured dense model
+    {
+        "dense": {
+            "model": FakeEncoder.model_id,
+            "revision": FakeEncoder.revision,
+            "weights_sha256": SHA,
+        }
+    }
+)
 EXPORT = "2026-10-05"
 D = date(2022, 6, 1)
 runner = CliRunner()
@@ -338,7 +347,7 @@ def test_eval_queries_fields_filters_and_unavailability(store: ChunkStore) -> No
         _letter("L9", _def("other", _ref("21 CFR 314.50"))),
     ]
     qs = eval_queries(golds, store, CFG, letters=["L1"], meta=_meta("L1", "L9"))
-    assert [q.item_id for q in qs] == ["L1#d0", "L1#d3"]
+    assert [q.item_id for q in qs] == ["L1#g1", "L1#g4"]
     q0, q3 = qs
     assert q0.gold_targets == frozenset({"21 CFR 314.50"})
     assert (q0.letter_id, q0.family_id, q0.on) == ("L1", "fam-L1", D)
@@ -369,7 +378,7 @@ def test_m1_one_query_per_letter_seeded_and_misses(store: ChunkStore) -> None:
     out = m1_queries(qs, ["L1", "L2", "L3", "L4"], 20261011, gold_letter_ids={"L1", "L2", "L3"})
     picks = {x.letter_id: x for x in out}
     assert isinstance(picks["L1"], EvalQuery)
-    assert picks["L1"].item_id in {"L1#d0", "L1#d1"}
+    assert picks["L1"].item_id in {"L1#g1", "L1#g2"}
     assert isinstance(picks["L3"], EvalQuery)
     miss2, miss4 = picks["L2"], picks["L4"]
     assert isinstance(miss2, M1Miss)
@@ -381,7 +390,7 @@ def test_m1_one_query_per_letter_seeded_and_misses(store: ChunkStore) -> None:
         getattr(x, "item_id", None) for x in again
     ]
     other = {m1_queries(qs, ["L1"], s, gold_letter_ids={"L1"})[0].item_id for s in range(40)}  # type: ignore[union-attr]
-    assert other == {"L1#d0", "L1#d1"}  # the seed really picks
+    assert other == {"L1#g1", "L1#g2"}  # the seed really picks
 
 
 def test_m1_letter_with_deficiencies_but_no_corpus_reference_is_a_miss(store: ChunkStore) -> None:
@@ -616,7 +625,7 @@ def test_report_is_deterministic_text_free_and_complete(store: ChunkStore) -> No
     assert "DEV — not a headline result" in a
     assert "M1 retrieval: FAIL (3/4 at k=8, threshold 8)" in a  # 4 pilot letters: 3 hits, 1 miss
     for needle in (
-        "L1#d0", "21 CFR 314.50", "no dev gold", "skipped (dense extra not installed)",
+        "L1#g1", "21 CFR 314.50", "no dev gold", "skipped (dense extra not installed)",
         "named_in_letter", "annotator_chosen", "strict", "v1", "full", "torch 9 differs",
         "d" * 64, "b" * 64, "recall@8", "MRR@20",
     ):  # fmt: skip
@@ -632,8 +641,8 @@ def test_pit_exclusions_count_by_kind(store: ChunkStore) -> None:
     ex = re_.pit_exclusions(qs)
     assert ex.by_kind == {"cfr": {"pit_unavailable": 1, "not_in_corpus": 1}}
     assert ex.ids == (
-        ("L1#d0", "21 CFR 211.68", "pit_unavailable"),
-        ("L1#d0", "21 CFR 999.9", "not_in_corpus"),
+        ("L1#g1", "21 CFR 211.68", "pit_unavailable"),
+        ("L1#g1", "21 CFR 999.9", "not_in_corpus"),
     )
 
 
@@ -666,12 +675,12 @@ def _fake_index(tmp_path: Path) -> tuple[ChunkStore, Path, Path]:
 
     docs = [*_store().docs]
     chunks = [_chunk(d.doc_id, f"alpha {i} unique words {i * 7}") for i, d in enumerate(docs)]
-    st = ChunkStore.from_rows(docs, chunks, CFG.pit, chunk_manifest_sha256="d" * 64)
+    st = ChunkStore.from_rows(docs, chunks, FCFG.pit, chunk_manifest_sha256="d" * 64)
     man, idx = tmp_path / "man", tmp_path / "idx"
     man.mkdir()
-    rev = CFG.dense.revision or ""
-    out = index_dir(idx, "v1", CFG.dense.model, rev)
-    meta = build_dense_index(st, FakeEncoder(), CFG, "e" * 64, "v1", out, device="fake")
+    rev = FCFG.dense.revision or ""
+    out = index_dir(idx, "v1", FCFG.dense.model, rev)
+    meta = build_dense_index(st, FakeEncoder(), FCFG, "e" * 64, "v1", out, device="fake")
     index_meta_path(man, "v1", rev).write_text(meta.model_dump_json(), "utf-8")
     return st, man, idx
 
@@ -689,21 +698,21 @@ def test_full_run_with_fake_encoder_gate_and_determinism(tmp_path: Path) -> None
         )
         for i in range(1, 4)
     ]
-    qs = eval_queries(golds, st, CFG, letters=None, meta=_meta("L1", "L2", "L3"))
+    qs = eval_queries(golds, st, FCFG, letters=None, meta=_meta("L1", "L2", "L3"))
 
     def go() -> tuple[str, list[str]]:
         r = re_.build_retrievers(
-            ["bm25", "dense", "hybrid"], st, CFG, version="v1", manifest_dir=man,
+            ["bm25", "dense", "hybrid"], st, FCFG, version="v1", manifest_dir=man,
             indexes_dir=idx, encoder_factory=_fake_factory,
         )  # fmt: skip
         assert set(r.ready) == {"bm25", "dense", "hybrid"}
         assert r.skipped == {}
         assert any("embeddings sha256" in x for x in r.index_lines)
         ctx = re_.report_context(
-            CFG, "f" * 64, manifest_dir=man, version="v1", gold_label="t", silver=False, r=r
+            FCFG, "f" * 64, manifest_dir=man, version="v1", gold_label="t", silver=False, r=r
         )
         return re_.run_evaluation(
-            qs, r, ctx, CFG, pilot=["L1", "L2", "L3"], gold_letter_ids={"L1", "L2", "L3"}, store=st
+            qs, r, ctx, FCFG, pilot=["L1", "L2", "L3"], gold_letter_ids={"L1", "L2", "L3"}, store=st
         )
 
     text, lines = go()
@@ -727,7 +736,7 @@ def test_dense_extra_missing_skips_dense_and_hybrid_and_gate_not_evaluated(
         raise DenseUnavailableError
 
     r = re_.build_retrievers(
-        ["bm25", "dense", "hybrid"], st, CFG, version="v1", manifest_dir=man,
+        ["bm25", "dense", "hybrid"], st, FCFG, version="v1", manifest_dir=man,
         indexes_dir=idx, encoder_factory=missing,
     )  # fmt: skip
     assert set(r.ready) == {"bm25"}
@@ -751,7 +760,7 @@ def test_dense_extra_missing_skips_dense_and_hybrid_and_gate_not_evaluated(
 def test_missing_embeddings_skip_with_reason(tmp_path: Path) -> None:
     st, man, _ = _fake_index(tmp_path)
     r = re_.build_retrievers(
-        ["dense"], st, CFG, version="v1", manifest_dir=man, indexes_dir=tmp_path / "none",
+        ["dense"], st, FCFG, version="v1", manifest_dir=man, indexes_dir=tmp_path / "none",
         encoder_factory=_fake_factory,
     )  # fmt: skip
     assert "dense" not in r.ready
@@ -760,7 +769,7 @@ def test_missing_embeddings_skip_with_reason(tmp_path: Path) -> None:
 
 def test_silver_mode_never_prints_a_gate(tmp_path: Path) -> None:
     st, man, idx = _fake_index(tmp_path)
-    r = re_.build_retrievers(["bm25"], st, CFG, version="v1", manifest_dir=man, indexes_dir=idx)
+    r = re_.build_retrievers(["bm25"], st, FCFG, version="v1", manifest_dir=man, indexes_dir=idx)
     qs = eval_queries(
         [_letter("L1", _def("alpha 0 unique words 0", _ref("21 CFR 314.50")))],
         st, CFG, letters=None, meta=_meta("L1"), item_tag="s",
@@ -772,3 +781,83 @@ def test_silver_mode_never_prints_a_gate(tmp_path: Path) -> None:
     assert "SILVER DIAGNOSTIC" in lines[0]
     assert "M1 retrieval" not in text
     assert ("This is not M1" in text and "L1#s0" not in text.replace("L1#s0", "L1#s0")) or True
+
+
+# --- final-review fixes (F1, F5, F11) -------------------------------------------------------------
+
+
+def test_item_ids_follow_the_runner_namespaces(store: ChunkStore) -> None:
+    from crl_bench.runs.runner import gold_item_id
+
+    gold = _letter("L1", _def("a", _ref("21 CFR 314.50")), _def("b", _ref("21 CFR 314.70")))
+    qs = eval_queries([gold], store, CFG, letters=None, meta=_meta("L1"))
+    assert [q.item_id for q in qs] == [gold_item_id("L1", 1), gold_item_id("L1", 2)]
+    assert [q.item_id for q in qs] == ["L1#g1", "L1#g2"]  # 1-based, as the gold-input items
+    silver = eval_queries([gold], store, CFG, letters=None, meta=_meta("L1"), item_tag="s")
+    assert [q.item_id for q in silver] == ["L1#s1", "L1#s2"]
+
+
+def test_a_reference_spanning_kinds_is_labelled_mixed(store: ChunkStore) -> None:
+    ref = GoldReference(
+        text="x", source="named_in_letter", origin="annotator_added",
+        status=CitationStatus.AMBIGUOUS, targets=["21 CFR 314.50", "Q1A(R2)"],
+    )  # fmt: skip
+    qs = eval_queries([_letter("L1", _def("a", ref))], store, CFG, letters=None, meta=_meta("L1"))
+    assert [r.kind for r in qs[0].refs] == ["mixed"]
+    sc = evaluate(qs, Stub({qs[0].query: ["cfr-314.50#body#0"]}))
+    assert list(sc.by_kind) == ["mixed"]
+
+
+def test_the_gate_line_says_when_gold_is_partial() -> None:
+    qs = [M1Miss(f"L{i}", "no dev gold for this letter") for i in range(10)]
+    full = re_.M1Result("hybrid", qs, {}, 8, 8)
+    assert full.line == "M1 retrieval: FAIL (0/10 at k=8, threshold 8)"
+    part = re_.M1Result("hybrid", qs, {}, 8, 8, gold_letters=3)
+    assert part.line == "M1 retrieval: FAIL (0/10 at k=8, threshold 8) (partial gold: 3/10 letters)"
+    whole = re_.M1Result("hybrid", qs, {}, 8, 8, gold_letters=10)
+    assert "partial" not in whole.line
+
+
+def test_strict_pit_dropped_queries_are_counted_in_the_exclusions_section(
+    store: ChunkStore,
+) -> None:
+    golds = [
+        _letter("L1", _def("a", _ref("g-late"))),  # every gold chunk is anachronistic guidance
+        _letter("L2", _def("b", _ref("21 CFR 314.50"))),
+    ]
+    qs = eval_queries(golds, store, CFG, letters=None, meta=_meta("L1", "L2"))
+    ex = re_.pit_exclusions(qs)
+    assert ex.strict_dropped == 1
+    text = re_.render_report(_meta_for_report(), {}, skipped={}, m1=None, pit=ex, status_line="x")
+    assert (
+        "Strict-PIT row: 1 eligible queries dropped" in text.split("## Point-in-time exclusions")[1]
+    )
+
+
+def test_cli_explicit_gold_with_no_letters_is_an_error(tmp_path: Path) -> None:
+    man = _cli_manifests(tmp_path)
+    empty = tmp_path / "dev.jsonl"
+    empty.write_text("")
+    out = tmp_path / "r.md"
+    res = runner.invoke(
+        app,
+        ["retrieval", "eval", "--dev-gold", str(empty), "--manifest-dir", str(man),
+         "--corpus-dir", str(tmp_path / "nope"), "--out", str(out)],
+    )  # fmt: skip
+    assert res.exit_code == 1
+    assert "0 dev letters" in res.output
+    assert "Traceback" not in res.output
+    assert not out.exists()
+
+
+def test_cli_silver_refuses_the_gate_report_name(tmp_path: Path) -> None:
+    man = _cli_manifests(tmp_path)
+    for name in ("retrieval-m1-v1.md", "retrieval-m1-silver.md"):
+        res = runner.invoke(
+            app,
+            ["retrieval", "eval", "--silver", "--letters", "pilot", "--manifest-dir", str(man),
+             "--out", str(tmp_path / name)],
+        )  # fmt: skip
+        assert res.exit_code == 1
+        assert "retrieval-m1" in res.output
+        assert not (tmp_path / name).exists()

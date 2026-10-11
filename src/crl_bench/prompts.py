@@ -8,7 +8,7 @@ file bytes, so any edit to a prompt is detectable in the provenance of every out
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from string import Template
 from typing import Final
@@ -94,12 +94,12 @@ def render(template: PromptTemplate, **fields: str) -> str:
         present = f"<{tag}>" in template.user_template or f"</{tag}>" in template.user_template
         if present and (out.count(f"<{tag}>") != 1 or out.count(f"</{tag}>") != 1):
             raise PromptError(f"{template.name}: <{tag}> delimiter must appear exactly once")
-    if isinstance(block, PassagesBlock) and (
-        out.count("<passage id=") != block.n_passages or out.count("</passage>") != block.n_passages
-    ):
-        raise PromptError(
-            f"{template.name}: passage delimiters do not match {block.n_passages} passages"
-        )
+    if isinstance(block, PassagesBlock):
+        n = getattr(block, "n_passages", None)
+        if not isinstance(n, int):
+            raise PromptError(f"{template.name}: the passages block carries no passage count")
+        if out.count("<passage id=") != n or out.count("</passage>") != n:
+            raise PromptError(f"{template.name}: passage delimiters do not match {n} passages")
     return out
 
 
@@ -108,7 +108,8 @@ _BUILD: Final = object()
 
 class PassagesBlock(str):
     """The rendered ``<passage>`` elements. Only ``passages_block()`` builds one; it carries the
-    number of passages so ``render`` can check the openers and closers it finds."""
+    number of passages so ``render`` can check the openers and closers it finds. Frozen: no
+    attribute can be set afterwards; copy and pickle rebuild it with the same count."""
 
     n_passages: int
 
@@ -116,8 +117,21 @@ class PassagesBlock(str):
         if _token is not _BUILD:
             raise PromptError("a PassagesBlock is built only by passages_block()")
         obj = super().__new__(cls, text)
-        obj.n_passages = n_passages
+        object.__setattr__(obj, "n_passages", n_passages)
         return obj
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("a PassagesBlock is frozen")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("a PassagesBlock is frozen")
+
+    def __reduce__(self) -> tuple[Callable[[str, int], PassagesBlock], tuple[str, int]]:
+        return (_rebuild_block, (str(self), self.n_passages))
+
+
+def _rebuild_block(text: str, n_passages: int) -> PassagesBlock:
+    return PassagesBlock(text, n_passages, _token=_BUILD)
 
 
 def passages_block(passages: Sequence[tuple[str, str]]) -> PassagesBlock:

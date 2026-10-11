@@ -1,9 +1,10 @@
 """Condition contexts: the passages shown to the model in RETRIEVAL and ORACLE runs (D-005).
 
 Both conditions get the same K, the same per-passage cap, the same seeded permutation (seed =
-sha256 of the item id) and the same prompt. RETRIEVAL is the retriever's top-K. ORACLE swaps in,
-for each gold target (at most ``max_gold``), the best chunk *within* that target, and fills the
-rest with the highest-ranked non-gold chunks of the same retrieval run (hard negatives).
+sha256 of the item id) and the same prompt, and both start from one deep search. RETRIEVAL is the
+retriever's top-K. ORACLE (ruling R6) starts from that list and swaps in, for each uncovered gold
+target (at most ``max_gold``), the best chunk *within* that target for the lowest-ranked non-gold
+passage.
 Passage text is the STORED chunk text; the query is the deficiency quote without page furniture
 and redaction markers. Bundles are text-free.
 """
@@ -21,21 +22,21 @@ import numpy as np
 from crl_bench.corpus.chunk import approx_tokens
 from crl_bench.corpus.pit import PitContext, pit_status
 from crl_bench.evaluation.quotes import furniture_ranges
-from crl_bench.evaluation.score import targets_match
+from crl_bench.evaluation.score import counted_gold_references, targets_match
 from crl_bench.extract.redaction import find_redactions
 from crl_bench.hashing import canonical_json, sha256_text
 from crl_bench.io import atomic_write_text
-from crl_bench.retrieval.base import ChunkStore, Retriever
+from crl_bench.retrieval.base import ChunkStore, Hit, Retriever
 from crl_bench.schemas import (
     Condition,
     ContextBundle,
+    CutTarget,
     GoldDeficiency,
     PassageRef,
     RetrievalConfig,
 )
 
 _REFERENCE_ID: Final = re.compile(r"Reference\s+ID:?\s*\d+", re.IGNORECASE)
-_STATUTE_PREFIXES: Final = ("FD&C Act", "PHS Act")  # statutes are not in the corpus
 
 
 class ContextError(ValueError):
@@ -85,11 +86,9 @@ def gold_groups(gold: GoldDeficiency) -> list[list[str]]:
     ambiguous reference is ONE slot: any of its targets is enough), statutes dropped, groups
     de-duplicated."""
     out: list[list[str]] = []
-    for ref in gold.references:
-        if ref.status.value in ("resolved", "ambiguous"):
-            group = [t for t in ref.targets if not t.startswith(_STATUTE_PREFIXES)]
-            if group and group not in out:
-                out.append(group)
+    for _, group in counted_gold_references(gold):
+        if group not in out:
+            out.append(group)
     return out
 
 
@@ -127,6 +126,10 @@ def _check_inputs(store: ChunkStore, cfg: RetrievalConfig, corpus_version: str) 
         raise ContextError("corpus_version is required")
     if store.pit != cfg.pit:
         raise ContextError("the chunk store's PIT settings differ from the config's")
+    if store.corpus_version is not None and store.corpus_version != corpus_version:
+        raise ContextError(
+            f"the chunk store is corpus {store.corpus_version!r}, not {corpus_version!r}"
+        )
 
 
 def _bundle(
@@ -175,6 +178,19 @@ def _ref(
     )
 
 
+def _deep_search(
+    retriever: Retriever, query: str, on: date, cfg: RetrievalConfig, item_id: str
+) -> list[Hit]:
+    """The one search both conditions start from: ``k + max_gold + 8`` deep. RETRIEVAL is its
+    first ``k`` hits, and ORACLE starts from the same list (``hybrid.depth`` covers it, config
+    validation). Fewer than ``k`` hits means the eligible pool is too small: refuse."""
+    k = cfg.context.k
+    deep = retriever.search(query, on=on, k=k + cfg.context.max_gold + 8)
+    if len(deep) < k:
+        raise ContextError(f"{item_id}: only {len(deep)} eligible hits, fewer than K={k}")
+    return deep
+
+
 def retrieval_context(
     item_id: str,
     quote: str,
@@ -189,7 +205,7 @@ def retrieval_context(
     _check_inputs(store, cfg, corpus_version)
     query = build_query(quote)
     ctx = PitContext.from_corpus(store.docs, store.pit, on)
-    hits = retriever.search(query, on=on, k=cfg.context.k)
+    hits = _deep_search(retriever, query, on, cfg, item_id)[: cfg.context.k]
     ordered = [_ref(store, ctx, h.chunk_id, h.rank, None) for h in hits]
     return _bundle(item_id, Condition.RETRIEVAL, on, query, ordered, cfg, corpus_version, store)
 
@@ -212,22 +228,19 @@ def oracle_context(
     k = cfg.context.k
     query = build_query(quote)
     ctx = PitContext.from_corpus(store.docs, store.pit, on)
-    deep = retriever.search(query, on=on, k=k + cfg.context.max_gold + 8)
+    deep = _deep_search(retriever, query, on, cfg, item_id)
     all_targets = ordered_gold_targets(gold)
     slots: list[PassageRef] = [_ref(store, ctx, h.chunk_id, h.rank, None) for h in deep[:k]]
     held = {p.chunk_id for p in slots}
     inserted: list[str] = []
     displaced: list[str] = []
-    cut: list[str] = []
+    cut: list[CutTarget] = []
     unavailable: list[str] = []
     used = 0
     for group in gold_groups(gold):
         label = " | ".join(group)
         if any(_doc_matches(store, c, group) for c in held):
             continue  # covered by a passage RETRIEVAL already shows: no slot used
-        if used >= cfg.context.max_gold:
-            cut.append(label)
-            continue
         best = next(
             (h for h in deep if h.chunk_id not in held and _doc_matches(store, h.chunk_id, group)),
             None,
@@ -239,15 +252,18 @@ def oracle_context(
             rank = None
         else:
             rank = best.rank
-        if best is None:
+        if best is None:  # availability comes first: nothing to insert, whatever the budget
             unavailable.append(label)
+            continue
+        if used >= cfg.context.max_gold:
+            cut.append(CutTarget(target=label, reason="beyond_max_gold"))
             continue
         victims = [
             i for i, p in enumerate(slots) if p.chunk_id not in inserted
             and not _doc_matches(store, p.chunk_id, all_targets)
         ]  # fmt: skip
         if not victims:
-            cut.append(label)  # nothing non-gold left to displace
+            cut.append(CutTarget(target=label, reason="nothing_to_displace"))
             continue
         v = max(victims)  # slots are in rank order: the last one is the lowest ranked
         displaced.append(slots[v].chunk_id)
@@ -260,8 +276,6 @@ def oracle_context(
         p.model_copy(update={"is_gold": _doc_matches(store, p.chunk_id, all_targets)})
         for p in slots
     ]
-    if len(deep) >= k and len(ordered) != k:
-        raise ContextError(f"{item_id}: ORACLE has {len(ordered)} passages, expected {k}")
     return _bundle(
         item_id,
         Condition.ORACLE,

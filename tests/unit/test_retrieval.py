@@ -42,6 +42,15 @@ SHA = "a" * 64
 D = date(2022, 6, 1)
 QUERY = "refuse to approve an NDA"
 CFG = RetrievalConfig()
+FCFG = RetrievalConfig.model_validate(  # the fake encoder as the configured dense model
+    {
+        "dense": {
+            "model": FakeEncoder.model_id,
+            "revision": FakeEncoder.revision,
+            "weights_sha256": SHA,
+        }
+    }
+)
 
 
 def _doc(doc_id: str, kind: str = "cfr", **kw: Any) -> CorpusDoc:
@@ -410,7 +419,7 @@ def test_shards_of_another_build_are_refused(tmp_path: Path, store: ChunkStore) 
 def test_build_dense_index_meta_and_check_sample(tmp_path: Path, store: ChunkStore) -> None:
     st = ChunkStore.from_rows(*_corpus(), CFG.pit, chunk_manifest_sha256="d" * 64)
     enc = FakeEncoder()
-    meta = build_dense_index(st, enc, CFG, "e" * 64, "v1", tmp_path, device="fake", batch=3)
+    meta = build_dense_index(st, enc, FCFG, "e" * 64, "v1", tmp_path, device="fake", batch=3)
     assert meta.shape == (len(st), 64)
     assert meta.device == "fake"
     assert meta.chunk_manifest_sha256 == "d" * 64
@@ -419,7 +428,9 @@ def test_build_dense_index_meta_and_check_sample(tmp_path: Path, store: ChunkSto
     assert res.min_cosine == pytest.approx(1.0, abs=1e-6)
     assert res.min_top8_overlap == 8
     assert res.probe_queries == len(PROBE_QUERIES) == 20
-    assert "text" not in meta.model_dump_json()  # text-free meta
+    assert all(
+        k.endswith("sha256") or "text" not in k for k in json.loads(meta.model_dump_json())
+    )  # text-free
 
 
 # --- optional extra -------------------------------------------------------------------------------
@@ -528,8 +539,8 @@ def test_identical_text_in_different_targets_is_not_collapsed() -> None:
 
 
 def _index(tmp_path: Path) -> tuple[ChunkStore, Path, Path]:
-    st = ChunkStore.from_rows(*_corpus(), CFG.pit, chunk_manifest_sha256="d" * 64)
-    meta = build_dense_index(st, FakeEncoder(), CFG, "e" * 64, "v1", tmp_path, device="fake")
+    st = ChunkStore.from_rows(*_corpus(), FCFG.pit, chunk_manifest_sha256="d" * 64)
+    meta = build_dense_index(st, FakeEncoder(), FCFG, "e" * 64, "v1", tmp_path, device="fake")
     path = tmp_path / "meta.json"
     path.write_text(meta.model_dump_json(), "utf-8")
     return st, path, tmp_path / "embeddings.npy"
@@ -537,7 +548,7 @@ def _index(tmp_path: Path) -> tuple[ChunkStore, Path, Path]:
 
 def test_load_dense_index_accepts_a_matching_index(tmp_path: Path) -> None:
     st, meta, emb = _index(tmp_path)
-    loaded = load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+    loaded = load_dense_index(st, FCFG, FakeEncoder(), meta, emb)
     assert loaded.warnings == []
     assert _ids(loaded.retriever.search(QUERY, on=D, k=3))
 
@@ -574,27 +585,27 @@ def test_load_dense_index_refuses_meta_mismatch(tmp_path: Path, field: str) -> N
         "shape": [len(st) + 1, 64],
     }[field]
     if field == "dtype":  # only one dtype exists; the config side changes instead
-        cfg = CFG.model_copy(update={"dense": CFG.dense.model_copy()})
+        cfg = FCFG.model_copy(update={"dense": FCFG.dense.model_copy()})
         object.__setattr__(cfg.dense, "dtype", "float16")
         with pytest.raises(RetrievalError, match="dtype"):
             load_dense_index(st, cfg, FakeEncoder(), meta, emb)
         return
     _meta_edit(meta, **{field: bad})
     with pytest.raises(RetrievalError, match=field):
-        load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+        load_dense_index(st, FCFG, FakeEncoder(), meta, emb)
 
 
 def test_load_dense_index_refuses_other_chunk_ids_and_tampered_embeddings(tmp_path: Path) -> None:
     st, meta, emb = _index(tmp_path)
     docs, chunks = _corpus()
-    other = ChunkStore.from_rows(docs, chunks[:-1], CFG.pit, chunk_manifest_sha256="d" * 64)
+    other = ChunkStore.from_rows(docs, chunks[:-1], FCFG.pit, chunk_manifest_sha256="d" * 64)
     with pytest.raises(RetrievalError, match="chunk_ids_sha256"):
-        load_dense_index(other, CFG, FakeEncoder(), meta, emb)
+        load_dense_index(other, FCFG, FakeEncoder(), meta, emb)
     arr = np.load(emb)
     arr[0, 0] += 0.5
     save_embeddings(emb, arr)
     with pytest.raises(RetrievalError, match="sha256"):
-        load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+        load_dense_index(st, FCFG, FakeEncoder(), meta, emb)
 
 
 def test_load_dense_index_library_version_only_warns(
@@ -606,7 +617,7 @@ def test_load_dense_index_library_version_only_warns(
     _meta_edit(meta, torch="0.0.1", transformers="1", **{"sentence_transformers": "2"})
     versions = {"sentence-transformers": "2", "transformers": "9", "torch": "8"}
     monkeypatch.setattr(dense, "library_versions", lambda: versions)
-    loaded = load_dense_index(st, CFG, FakeEncoder(), meta, emb)
+    loaded = load_dense_index(st, FCFG, FakeEncoder(), meta, emb)
     assert loaded.warnings == [
         "transformers 9 differs from the build's 1",
         "torch 8 differs from the build's 0.0.1",
@@ -619,3 +630,101 @@ def test_transformers_loads_pickles_weights_only_by_default() -> None:
 
     sig = inspect.signature(modeling.PreTrainedModel.from_pretrained)
     assert sig.parameters["weights_only"].default is True
+
+
+# --- final review: pinned embedded text (F3) and the document-context prefix (F4, R7) -----------
+
+
+def test_load_dense_index_refuses_a_changed_index_view(tmp_path: Path) -> None:
+    st, meta, emb = _index(tmp_path)
+    docs, chunks = _corpus()
+    renamed = [
+        d.model_copy(update={"title": "a new title"}) if d.kind != "cfr" else d for d in docs
+    ]
+    other = ChunkStore.from_rows(renamed, chunks, FCFG.pit, chunk_manifest_sha256="d" * 64)
+    assert other.chunk_ids == st.chunk_ids  # same ids, same stored text ...
+    assert other.index_texts != st.index_texts  # ... but another embedded view
+    with pytest.raises(RetrievalError, match="index_texts_sha256"):
+        load_dense_index(other, FCFG, FakeEncoder(), meta, emb)
+
+
+def test_meta_pins_the_index_texts_and_shards_follow_them(tmp_path: Path) -> None:
+    from crl_bench.retrieval.dense import index_texts_sha256
+
+    st, meta, _ = _index(tmp_path)
+    assert json.loads(meta.read_text("utf-8"))["index_texts_sha256"] == index_texts_sha256(st)
+    docs, chunks = _corpus()
+    renamed = [d.model_copy(update={"title": "x"}) if d.kind != "cfr" else d for d in docs]
+    other = ChunkStore.from_rows(renamed, chunks, FCFG.pit)
+    embed_chunks(st, FakeEncoder(), 2, shard_dir=tmp_path / "sh", shard_size=4)
+    with pytest.raises(RetrievalError, match="different build"):  # the shard fingerprint moved
+        embed_chunks(other, FakeEncoder(), 2, shard_dir=tmp_path / "sh", shard_size=4)
+
+
+@pytest.mark.parametrize("field", ["model_id", "revision"])
+def test_load_dense_index_refuses_another_encoder(tmp_path: Path, field: str) -> None:
+    st, meta, emb = _index(tmp_path)
+    enc = FakeEncoder()
+    setattr(enc, field, "other-model" if field == "model_id" else "9" * 40)
+    with pytest.raises(
+        RetrievalError, match=f"encoder {'model' if field == 'model_id' else field}"
+    ):
+        load_dense_index(st, FCFG, enc, meta, emb)
+
+
+def test_index_context_per_kind_and_the_version_constant() -> None:
+    from crl_bench.corpus.chunk import INDEX_VIEW_VERSION, index_context, index_text
+
+    assert INDEX_VIEW_VERSION == "index-2"
+    cfr = _doc("cfr-314.50-v1", source_id="314.50")
+    assert index_context(cfr, "(a)", "Content and format of an application.") == (
+        "21 CFR 314.50(a) Content and format of an application."
+    )
+    assert index_context(cfr, None, "Heading.") == "21 CFR 314.50 Heading."
+    assert index_context(cfr, None, "") == "21 CFR 314.50"
+    ich = _doc("ich-q1a-r2", "ich", source_id="Q1A(R2)", valid_from_source="ich_dates_yaml")
+    assert index_context(ich, None, "") == "ICH Q1A(R2)"
+    long_title = "T" * 300
+    assert index_context(_guidance("g", title=long_title), None, "") == "T" * 200
+    assert index_context(_guidance("g", title="A Title"), None, "") == "A Title"
+    assert index_text("body", context="ICH Q1A") == "ICH Q1A\nbody"
+    assert index_text("body") == "body"  # no context: the plain view, as skip_reason sees it
+
+
+def test_chunk_store_index_view_carries_the_document_context_but_stored_text_is_verbatim() -> None:
+    docs = [
+        _doc("cfr-211.166-v1", source_id="211.166", target_ids=["21 CFR 211.166"]),
+        _guidance("g-x", title="Stability Testing of Drug Products"),
+    ]
+    head = _chunk("cfr-211.166-v1", "§ 211.166 Stability testing.\n(a) A program", 0)
+    para = _chunk(
+        "cfr-211.166-v1", "(b) Written testing", 0, start=10, end=29, cfr_paragraph="(b)",
+        section_path="p-b", chunk_id="cfr-211.166-v1#p-b#0",
+    )  # fmt: skip
+    other = _chunk("g-x", "plain guidance body")
+    st = ChunkStore.from_rows(docs, [head, para, other], CFG.pit)
+    views = dict(zip(st.chunk_ids, st.index_texts, strict=True))
+    assert views["cfr-211.166-v1#body#0"].startswith("21 CFR 211.166 Stability testing.\n§ 211")
+    assert views["cfr-211.166-v1#p-b#0"].startswith("21 CFR 211.166(b) Stability testing.\n(b)")
+    assert views["g-x#body#0"] == "Stability Testing of Drug Products\nplain guidance body"
+    assert st.texts[st.position["g-x#body#0"]] == "plain guidance body"  # stored text untouched
+
+
+def test_a_cited_section_ranks_by_its_context_header_not_only_its_text() -> None:
+    docs = [
+        _doc("cfr-211.166-v1", source_id="211.166", target_ids=["21 CFR 211.166"]),
+        _doc("cfr-211.68-v1", source_id="211.68", target_ids=["21 CFR 211.68"]),
+    ]
+    heading = "§ 211.166 Stability testing."
+    text = "(a) There shall be a written program"
+    chunks = [
+        _chunk("cfr-211.166-v1", f"{heading}\n{text}"),
+        _chunk("cfr-211.68-v1", "§ 211.68 Equipment.\n(a) There shall be a written program"),
+        *[_chunk("cfr-211.166-v1", f"{text} {i}", i, start=1) for i in range(1, 3)],
+    ]
+    st = ChunkStore.from_rows(docs, chunks, CFG.pit)
+    top = BM25Retriever(st, CFG).search("21 CFR 211.166 written program", on=D, k=1)
+    assert top[0].chunk_id.startswith("cfr-211.166")
+    # without the header the numberless chunks of 211.166 could not be told from 211.68's
+    first = [h.chunk_id for h in BM25Retriever(st, CFG).search("211.166 program 2", on=D, k=1)]
+    assert first == ["cfr-211.166-v1#body#2"]

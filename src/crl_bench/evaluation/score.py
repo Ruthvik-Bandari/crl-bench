@@ -98,6 +98,7 @@ from crl_bench.schemas import (
     ExtractionOutput,
     GoldDeficiency,
     GoldLetter,
+    GoldReference,
     LetterRecord,
     ResolvedReference,
     RunKey,
@@ -526,10 +527,10 @@ def aurc(samples: Sequence[T2Sample]) -> float | None:
 
 # --- T3 ------------------------------------------------------------------------------------
 
-_ICH = re.compile(r"^([EQSM]\d+[A-Z]?)(\(R\d+\))?$")
+ICH_TARGET = re.compile(r"^([EQSM]\d+[A-Z]?)(\(R\d+\))?$")
 
 
-def _split_cfr(target: str) -> tuple[str, str | None] | None:
+def split_cfr(target: str) -> tuple[str, str | None] | None:
     if not target.startswith("21 CFR "):
         return None
     part, _, sec = target[len("21 CFR ") :].partition(".")
@@ -538,12 +539,12 @@ def _split_cfr(target: str) -> tuple[str, str | None] | None:
 
 def targets_match(pred: str, gold: str) -> bool:
     """Document-level match of one predicted and one gold target (see the module docstring)."""
-    pc, gc = _split_cfr(pred), _split_cfr(gold)
+    pc, gc = split_cfr(pred), split_cfr(gold)
     if pc is not None or gc is not None:
         if pc is None or gc is None or pc[0] != gc[0]:
             return False
         return gc[1] is None or pc[1] == gc[1]  # gold part: any section of it; else exact section
-    pi, gi = _ICH.match(pred), _ICH.match(gold)
+    pi, gi = ICH_TARGET.match(pred), ICH_TARGET.match(gold)
     if pi is not None or gi is not None:
         if pi is None or gi is None or pi[1] != gi[1]:
             return False
@@ -552,7 +553,7 @@ def targets_match(pred: str, gold: str) -> bool:
 
 
 def _cfr_sections(targets: Sequence[str] | frozenset[str]) -> frozenset[str]:
-    return frozenset(c[1] for t in targets if (c := _split_cfr(t)) is not None and c[1])
+    return frozenset(c[1] for t in targets if (c := split_cfr(t)) is not None and c[1])
 
 
 def offered_targets(found: Sequence[ResolvedReference]) -> tuple[str, ...]:
@@ -587,6 +588,21 @@ class T3Sample:
     n_refs: int
     n_fabricated_refs: int  # references with a non-empty citation_ids
     n_fabricated_ids: int
+
+
+STATUTE_PREFIXES: Final = ("FD&C Act", "PHS Act")  # statutes are not in the retrieval corpus
+
+
+def counted_gold_references(d: GoldDeficiency) -> list[tuple[GoldReference, list[str]]]:
+    """The gold references that count for retrieval: status resolved or ambiguous (D-016 item 5),
+    each with its corpus targets (statutes dropped); a reference with none is left out."""
+    out: list[tuple[GoldReference, list[str]]] = []
+    for r in d.references:
+        if r.status.value in ("resolved", "ambiguous"):
+            targets = [t for t in r.targets if not t.startswith(STATUTE_PREFIXES)]
+            if targets:
+                out.append((r, targets))
+    return out
 
 
 def gold_targets(d: GoldDeficiency, *, chosen_only: bool = False) -> frozenset[str]:

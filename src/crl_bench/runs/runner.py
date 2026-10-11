@@ -72,7 +72,8 @@ class BatchItem:
     fields: Mapping[str, str]
     # Extra ``RunKey.params`` (RETRIEVAL/ORACLE: corpus_version, retrieval_config_sha256).
     key_params: Mapping[str, str] = field(default_factory=dict)
-    condition: Condition | None = None  # set by ``context_item``; ``run_batch`` checks it
+    # the condition the item was built for; ``run_batch`` requires an exact match
+    condition: Condition = Condition.CLOSED_BOOK
 
 
 DEFICIENCY_FIELD: Final = "deficiency_text"
@@ -90,7 +91,7 @@ def gold_item_id(letter_id: str, idx: int) -> str:
 
 def deficiency_item(item_id: str, quote: str) -> BatchItem:
     """The T2/T3 batch item for one deficiency quote, whichever namespace the id is in."""
-    return BatchItem(item_id, {DEFICIENCY_FIELD: quote})
+    return BatchItem(item_id, {DEFICIENCY_FIELD: quote}, condition=Condition.CLOSED_BOOK)
 
 
 def context_item(bundle: ContextBundle, quote: str, store: ChunkStore) -> BatchItem:
@@ -530,7 +531,7 @@ def run_batch(
             f"are identical copies (temperature={model_cfg.params.temperature}, "
             f"seed={model_cfg.params.seed})"
         )
-    wrong = [i.item_id for i in items if i.condition not in (None, condition)]
+    wrong = [i.item_id for i in items if i.condition is not condition]
     if wrong:
         raise ValueError(f"items built for another condition than {condition.value}: {wrong[:3]}")
     summary = BatchSummary()

@@ -32,7 +32,7 @@ from crl_bench.annotation.sample import sample_path
 from crl_bench.annotation.split import load_split
 from crl_bench.corpus.build import corpus_paths
 from crl_bench.evaluation.agreement import BootstrapCI, cluster_bootstrap, fmt_ci
-from crl_bench.evaluation.score import _ICH, _split_cfr
+from crl_bench.evaluation.score import ICH_TARGET, counted_gold_references, split_cfr
 from crl_bench.retrieval.base import ChunkStore, Encoder, RetrievalError, Retriever
 from crl_bench.retrieval.bm25 import BM25Retriever
 from crl_bench.retrieval.context import build_query, chunks_of_target, config_sha256
@@ -44,6 +44,7 @@ from crl_bench.retrieval.dense import (
     load_dense_index,
 )
 from crl_bench.retrieval.hybrid import HybridRetriever
+from crl_bench.runs.runner import gold_item_id
 from crl_bench.schemas import (
     Category,
     CharSpan,
@@ -59,7 +60,6 @@ from crl_bench.schemas import (
 DEFAULT_EXPORT: Final = "2026-10-05"
 KS: Final = (1, 3, 8, 20)
 BANNER: Final = "DEV — not a headline result"
-_STATUTE_PREFIXES: Final = ("FD&C Act", "PHS Act")
 _COUNTED: Final = ("resolved", "ambiguous")
 _RETRIEVER_ORDER: Final = ("bm25", "dense", "hybrid")
 
@@ -208,13 +208,15 @@ class M1Miss:
 
 
 def target_kind(target: str) -> str:
-    if _split_cfr(target) is not None:
+    if split_cfr(target) is not None:
         return "cfr"
-    return "ich" if _ICH.match(target) else "fda_guidance"
+    return "ich" if ICH_TARGET.match(target) else "fda_guidance"
 
 
-def _corpus_targets(ref: GoldReference) -> list[str]:
-    return [t for t in ref.targets if not t.startswith(_STATUTE_PREFIXES)]
+def _ref_kind(targets: Sequence[str]) -> str:
+    """The kind of a reference's targets; an ambiguous reference spanning kinds is ``mixed``."""
+    kinds = {target_kind(t) for t in targets}
+    return kinds.pop() if len(kinds) == 1 else "mixed"
 
 
 def eval_queries(
@@ -224,12 +226,13 @@ def eval_queries(
     *,
     letters: Sequence[str] | None,
     meta: Mapping[str, LetterMeta],
-    item_tag: str = "d",
+    item_tag: str = "g",
 ) -> list[EvalQuery]:
     """One query per readable gold deficiency that has a resolved or ambiguous corpus reference.
 
     ``eligible`` says whether some gold chunk exists on the letter date. Ordered by letter id,
-    then deficiency index. ``item_tag`` is ``d`` for gold items (``<letter>#d<i>``).
+    then deficiency index. Item ids: gold ``<letter>#g<i>`` (``runner.gold_item_id``, ``i`` is
+    1-based), silver ``<letter>#s<i>`` (``item_tag="s"``).
     """
     if corpus.pit != cfg.pit:
         raise RetrievalEvalError("the chunk store's PIT settings differ from the config's")
@@ -265,13 +268,10 @@ def eval_queries(
                 continue
             refs: list[EvalRef] = []
             unavailable: list[Unavailable] = []
-            for r in d.references:
-                targets = _corpus_targets(r)
-                if r.status.value not in _COUNTED or not targets:
-                    continue
+            for r, targets in counted_gold_references(d):
                 every = frozenset().union(*(of_target(t) for t in targets))
                 chunks = every & cand
-                kind = target_kind(targets[0])
+                kind = _ref_kind(targets)
                 refs.append(
                     EvalRef(r.source, kind, tuple(targets), chunks, chunks & strict, bool(every))
                 )
@@ -282,7 +282,11 @@ def eval_queries(
             query = build_query(d.quote)
             out.append(
                 EvalQuery(
-                    item_id=f"{gold.letter_id}#{item_tag}{idx}",
+                    item_id=(
+                        gold_item_id(gold.letter_id, idx + 1)
+                        if item_tag == "g"
+                        else f"{gold.letter_id}#{item_tag}{idx + 1}"
+                    ),
                     letter_id=gold.letter_id,
                     family_id=info.family_id,
                     on=info.on,
@@ -527,6 +531,7 @@ class M1Result:
     ranks: Mapping[str, int | None]  # item id -> first gold rank (top 20)
     k: int
     threshold: int
+    gold_letters: int | None = None  # pilot letters that have dev gold (None: not partial)
 
     @property
     def hits(self) -> int:
@@ -540,7 +545,10 @@ class M1Result:
 
     @property
     def line(self) -> str:
-        return gate(self.hits, len(self.queries), self.threshold, self.k)
+        line = gate(self.hits, len(self.queries), self.threshold, self.k)
+        if self.gold_letters is not None and self.gold_letters < len(self.queries):
+            line += f" (partial gold: {self.gold_letters}/{len(self.queries)} letters)"
+        return line
 
 
 def not_evaluated_line(n_pilot: int) -> str:
@@ -554,6 +562,7 @@ def not_evaluated_line(n_pilot: int) -> str:
 class PitExclusions:
     by_kind: dict[str, dict[str, int]]  # kind -> {pit_unavailable | not_in_corpus: count}
     ids: tuple[tuple[str, str, str], ...]  # (item id, gold target(s), reason)
+    strict_dropped: int = 0  # eligible queries the strict-PIT row drops (all gold post-dates D)
 
 
 def pit_exclusions(queries: Sequence[EvalQuery]) -> PitExclusions:
@@ -565,7 +574,9 @@ def pit_exclusions(queries: Sequence[EvalQuery]) -> PitExclusions:
             counts[u.kind][reason] += 1
             ids.append((q.item_id, u.target, reason))
     return PitExclusions(
-        {k: dict(sorted(v.items())) for k, v in sorted(counts.items())}, tuple(sorted(ids))
+        {k: dict(sorted(v.items())) for k, v in sorted(counts.items())},
+        tuple(sorted(ids)),
+        sum(1 for q in queries if q.eligible and not q.strict_gold_chunks),
     )
 
 
@@ -706,6 +717,11 @@ def render_report(
         out += [f"| {i} | {t} | {r} |" for i, t, r in pit.ids]
     else:
         out.append("None.")
+    out += [
+        "",
+        f"Strict-PIT row: {pit.strict_dropped} eligible queries dropped (every gold chunk is "
+        "guidance issued after the letter date).",
+    ]
     return "\n".join(out) + "\n"
 
 
@@ -855,6 +871,7 @@ def run_evaluation(
             {r.item_id: r.first_rank for r in got.ranks},
             cfg.m1.k,
             cfg.m1.threshold,
+            None if gold_letter_ids is None else len(set(pilot) & set(gold_letter_ids)),
         )
         status = None
     pit = pit_exclusions(queries)

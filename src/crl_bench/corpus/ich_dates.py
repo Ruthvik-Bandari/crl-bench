@@ -18,6 +18,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from crl_bench.corpus.config import UniqueKeyLoader
+
 
 class IchDatesError(ValueError):
     pass
@@ -41,9 +43,10 @@ class IchChains(BaseModel):
 
 def _load(path: Path) -> Any:
     try:
-        return yaml.safe_load(path.read_text("utf-8"))
+        return yaml.load(path.read_text("utf-8"), Loader=UniqueKeyLoader)  # noqa: S506 - SafeLoader
     except yaml.YAMLError as exc:
-        raise IchDatesError(f"{path}: invalid YAML") from exc
+        problem = getattr(exc, "problem", None) or "invalid YAML"
+        raise IchDatesError(f"{path}: {problem}") from exc
 
 
 def load_ich_dates(path: Path) -> dict[str, IchDate]:

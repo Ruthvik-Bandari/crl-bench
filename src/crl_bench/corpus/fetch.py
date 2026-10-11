@@ -17,7 +17,7 @@ import time
 import urllib.error
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import IO, Literal, cast
@@ -371,6 +371,7 @@ class _Frozen:
     shas: dict[str, str]  # doc_id -> pinned sha256
     gaps: dict[str, str]  # doc_id -> why (permanent gaps are not requested again)
     ids: frozenset[str]
+    rows: dict[str, SourceRow] = field(default_factory=dict)
 
 
 def _load_frozen(manifest_dir: Path, version: str) -> _Frozen:
@@ -387,7 +388,26 @@ def _load_frozen(manifest_dir: Path, version: str) -> _Frozen:
         {r.doc_id: r.sha256 for r in rows if r.sha256},
         {r.doc_id: r.detail or "" for r in rows if r.status == "missing"},
         frozenset(r.doc_id for r in rows),
+        {r.doc_id: r for r in rows},
     )
+
+
+def _drifted(doc: DocSelection, row: SourceRow) -> list[str]:
+    """The fields in which a selected document differs from its frozen row."""
+    pairs = {
+        "version": (doc.version, row.version),
+        "url": (doc.url, row.url),
+        "valid_from": (doc.valid_from, row.valid_from),
+        "valid_to": (doc.valid_to, row.valid_to),
+    }
+    out = [name for name, (a, b) in pairs.items() if a != b]
+    if (
+        doc.expected_sha256 is not None
+        and row.sha256 is not None
+        and doc.expected_sha256 != row.sha256
+    ):
+        out.append("expected_sha256")
+    return out
 
 
 def _read_ledger(path: Path) -> dict[str, str]:
@@ -449,6 +469,17 @@ def fetch_corpus(
     if frozen_meta is not None and not refreeze:
         chosen = {d.doc_id for d in selection}
         absent, dropped = sorted(chosen - frozen.ids), sorted(frozen.ids - chosen)
+        changed = sorted(
+            f"{d.doc_id} ({', '.join(f)})"
+            for d in selection
+            if d.doc_id in frozen.rows and (f := _drifted(d, frozen.rows[d.doc_id]))
+        )
+        if changed:
+            raise SnapshotError(
+                f"the selection changes {len(changed)} documents of the frozen "
+                f"corpus-sources-{version} manifest, e.g. {changed[:3]}; nothing was fetched. "
+                "Re-freeze deliberately with --refreeze"
+            )
         if absent or dropped:
             raise SnapshotError(
                 f"the selection differs from the frozen corpus-sources-{version} manifest "
@@ -467,6 +498,7 @@ def fetch_corpus(
     rows: list[SourceRow] = []
     fetched = reused = transient = streak = 0
     stopped = False
+    # ``streak`` counts consecutive retryable failures; only a successful request resets it
 
     for n, doc in enumerate(selection, 1):
         pinned = doc.expected_sha256 or frozen.shas.get(doc.doc_id)
@@ -488,6 +520,8 @@ def fetch_corpus(
                 if pinned is not None and sha != pinned:
                     raise ShaMismatchError(f"{doc.url}: sha256 {sha} != expected {pinned}")
                 reused, fetched = reused + cached, fetched + (not cached)
+                if not cached:  # a request was made and succeeded
+                    streak = 0
             else:
                 dest = _pdf_path(raw_dir, doc)
                 local = sha256_file(dest) if dest.is_file() else None
@@ -498,6 +532,7 @@ def fetch_corpus(
                     got = download(doc.url, dest, expected_sha256=pinned, opener=pdf_opener)
                     sha, size = got.sha256, got.size
                     fetched += 1
+                    streak = 0
                     ledger_path.parent.mkdir(parents=True, exist_ok=True)
                     with ledger_path.open("a", encoding="utf-8") as fh:
                         fh.write(json.dumps({"doc_id": doc.doc_id, "sha256": sha}) + "\n")
@@ -508,11 +543,9 @@ def fetch_corpus(
                 status, detail = "missing", f"transient: {exc}"
                 transient, streak = transient + 1, streak + 1
             else:
-                status, detail, streak = "missing", str(exc), 0
+                status, detail = "missing", str(exc)
         except DownloadError as exc:
-            status, detail, streak = "missing", str(exc), 0
-        else:
-            streak = 0
+            status, detail = "missing", str(exc)
         rows.append(
             SourceRow(
                 doc_id=doc.doc_id,

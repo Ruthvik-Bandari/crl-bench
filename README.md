@@ -35,7 +35,8 @@ uv run crl-bench corpus fetch          # retrieval corpus sources, sha-pinned (a
 uv run crl-bench corpus build          # chunk offline (about 35 s) and freeze the manifests
 uv run crl-bench corpus verify         # re-hash local chunk text against the committed manifest
 uv run --extra dense crl-bench retrieval index   # BGE-M3 embeddings (about 38 min on Apple-silicon MPS)
-uv run crl-bench retrieval eval --retrievers bm25 --letters pilot --out reports/retrieval-m1-v1.md
+# maintainer only, after dev gold exists (it reads dev letters and gold; Anish does not run it)
+uv run crl-bench retrieval eval --retrievers bm25 --letters pilot --out /tmp/retrieval-m1-bm25.md
 ```
 
 The retrieval corpus, indexes and the Anish runbook are in [`docs/RETRIEVAL.md`](docs/RETRIEVAL.md);

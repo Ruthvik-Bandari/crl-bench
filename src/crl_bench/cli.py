@@ -732,6 +732,10 @@ def retrieval_eval(
             raise RetrievalEvalError("--silver runs on the pilot letters only: add --letters pilot")
         if gold is not None and dev_gold is not None:
             raise RetrievalEvalError("give exactly one of --gold and --dev-gold")
+        if silver and out is not None and out.name.startswith("retrieval-m1"):
+            raise RetrievalEvalError(
+                "a silver report must not use a retrieval-m1* file name (that name is the gate's)"
+            )
         names = [n.strip() for n in retrievers.split(",") if n.strip()]
         pilot = pilot_letters(manifest_dir, export)
         guard_dev_letters(pilot, manifest_dir, export)  # before any corpus or index work
@@ -746,6 +750,8 @@ def retrieval_eval(
                 export=export,
                 gold_dir=gold_dir,
             )
+        if not silver and not golds and (gold is not None or dev_gold is not None):
+            raise RetrievalEvalError("the explicit gold source yields 0 dev letters")
         if not silver and not golds:
             line = not_evaluated_line(len(pilot))
             ctx = report_context(
@@ -774,7 +780,11 @@ def retrieval_eval(
             label = "SILVER: letter-cited resolved references of the pilot letters (not gold)"
         else:
             queries = eval_queries(golds, store, cfg, letters=wanted, meta=meta)
-            label = f"dev gold version {gold}" if gold else f"dev gold file {dev_gold.name}"  # type: ignore[union-attr]
+            label = (
+                f"dev gold version {gold}"
+                if gold
+                else f"dev gold file {dev_gold.name if dev_gold else '?'}"
+            )
         ctx = report_context(
             cfg, cfg_sha, manifest_dir=manifest_dir, version=corpus, gold_label=label,
             silver=silver, r=built,

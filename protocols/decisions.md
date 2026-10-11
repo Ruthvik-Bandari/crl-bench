@@ -664,7 +664,7 @@ The runbook is `docs/RETRIEVAL.md`.
      [progress.md, Task 2 re-review].
    - ICH: all 84 verified revisions are kept (ruling R5). `valid_from` comes from the committed
      `data/catalogs/ich-dates.yaml` (step-4 or adoption date, each with its source and PDF page;
-     month-only dates use the last day of the month; Step 2 drafts are eligible from their Step 2
+     month-only dates use the last day of the month, and S6(R1) (history table 12 June 2011) follows the same month-ish rule: 2011-06-30, a deliberate re-freeze of the sources and docs manifests and the corpus meta that leaves the chunk manifest and the embeddings untouched; Step 2 drafts are eligible from their Step 2
      date); `valid_to` of an older revision is the next revision's date in `data/catalogs/ich-chains.yaml`
      (E6(R2)→E6(R3), M7(R1)→M7(R2), Q2(R1)→Q2(R2), Q3C(R8)→Q3C(R9), Q3D(R1)→Q3D(R2), Q5A(R1)→Q5A(R2));
      addenda E9(R1) and E11(R1) supersede nothing. Exactly one revision per chain is eligible on any date.
@@ -683,7 +683,7 @@ The runbook is `docs/RETRIEVAL.md`.
    Tesseract; `corpus ocr --refresh` regenerates it deliberately. The PI may revisit this exception.
    A release may publish embeddings plus manifests only (the vectors are derived from public-domain
    and ICH-acknowledged text); whether to publish is the PI's decision and nothing is published yet.
-3. **Point-in-time rule (PIT; PI may revisit the strict CFR clamp).** Retrieval ranks only the chunks
+3. **Point-in-time rule (PIT; PI may revisit the CFR clamp, R3).** Retrieval ranks only the chunks
    eligible on the letter date D: PIT is a pre-filter, never a post-filter, so top-k always holds k
    eligible chunks.
    - eCFR: `valid_from` is the version date, `valid_to` the next version's date (or the removal date);
@@ -707,14 +707,15 @@ The runbook is `docs/RETRIEVAL.md`.
    are joined by a blank line. Sections start at numbered, roman or lettered headings and all-caps lines;
    titled or page-numbered table-of-contents regions are not chunked. Whole paragraphs are packed greedily to at most
    400 approximate tokens (ceil(chars/4)); a longer paragraph splits at sentences, then by hard cut; no overlap; a
-   short tail borrows units from the previous chunk of the section so none exceeds 400 (5,090 chunks under 40
-   tokens remained after round 2, 8%) [t3]. CFR: one chunk per top-level paragraph with its sub-paragraphs,
+   short tail borrows units from the previous chunk of the section so none exceeds 400 (the build's `below-min chunks`
+   statistic, measured on the committed manifest: **5,127 of 63,760 chunks (8.0%) are under 40 approximate tokens**, 4,558 of them outside CFR,
+   and 4,107 of the 5,127 are indexable; replacing the 5,090 quoted after round 2) [`corpus build` output, recounted from the chunk manifest]. CFR: one chunk per top-level paragraph with its sub-paragraphs,
    sequence-aware so `(c)`→`(i)` and `(h)`→`(i)` are labelled correctly (0 mislabelled sections in the recount of round 2).
    Running headers and footers (a line repeated on at least 50% of pages) stay in the text but out of chunks. Ids are
    `doc#section#chunk` with a deterministic `-2` suffix on collisions and a final uniqueness assertion. Every chunk is a
    verbatim slice: `sha256(text[start:end]) == text_sha256`. `corpus verify` re-hashes the local text against the
    committed manifest (clean on this machine: 1,713 documents, 63,760 chunks; 1.9 s). Changing the chunker bumps
-   `chunker_version` and the corpus version. **Index view:** `index_text` strips draft margin line numbers only in documents
+   `chunker_version` and the corpus version. **Index view:** `index_text` (view version `index-2`, ruling R7, item 15) strips draft margin line numbers only in documents
    flagged `line_numbered` (278 documents; at least 45% of lines start with a number, plus a step-ratio test) and applies NFKC; chunk text and offsets
    are untouched. **Known limitation:** a partially line-numbered document is not flagged at document level, so some margin numbers
    stay in its index text. Chunks are non-indexable when they are too short, boilerplate (identical text in at least 5 document families;
@@ -726,7 +727,8 @@ The runbook is `docs/RETRIEVAL.md`.
    avgdl are computed over the full indexable corpus, not the PIT-eligible subset** (accepted; PIT masks scores only).
    Identical index texts collapse only when the documents cite the same targets: key = (document `target_ids`, sha of
    `index_text`), applied after eligibility, keeping the lowest chunk id: 62,476 indexable chunks form 61,433 such groups
-   (60,638 by text alone, which hid 738 eligible chunks on 2022-06-01 against 137 after the fix) [t4 fix round 1]. BM25 drops
+   (before R7 only 60,638 by text alone, which hid 738 eligible chunks on 2022-06-01 against 137 after the fix [t4 fix round 1]; since R7 puts the
+   document context in front of the text, identical text in different documents is already distinct, and text alone also gives 61,433 groups). BM25 drops
    zero-score chunks, so it can return fewer than k hits.
 6. **Dense encoder.** `BAAI/bge-m3` through sentence-transformers 6.1.0 (FlagEmbedding is not used: it pulls datasets,
    accelerate, peft, ir-datasets and sentencepiece; BUILD_PLAN §1 is amended). Dense head only, CLS pooling, L2-normalized, 1024-d,
@@ -734,9 +736,10 @@ The runbook is `docs/RETRIEVAL.md`.
    `pytorch_model.bin` (2,271 MB; the repo ships no safetensors) is checked against sha256
    `b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38` before it is loaded, and loaded with torch `weights_only`
    loading (ruling R4; torch ≥ 2.6 is asserted). `retrieval index` writes `embeddings.npy`
-   (62,476 × 1024 float32, 255,901,824 bytes, sha256 `39da7ac9046c22c24264ec55ff8eb2c3adc779755ac56d06feba7acef0213114`) and the
-   committed index meta. `load_dense_index` refuses a mismatch of chunk manifest sha, chunk-id sha, model, revision, weights sha, max_seq_length,
-   dtype or shape; a library-version difference only warns [`index.meta`, t4]. Ranking is exact cosine over the same PIT mask.
+   (62,476 × 1024 float32, 255,901,824 bytes, sha256 `e5da2bdd4f01f748f5a7d495b7b1f27cc61875ac8d08510ba181cfc806020648`, recomputed for the R7 index view; `index_texts_sha256`
+   `49a7fddaeb338ec5484f9e050e81a2b5d6c48f4471861c10c165fb68302b668f`; the earlier vectors, sha `39da7ac9…`, were built on the plain view) and the
+   committed index meta. `load_dense_index` refuses a mismatch of chunk manifest sha, chunk-id sha, index-texts sha (the exact embedded view), model and
+   revision (config and encoder), weights sha, max_seq_length, dtype or shape; a library-version difference only warns [`index.meta`, t4]. Ranking is exact cosine over the same PIT mask.
 7. **Hybrid and rerank (PI may revisit after M1).** Reciprocal rank fusion of the BM25 top-100 and dense top-100: `sum 1/(60 + rank)`,
    `hybrid.depth` 100, `rrf_k` 60, ties by chunk id. **Rerank is off** (`rerank.enabled: false`;
    `BAAI/bge-reranker-v2-m3`, Apache-2.0, is not downloaded and its revision and weight sha are unset in the config).
@@ -754,8 +757,15 @@ The runbook is `docs/RETRIEVAL.md`.
    break the frame). `retrieval_config_sha256` in the run key covers the context-relevant config sections only.
 9. **Query rule (PI may revisit).** The query is the deficiency quote (the gold quote for `#g` items, the model quote for `#d`
    items) with page furniture, FOIA redaction markers and `Reference ID: N` footers removed and whitespace collapsed. No LLM
-   query rewriting. **Queries keep literal citations** ("21 CFR 211.166"), and chunk ids reveal document identity, so BM25 retrieves
-   a named regulation trivially: **M1 and H3 must be, and are, reported separately for `named_in_letter` and `annotator_chosen` gold.**
+   query rewriting. **Queries keep literal citations** ("21 CFR 211.166"). Measured result of ruling R7 (item 15), on the review's query
+   "The application lacks adequate stability data under 21 CFR 211.166 and 314.50 for the drug product container closure" dated 2020-01-01
+   [final-fix report, `rank211.py`]: before R7 the chunk text did not carry its own section number, so the first chunk of 21 CFR 211.166 ranked
+   **153** (BM25), **137** (dense) and **164** (hybrid); with the document-context header it ranks **3**, **41** and **7**. On the 20 `PROBE_QUERIES` the dense
+   top-8 (all chunks, no date) of the old and the new embeddings share on average **4.2 of 8** chunks (min 2, max 8; per probe 5, 5, 2, 3, 4, 3, 4, 3, 5, 5, 2, 8, 3, 2, 4, 6, 6, 4, 4, 6): the
+   header moves the dense ranking a lot, so old embeddings must not be reused. A literal citation now helps the lexical side, so **M1 and H3 must be, and are,
+   reported separately for `named_in_letter` and `annotator_chosen` gold.** Silver diagnostic, all-gold recall (4 queries, 3 families, so a pipeline check and not a
+   result), old to new: BM25 recall@8 0.25 to 0.50 and MRR@20 0.104 to 0.312; dense recall@8 0.50 to 0.50 and MRR@20 0.098 to 0.375; hybrid recall@8 0.25 to 0.50 and MRR@20 0.096 to 0.161
+   (`reports/retrieval-silver-v1.md`; by kind, CFR recall@8 BM25 0.00 to 0.33, dense 0.33 to 0.33, hybrid 0.00 to 0.33).
 10. **M1 gold passage and query set.** A retrieved chunk is a gold passage when one of its document's `target_ids` matches a gold target of the
     deficiency under `score.targets_match` (D-016 item 5 hierarchy: a section matches a gold part; ICH at code level when either side lacks the revision;
     a guidance target needs the exact document; statute targets are not in the corpus and are ignored; only resolved or ambiguous gold references count).
@@ -783,15 +793,25 @@ The runbook is `docs/RETRIEVAL.md`.
     - `corpus fetch`: 37 min 41 s wall, 1,580 requests, 395 MB fetched on that run (398,928,481 bytes on disk after the ICH refreeze), 123 files reused; the rerun makes 0 requests.
     - `corpus build`: 34.5 s with Tesseract absent from PATH (offline).
     - BM25: store load and verify 3.2 s, index build 4.4 s, about 5 to 7 ms per query; about 1.45 GB peak RSS with the store.
-    - **Dense embedding of 62,476 chunks: 2,290.9 s (38.2 min) on MPS, 27.27 chunks/s**, fp32. Check sample of 358 chunks:
-      min cosine 1.000000, top-8 overlap 8.00 of 8 on 20 probe queries (same machine). CPU-only and HPC-GPU times were not measured.
+    - **Dense embedding of 62,476 chunks, R7 view: 2,498.2 s (41.6 min) of encode time on MPS, 25.01 chunks/s**, fp32 (the earlier plain-view build: 2,290.9 s, 27.27 chunks/s). The run
+      was interrupted once at a shard boundary and resumed, which is why the meta sums the shard times of two sessions; the interruption cost at most one shard of recompute.
+      Check sample of 359 chunks on the new index: min cosine 1.000000, top-8 overlap 8.00 of 8 (min 8) on 20 probe queries (same machine).
+      CPU-only and HPC-GPU times were not measured.
 13. **M1 result: NOT EVALUATED (no dev gold for the 10 pilot letters)** [`reports/retrieval-m1-v1.md`]. No dev gold exists on disk, so no gate figure is
     reported; this blocks the Week 2 gate, not the merge. A separate **silver diagnostic** (`--silver`, `reports/retrieval-silver-v1.md`: queries are the
-    pre-segmenter regions of the pilot letters, "gold" is the resolved letter-cited references inside them; 4 eligible queries, 3 families) exists to exercise the
+    pre-segmenter regions of the pilot letters, "gold" is the resolved letter-cited references inside them; 4 eligible queries, 3 families; its figures before and after R7 are in item 9) exists to exercise the
     pipeline. It is labelled, has no gate line, uses no human labels, and is never M1.
 14. **PI may revisit** (decision-log numbering of the plan): (1) the `full` profile and its cost; (2) the licensing and release policy, including the committed OCR text;
-    (3) the strict CFR clamp, which is currently a clamp (R3), and the guidance no-filter rule (R2); (5) hybrid fusion and enabling the reranker after M1; (6) K = 8 and
+    (3) the CFR clamp (R3) and the guidance no-filter rule (R2); (5) hybrid fusion and enabling the reranker after M1; (6) K = 8 and
     the 400-token budget; (7) the query rule.
+15. **Document-context prefix in the index view (ruling R7, final review).** A chunk's text rarely names its own document: a CFR paragraph says
+    "(a) There shall be a written testing program" and not "21 CFR 211.166", so a query that cites the section matched the wrong chunks. `index_text` now puts a
+    one-line header in front of every chunk, built deterministically from the docs manifest and the chunk's own fields (`INDEX_VIEW_VERSION = "index-2"`):
+    CFR `21 CFR <section><top paragraph, if any> <section heading>` (the heading is the eCFR section name, the first line of the section's first chunk), ICH
+    `ICH <code>`, guidance the title cut at 200 characters. Only the retrieval and index view changes: stored text, offsets, chunk ids, the chunk manifest and the
+    prompts stay verbatim (the chunk manifest sha256 is unchanged, `skip_reason` and boilerplate still judge the plain text). BM25 is rebuilt at load and the dense
+    embeddings were recomputed (item 6); `DenseIndexMeta` pins `index_texts_sha256`, so a different view cannot be loaded against old vectors. The measured effect
+    is in item 9. Pilot closed-book outputs are unchanged: `pilot --offline` for T1 prompts v1 and v2 makes 0 calls and changes no file.
 
 **Open items** (known, deliberately not done in PR 6):
 - `crl-bench retrieval contexts` (writing RETRIEVAL/ORACLE bundles to `data/manifests/contexts-*.jsonl`) is not implemented; `write_contexts` and the context builders exist

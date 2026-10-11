@@ -31,18 +31,18 @@ from crl_bench.corpus.chunk import (
     chunk_document_ex,
 )
 from crl_bench.corpus.fetch import SourceRow, SourcesMeta, source_file, sources_paths
+from crl_bench.corpus.ocr import OcrStore
 from crl_bench.corpus.text import (
     DocText,
     TextExtractionError,
     cfr_document_text,
+    doc_from_pages,
     document_text,
     ich_step4_date,
-    ocr_document_text,
 )
-from crl_bench.extract.pages import OcrEngine
 from crl_bench.hashing import sha256_bytes, sha256_text
 from crl_bench.ingest.snapshot import SnapshotError, guard_frozen, to_jsonl
-from crl_bench.io import atomic_write_bytes, atomic_write_text
+from crl_bench.io import atomic_write_bytes, atomic_write_text, gzip_canonical
 from crl_bench.schemas import (
     Chunk,
     ChunkingSection,
@@ -57,7 +57,7 @@ EXTRACTOR_PDF = "pypdfium2-textlayer-1"
 EXTRACTOR_CFR = "ecfr-xml-1"
 EXTRACTOR_NONE = "none-removed"
 EXTRACTOR_OCR = "pypdfium2-ocr-1"
-BOILERPLATE_DOCS = 5  # a passage repeated in this many documents is boilerplate
+BOILERPLATE_DOCS = 5  # a passage repeated in this many document families is boilerplate
 EMPTY_SHA = sha256_bytes(b"")
 _VALID_FROM_SOURCE: dict[str, ValidFromSource] = {
     "cfr": "ecfr_version",
@@ -130,9 +130,9 @@ def load_sources(manifest_dir: Path, version: str) -> tuple[list[SourceRow], Sou
 
 
 def _doc_text(
-    row: SourceRow, data: bytes, ocr: OcrEngine | None
+    row: SourceRow, data: bytes, ocr: OcrStore | None
 ) -> tuple[DocText, str | None, bool]:
-    """Text of one source, why none came out (if so), and whether OCR produced it."""
+    """Text of one source, why none came out (if so), and whether committed OCR text was used."""
     if row.kind == "cfr":
         section = parse_section(section_xml=data, as_of=date.fromisoformat(row.version))
         return cfr_document_text(section), None, False  # a reserved section keeps its heading
@@ -142,19 +142,22 @@ def _doc_text(
         return DocText(text=""), f"pdf_error: {exc}", False
     if doc.text.strip():
         return doc, None, False
-    if ocr is not None:
-        try:
-            scanned = ocr_document_text(data, ocr)
-        except TextExtractionError as exc:
-            return doc, f"ocr_error: {exc}", False
+    pages = ocr.pages(row.sha256 or "") if ocr is not None else None
+    if pages is not None:
+        scanned = doc_from_pages(pages)
         if scanned.text.strip():
             return scanned, None, True
-        return doc, "empty text layer and OCR found no text", False
-    return doc, "empty text layer (scanned or image-only; OCR not run)", False
+        return doc, "empty text layer and the committed OCR text is empty", False
+    return doc, "empty text layer (scanned) and no committed OCR text; run corpus ocr", False
 
 
 def _corpus_doc(
-    row: SourceRow, title: str, doc: DocText, chunk_count: int, extractor: str
+    row: SourceRow,
+    title: str,
+    doc: DocText,
+    chunk_count: int,
+    extractor: str,
+    line_numbered: bool = False,
 ) -> CorpusDoc:
     kind: CorpusKind = row.kind
     removed = row.status == "removed"
@@ -181,6 +184,7 @@ def _corpus_doc(
         text_sha256=sha256_text(doc.text),
         chunk_count=chunk_count,
         extractor=EXTRACTOR_NONE if removed else extractor,
+        line_numbered=line_numbered,
     )
 
 
@@ -196,7 +200,7 @@ def build_corpus(
     profile: CorpusProfile = "full",
     config_sha256: str,
     inputs_sha256: Mapping[str, str],
-    ocr: OcrEngine | None = None,
+    ocr: OcrStore | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> BuildResult:
     """Build every ``ok`` source into docs and chunks, then freeze (or verify) the manifests."""
@@ -206,6 +210,7 @@ def build_corpus(
     stats = BuildStats()
     docs: list[CorpusDoc] = []
     entries: list[tuple[Chunk, str, str]] = []  # (chunk, text, kind)
+    info: dict[str, tuple[str, bool]] = {}  # doc_id -> (family, line_numbered)
     for n, row in enumerate(sorted(rows, key=lambda r: r.doc_id), 1):
         if row.status == "missing":
             stats.missing.append(f"{row.doc_id}: {row.detail or ''}")
@@ -227,7 +232,7 @@ def build_corpus(
         result = chunk_document_ex(row.doc_id, doc, row.kind, chunking)
         extractor = EXTRACTOR_CFR if row.kind == "cfr" else EXTRACTOR_PDF
         if ocred and ocr is not None:
-            extractor = f"{EXTRACTOR_OCR}+{ocr.name}"
+            extractor = f"{EXTRACTOR_OCR}+{ocr.meta.engine}"
             stats.ocr_recovered.append(row.doc_id)
             stats.ocr_pages += len(doc.page_spans)
         if why is not None:
@@ -249,7 +254,10 @@ def build_corpus(
             ] += 1
         entries += [(c, t, row.kind) for c, t in result.chunks]
         stats.docs_by_kind[row.kind] += 1
-        docs.append(_corpus_doc(row, title, doc, len(result.chunks), extractor))
+        docs.append(
+            _corpus_doc(row, title, doc, len(result.chunks), extractor, result.line_numbered)
+        )
+        info[row.doc_id] = (_family(row), result.line_numbered)
         atomic_write_text(
             out_dir / "docs" / f"{row.doc_id}.json",
             StoredDoc(doc_id=row.doc_id, **doc.model_dump()).model_dump_json() + "\n",
@@ -257,7 +265,7 @@ def build_corpus(
         if progress and n % 100 == 0:
             progress(f"{n}/{len(rows)} documents, {len(entries)} chunks")
 
-    entries = _mark_boilerplate(entries)
+    entries = _mark_boilerplate(entries, info)
     ids = [c.chunk_id for c, _, _ in entries]
     if len(set(ids)) != len(ids):
         dup = sorted({i for i in ids if ids.count(i) > 1})
@@ -292,14 +300,9 @@ def build_corpus(
     )
     atomic_write_text(out_dir / "chunks.jsonl", "".join(x + "\n" for x in local_lines))
     atomic_write_text(docs_path, docs_text)
-    atomic_write_bytes(chunks_path, gzip_canonical(chunks_text))
+    atomic_write_bytes(chunks_path, gzip_canonical(chunks_text.encode("utf-8")))
     atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
     return BuildResult(meta, stats, docs_path, chunks_path, meta_path)
-
-
-def gzip_canonical(text: str) -> bytes:
-    """Deterministic gzip: fixed level, no mtime, no file name."""
-    return gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0)
 
 
 def chunking_sha256(cfg: ChunkingSection) -> str:
@@ -307,18 +310,32 @@ def chunking_sha256(cfg: ChunkingSection) -> str:
     return sha256_text(json.dumps(cfg.model_dump(), sort_keys=True, separators=(",", ":")))
 
 
+def _family(row: SourceRow) -> str:
+    """The document family: a CFR section, an ICH guideline (all revisions), or a guidance."""
+    if row.kind == "ich":
+        return f"ich:{row.source_id.split('(')[0]}"
+    return f"{row.kind}:{row.source_id}"
+
+
 def _mark_boilerplate(
-    entries: list[tuple[Chunk, str, str]],
+    entries: list[tuple[Chunk, str, str]], info: Mapping[str, tuple[str, bool]]
 ) -> list[tuple[Chunk, str, str]]:
-    """Chunks whose normalized text appears in ``BOILERPLATE_DOCS`` or more documents."""
-    docs_of: dict[str, set[str]] = {}
-    keys = [boilerplate_key(t) if c.indexable else "" for c, t, _ in entries]
+    """Mark text repeated across ``BOILERPLATE_DOCS`` or more document families.
+
+    Versions of one eCFR section (or revisions of one ICH guideline) repeat their text by
+    construction, so families are counted, not documents, and eCFR is never boilerplate.
+    """
+    families: dict[str, set[str]] = {}
+    keys = [
+        boilerplate_key(t, line_numbered=info[c.doc_id][1]) if c.indexable and kind != "cfr" else ""
+        for c, t, kind in entries
+    ]
     for (c, _, _), key in zip(entries, keys, strict=True):
         if key:
-            docs_of.setdefault(key, set()).add(c.doc_id)
+            families.setdefault(key, set()).add(info[c.doc_id][0])
     return [
         (c.model_copy(update={"indexable": False, "skip_reason": "boilerplate"}), t, k)
-        if key and len(docs_of[key]) >= BOILERPLATE_DOCS
+        if key and len(families[key]) >= BOILERPLATE_DOCS
         else (c, t, k)
         for (c, t, k), key in zip(entries, keys, strict=True)
     ]

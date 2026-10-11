@@ -17,6 +17,8 @@ htmlcov/
 data/*
 !data/manifests/
 !data/catalogs/
+# Pinned OCR text of scanned FDA guidance (US Government work, public domain)
+!data/corpus-inputs/
 # Text-free scored pilot fixtures (no letter text, no model prose)
 !data/fixtures/
 # Gold is committed only at the freeze (force-added); see data/gold/README.md

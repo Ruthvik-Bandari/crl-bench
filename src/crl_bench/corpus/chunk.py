@@ -24,6 +24,7 @@ ordinals, never heading text; a repeated path gets ``-2``, ``-3``, ... determini
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass
@@ -42,16 +43,14 @@ _MAX_HEADING_CHARS = 120
 _MAX_HEADING_WORDS = 20
 _HEADING = re.compile(r"^(?P<num>[IVXLC]+|[A-Z]|\d+(?:\.\d+)*)(?P<dot>\.?)\s+(?P<rest>[A-Z].*)$")
 _MARGIN_ANY = re.compile(r"^\d{1,4}(?:\s|$)")
+_LEADING_NUMBER = re.compile(r"^\d{1,4}(?=\s|$)")
 _MARGIN = re.compile(r"^\d{1,4}\s+(?P<rest>\S.*)$")
 _MAX_LIST_WORDS = 12
 _MIN_WORDS = 4
-_MIN_MARGIN_LINES = 4
 _MIN_TOKENS = 40
 _MAX_FURNITURE_WORDS = 15
 _MAX_TOC_WORDS = 12
-_MARGIN_SHARE = (
-    0.3  # a document is "line-numbered" when this share of its lines starts with a number
-)
+_MARGIN_SHARE = 0.6  # a "line-numbered" document: this share of lines starts with a number
 _PROSE_WORDS = frozenset(
     {"should", "shall", "must", "may", "will", "is", "are", "can", "could", "would"}
     | {"does", "do", "has", "have", "was", "were"}
@@ -155,11 +154,22 @@ def _classify(line: str, *, margin: bool = False) -> _Head | None:
     return _classify_bare(line)
 
 
+def is_line_numbered(text: str) -> bool:
+    """A draft whose every line carries a margin line number (consecutive 1-4 digit numbers).
+
+    At least ``_MARGIN_SHARE`` of the lines start with a number and most of those continue the
+    previous one by exactly one, which a table of data rows does not do.
+    """
+    return _line_numbered(text, _lines(text))
+
+
 def _line_numbered(text: str, lines: list[_Line]) -> bool:
-    """A draft whose lines carry margin line numbers (a share of lines starts with 1-4 digits)."""
-    live = [ln for ln in lines if not _blank(ln)]
-    numbered = sum(1 for ln in live if _MARGIN_ANY.match(text[ln.s : ln.e]))
-    return len(live) >= 10 and numbered >= _MARGIN_SHARE * len(live)
+    live = [text[ln.s : ln.e] for ln in lines if not _blank(ln)]
+    nums = [int(m.group(0)) for ln in live if (m := _LEADING_NUMBER.match(ln))]
+    if len(live) < 10 or len(nums) < _MARGIN_SHARE * len(live) or len(nums) < 2:
+        return False
+    steps = sum(1 for a, b in pairwise(nums) if b == a + 1)
+    return steps >= 0.6 * (len(nums) - 1)
 
 
 def _classify_bare(line: str) -> _Head | None:
@@ -503,17 +513,34 @@ def _succ(cur: str, nxt: str) -> bool:
 
 
 def _cfr_sections(doc: DocText) -> list[_Sec]:
-    """One section per top-level paragraph; deeper labels and stray (i)/(1) nest in it."""
+    """One section per top-level paragraph; deeper labels and stray (i)/(1) nest in it.
+
+    When the top letter jumps over one (h then j) and the skipped letter exists as a nested
+    paragraph label before (j), such as (h)(1)(i), that paragraph is promoted to top level.
+    """
     starts: list[tuple[str | None, int]] = [(None, 0)]
     current: str | None = None
+    since: list[tuple[str, int]] = []  # (label, start) of paragraphs in the current group
     for label, span in doc.paragraph_spans:
         match = _TOP_LABEL.match(label)
         if match is None:
+            since.append((label, span.start))
             continue
         token = match.group(0)[1:-1]
         if token != current and (current is None or _succ(current, token)):
+            if current is not None and len(current) == 1 and len(token) == 1:
+                skipped = chr(ord(current) + 1)
+                if skipped != token:
+                    hit = next(
+                        (st for lab, st in reversed(since) if lab.endswith(f"({skipped})")), None
+                    )
+                    if hit is not None:
+                        starts.append((f"({skipped})", hit))
             current = token
             starts.append((f"({token})", span.start))
+            since = []
+        else:
+            since.append((label, span.start))
     out: list[_Sec] = []
     for n, (top, start) in enumerate(starts):
         end = starts[n + 1][1] if n + 1 < len(starts) else len(doc.text)
@@ -539,37 +566,41 @@ _MARGIN_STRIP = re.compile(r"^[ \t]*\d{1,4}(?:[ \t]+|$)", re.MULTILINE)
 _NUMERAL_TOKEN = re.compile(r"^(?:\d{1,4}|[ivxlcIVXLC]+|page|of)[.)]?$")
 
 
-def index_text(text: str) -> str:
+def index_text(text: str, *, line_numbered: bool = False) -> str:
     """The retrieval/index view of chunk text; the chunk's offsets and sha stay on the original.
 
-    Maps broken ligature glyphs and, when at least half the lines start with a 1-4 digit margin
-    number (a line-numbered draft), strips those leading numbers.
+    Maps broken ligature glyphs, applies NFKC (math italic, compatibility forms) and, only when
+    the whole document is line-numbered, strips the leading margin number of every line (a
+    line that is just a number becomes empty). Other documents never lose a digit.
     """
-    text = text.translate(_LIGATURE_TABLE)
-    lines = text.split("\n")
-    live = [ln for ln in lines if ln.strip()]
-    numbered = sum(1 for ln in live if _MARGIN_ANY.match(ln.lstrip()))
-    if len(live) >= _MIN_MARGIN_LINES and numbered * 2 >= len(live):
-        text = "\n".join(_MARGIN_STRIP.sub("", ln) for ln in lines)
+    text = unicodedata.normalize("NFKC", text.translate(_LIGATURE_TABLE))
+    if line_numbered:
+        text = "\n".join(_MARGIN_STRIP.sub("", ln) for ln in text.split("\n"))
     return text
 
 
-def skip_reason(text: str, tokens: int) -> SkipReason | None:
-    """Why a chunk is not worth ranking (``None`` when indexable); judged on ``index_text``."""
-    view = index_text(text)
+def skip_reason(
+    text: str, tokens: int, *, kind: CorpusKind = "fda_guidance", line_numbered: bool = False
+) -> SkipReason | None:
+    """Why a chunk is not worth ranking (``None`` when indexable); judged on ``index_text``.
+
+    eCFR chunks are never ``too_short``: a short regulatory paragraph or a section title is
+    still citable text.
+    """
+    view = index_text(text, line_numbered=line_numbered)
     words = view.split()
     if all(_NUMERAL_TOKEN.fullmatch(w) for w in words):
         return "numeral_only"
     if not re.search(r"[A-Za-z]{3,}", view):
         return "no_alpha_token"
-    if len(re.findall(r"[A-Za-z]+", view)) < _MIN_WORDS and tokens < _MIN_TOKENS:
-        return "too_short"
-    return None
+    short = len(re.findall(r"[A-Za-z]+", view)) < _MIN_WORDS and tokens < _MIN_TOKENS
+    return "too_short" if short and kind != "cfr" else None
 
 
-def boilerplate_key(text: str) -> str:
-    """Normalized text used to find a passage repeated across documents."""
-    return re.sub(r"\d+", "#", " ".join(index_text(text).split())).lower()
+def boilerplate_key(text: str, *, line_numbered: bool = False) -> str:
+    """Normalized text used to find a passage repeated across document families."""
+    flat = " ".join(index_text(text, line_numbered=line_numbered).split())
+    return re.sub(r"\d+", "#", flat).lower()
 
 
 @dataclass(frozen=True, slots=True)
@@ -577,6 +608,7 @@ class ChunkResult:
     chunks: list[tuple[Chunk, str]]
     toc_regions: int  # table-of-contents regions left out of the chunks
     toc_chars: int
+    line_numbered: bool = False
 
 
 def chunk_document(
@@ -592,12 +624,13 @@ def chunk_document_ex(
     """``chunk_document`` plus what the table-of-contents rule dropped."""
     text = doc.text
     if not text.strip():
-        return ChunkResult([], 0, 0)
+        return ChunkResult([], 0, 0, False)
     lines = _lines(text)
     limit = cfg.max_approx_tokens * _CHARS_PER_TOKEN
     min_chars = cfg.min_approx_tokens * _CHARS_PER_TOKEN
     cfr = kind == "cfr"
     furniture: set[int] = set() if cfr else _furniture(text, doc, lines)
+    numbered = not cfr and _line_numbered(text, lines)
     sections = _cfr_sections(doc) if cfr else _sections(text, lines, furniture)
     line_starts = [ln.start for ln in lines]
     page_starts = [p.start for p in doc.page_spans]
@@ -633,7 +666,9 @@ def chunk_document_ex(
             if chunk_id in used:
                 raise ChunkingError(f"duplicate chunk id {chunk_id}")
             used.add(chunk_id)
-            reason = skip_reason(chunk_text, approx_tokens(len(chunk_text)))
+            reason = skip_reason(
+                chunk_text, approx_tokens(len(chunk_text)), kind=kind, line_numbered=numbered
+            )
             first_page = page_of(c_start) if doc.page_spans else None
             last_page = page_of(c_end - 1) if doc.page_spans else None
             out.append(
@@ -658,4 +693,4 @@ def chunk_document_ex(
             )
     if len({c.chunk_id for c, _ in out}) != len(out):
         raise ChunkingError(f"{doc_id}: duplicate chunk ids")
-    return ChunkResult(out, toc_regions, toc_chars)
+    return ChunkResult(out, toc_regions, toc_chars, numbered)

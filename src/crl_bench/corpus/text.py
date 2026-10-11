@@ -1,10 +1,10 @@
 """Normalized document text for the retrieval corpus: PDF text layers and eCFR sections.
 
-PDFs use the pypdfium2 text layer only (no OCR), so the text never depends on a Tesseract
-version. Pages go through ``extract.normalize.normalize_text`` and are joined with a blank
-line, exactly like the canonical letter text (D-013). Pages with under ``LOW_TEXT_CHARS``
-non-space characters are listed in ``low_text_pages``: a scanned guidance yields no text and
-no chunks, and the build report names it instead of hiding the gap.
+PDFs use the pypdfium2 text layer only, so the text never depends on a Tesseract version;
+scanned guidance uses committed OCR text (``corpus/ocr.py``). Pages go through
+``extract.normalize.normalize_text`` and are joined with a blank line, like the canonical
+letter text (D-013). Pages with under ``LOW_TEXT_CHARS`` non-space characters are listed in
+``low_text_pages`` so a thin page is named in the build report, not hidden.
 
 ``ich_valid_from`` keeps ``ich-dates.yaml`` authoritative; the page-1 "Current Step 4
 version dated" regex is only a fallback (and a build-time cross-check).
@@ -12,21 +12,17 @@ version dated" regex is only a fallback (and a build-time cross-check).
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 from collections.abc import Mapping
 from datetime import date, datetime
 
 import pypdfium2 as pdfium
-import pytesseract
-from PIL import Image
 from pydantic import BaseModel, ConfigDict
 
 from crl_bench.catalogs.ecfr import CfrSection
 from crl_bench.corpus.ich_dates import IchDate
 from crl_bench.extract.normalize import normalize_text
-from crl_bench.extract.pages import OCR_DPI, OcrEngine, OcrUnavailableError
+from crl_bench.extract.pages import OCR_DPI, OcrEngine
 from crl_bench.schemas import CharSpan
 
 LOW_TEXT_CHARS = 200
@@ -49,45 +45,40 @@ class DocText(BaseModel):
     paragraph_spans: list[tuple[str, CharSpan]] = []  # eCFR only: (label, span) per paragraph
 
 
-class PinnedTesseract:
-    """The PR 2 Tesseract pipeline with the language and page segmentation mode spelled out.
-
-    ``name`` carries the Tesseract version, language and psm, so it is recorded in a document's
-    ``extractor`` and a different engine shows up as drift. One OpenMP thread keeps it stable.
-    """
-
-    LANG = "eng"
-    PSM = 3
-
-    def __init__(self) -> None:
-        if shutil.which("tesseract") is None:
-            raise OcrUnavailableError("Tesseract not found; install it (brew install tesseract)")
-        os.environ.setdefault("OMP_THREAD_LIMIT", "1")
-        self.name = f"tesseract-{pytesseract.get_tesseract_version()}-{self.LANG}-psm{self.PSM}"
-
-    def image_to_text(self, image: Image.Image) -> str:
-        return str(pytesseract.image_to_string(image, lang=self.LANG, config=f"--psm {self.PSM}"))
-
-
 def document_text(pdf_bytes: bytes) -> DocText:
     """Text-layer text of a PDF; raises ``TextExtractionError`` when it cannot be read."""
-    return _read(pdf_bytes, None)
+    return doc_from_pages(_read_pages(pdf_bytes, None))
 
 
-def ocr_document_text(pdf_bytes: bytes, engine: OcrEngine) -> DocText:
-    """OCR text of every page, for a PDF whose text layer is empty (a scan)."""
-    return _read(pdf_bytes, engine)
+def ocr_page_texts(pdf_bytes: bytes, engine: OcrEngine) -> list[str]:
+    """Raw OCR text of every page (input of ``corpus ocr --refresh``)."""
+    return _read_pages(pdf_bytes, engine)
 
 
-def _read(pdf_bytes: bytes, engine: OcrEngine | None) -> DocText:
-    try:
-        pdf = pdfium.PdfDocument(pdf_bytes)
-    except pdfium.PdfiumError as exc:
-        raise TextExtractionError(f"cannot open PDF: {exc}") from exc
+def doc_from_pages(pages: list[str]) -> DocText:
+    """Normalize raw page texts and join them with a blank line (canonical text, D-013)."""
     parts: list[str] = []
     spans: list[CharSpan] = []
     low: list[int] = []
     pos = 0
+    for i, raw in enumerate(pages):
+        text = normalize_text(raw)
+        if i:
+            pos += len(PAGE_SEPARATOR)
+        spans.append(CharSpan(start=pos, end=pos + len(text)))
+        if len("".join(text.split())) < LOW_TEXT_CHARS:
+            low.append(i + 1)
+        parts.append(text)
+        pos += len(text)
+    return DocText(text=PAGE_SEPARATOR.join(parts), page_spans=spans, low_text_pages=low)
+
+
+def _read_pages(pdf_bytes: bytes, engine: OcrEngine | None) -> list[str]:
+    try:
+        pdf = pdfium.PdfDocument(pdf_bytes)
+    except pdfium.PdfiumError as exc:
+        raise TextExtractionError(f"cannot open PDF: {exc}") from exc
+    pages: list[str] = []
     try:
         for i in range(len(pdf)):
             page = pdf[i]
@@ -95,26 +86,18 @@ def _read(pdf_bytes: bytes, engine: OcrEngine | None) -> DocText:
                 if engine is None:
                     textpage = page.get_textpage()
                     try:
-                        raw = textpage.get_text_range()
+                        pages.append(textpage.get_text_range())
                     finally:
                         textpage.close()
                 else:
-                    raw = engine.image_to_text(page.render(scale=OCR_DPI / 72).to_pil())
+                    pages.append(engine.image_to_text(page.render(scale=OCR_DPI / 72).to_pil()))
             except pdfium.PdfiumError as exc:
                 raise TextExtractionError(f"cannot read page {i + 1}: {exc}") from exc
             finally:
                 page.close()
-            text = normalize_text(raw)
-            if i:
-                pos += len(PAGE_SEPARATOR)
-            spans.append(CharSpan(start=pos, end=pos + len(text)))
-            if len("".join(text.split())) < LOW_TEXT_CHARS:
-                low.append(i + 1)
-            parts.append(text)
-            pos += len(text)
     finally:
         pdf.close()
-    return DocText(text=PAGE_SEPARATOR.join(parts), page_spans=spans, low_text_pages=low)
+    return pages
 
 
 def cfr_document_text(section: CfrSection) -> DocText:

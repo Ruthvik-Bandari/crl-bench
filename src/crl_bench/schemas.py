@@ -717,6 +717,7 @@ class CorpusDoc(_Model):
     text_sha256: Sha256
     chunk_count: int = Field(ge=0)
     extractor: NonEmptyStr
+    line_numbered: bool = False  # a draft with margin line numbers: the index view strips them
 
     @model_validator(mode="after")
     def _check(self) -> Self:

@@ -12,7 +12,7 @@
   "config_sha256": "fbd94513c5886f1cfc73195c629f45532aa2b780484b7233dadbd852a24975f5",
   "chunker_version": "chunk-2",
   "doc_count": 1713,
-  "chunk_count": 63798,
+  "chunk_count": 63630,
   "counts_by_kind": {
     "cfr": 496,
     "fda_guidance": 1133,
@@ -23,6 +23,6 @@
     "fdag-diversity-action-plans-improve-enrollment-participants-underrepresented-populations-clinical-studies: no pdf_url in the catalog",
     "fdag-potency-assay-considerations-monoclonal-antibodies-and-other-therapeutic-proteins-targeting-viral: https://www.fda.gov/media/165746/download: not a PDF (body does not start with %PDF-)"
   ],
-  "docs_manifest_sha256": "ce2648f474db5079a8be18491f0785892723e3dd5ffcf0e5bf737cf5b44cfb8f",
-  "chunks_manifest_sha256": "c5523a15ef177878818432996e9af1bcc9582bb0d2e3fb31dac4e9c68b88c3ed"
+  "docs_manifest_sha256": "dec8f30b3a4f87b79350914a5e445bfd21e2b4e8e23c94b6d3da2201e35069dc",
+  "chunks_manifest_sha256": "afd6e0c02464fd5ec4ad74d217f5a853ad7bc0af2dceaffba4db942c116c0dbd"
 }

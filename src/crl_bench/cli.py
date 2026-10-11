@@ -47,10 +47,12 @@ from crl_bench.corpus.fetch import (
     fetch_corpus,
     load_references,
     select_documents,
+    source_file,
 )
 from crl_bench.corpus.ich_dates import IchDatesError, load_ich_chains, load_ich_dates
 from crl_bench.corpus.ids import guidance_doc_id, ich_doc_id
-from crl_bench.corpus.text import PinnedTesseract
+from crl_bench.corpus.ocr import OcrInputError, PinnedTesseract, load_ocr, refresh_ocr
+from crl_bench.corpus.text import TextExtractionError, document_text, ocr_page_texts
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
@@ -490,8 +492,11 @@ def corpus_build(
         "configs/retrieval.yaml"
     ),
     version: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+    inputs_dir: Annotated[Path, typer.Option(help="Committed OCR text for scanned PDFs.")] = Path(
+        "data/corpus-inputs"
+    ),
 ) -> None:
-    """Chunk the frozen sources offline (no network, no OCR) and freeze the text-free manifests."""
+    """Chunk the frozen sources offline (no network, no Tesseract) and freeze the manifests."""
     try:
         cfg, _ = load_retrieval_config(config)
         rows, sources_meta = load_sources(manifest_dir, version)
@@ -515,14 +520,14 @@ def corpus_build(
             version=version,
             profile=cfg.corpus.profile,
             config_sha256=chunking_sha256(cfg.chunking),
-            ocr=PinnedTesseract(),
+            ocr=load_ocr(inputs_dir),
             inputs_sha256=inputs,
             progress=typer.echo,
         )
     except (
         CatalogsMissingError,
         CorpusBuildError,
-        OcrUnavailableError,
+        OcrInputError,
         RetrievalConfigError,
         SnapshotError,
         FileNotFoundError,
@@ -553,6 +558,46 @@ def corpus_build(
     for doc_id, why in sorted(st.no_text.items()):
         typer.echo(f"no text: {doc_id}: {why}")
     typer.echo(f"wrote {res.docs_path}, {res.chunks_path}, {res.meta_path}")
+
+
+@corpus_app.command("ocr")
+def corpus_ocr(
+    raw_dir: RawDir = Path("data/raw"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    inputs_dir: Annotated[Path, typer.Option(help="Committed OCR text for scanned PDFs.")] = Path(
+        "data/corpus-inputs"
+    ),
+    version: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+    refresh: Annotated[
+        bool, typer.Option(help="Re-run Tesseract (slow) and rewrite the committed OCR text.")
+    ] = False,
+) -> None:
+    """List scanned guidance PDFs (no text layer); with --refresh, OCR them deliberately."""
+    try:
+        rows, _ = load_sources(manifest_dir, version)
+        scanned: dict[str, bytes] = {}
+        for row in rows:
+            if row.kind != "fda_guidance" or row.status != "ok" or not row.sha256:
+                continue
+            path = source_file(raw_dir, row.kind, row.source_id, row.doc_id, row.version, row.url)
+            data = path.read_bytes()
+            try:
+                empty = not document_text(data).text.strip()
+            except TextExtractionError:
+                empty = False
+            if empty:
+                scanned[row.sha256] = data
+        store = load_ocr(inputs_dir)
+        have = len(store.meta.files) if store else 0
+        typer.echo(f"{len(scanned)} scanned PDFs; {have} committed OCR files")
+        if not refresh:
+            return
+        engine = PinnedTesseract()
+        for line in refresh_ocr(scanned, inputs_dir, engine, engine.fingerprint, ocr_page_texts):
+            typer.echo(line)
+    except (CorpusBuildError, OcrInputError, OcrUnavailableError, OSError, ValueError) as exc:
+        _fail(exc, "corpus ocr")
+    typer.echo(f"wrote {inputs_dir}/ocr-v1 ({engine.name})")
 
 
 @corpus_app.command("verify")

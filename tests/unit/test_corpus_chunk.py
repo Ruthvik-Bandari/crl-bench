@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from PIL import Image
 from typer.testing import CliRunner
 
 from crl_bench.catalogs.ecfr import parse_section
@@ -28,10 +29,12 @@ from crl_bench.corpus.chunk import (
     chunk_document,
     chunk_document_ex,
     index_text,
+    is_line_numbered,
     skip_reason,
 )
 from crl_bench.corpus.fetch import SourceRow, source_file
 from crl_bench.corpus.ich_dates import IchDate
+from crl_bench.corpus.ocr import OcrInputError, load_ocr, refresh_ocr
 from crl_bench.corpus.text import (
     PAGE_SEPARATOR,
     DocText,
@@ -39,9 +42,11 @@ from crl_bench.corpus.text import (
     document_text,
     ich_step4_date,
     ich_valid_from,
+    ocr_page_texts,
 )
 from crl_bench.hashing import sha256_bytes, sha256_text
 from crl_bench.ingest.snapshot import SnapshotError
+from crl_bench.io import gzip_canonical
 from crl_bench.schemas import CharSpan, Chunk, ChunkingSection, RetrievalConfig
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "pdfs"
@@ -385,7 +390,7 @@ def world(tmp_path: Path) -> dict[str, object]:
     return {"rows": rows, "raw": raw, "manifests": manifests, "corpus": corpus}
 
 
-def _build(w: dict[str, object], cfg: ChunkingSection = CFG, version: str = "v1"):  # type: ignore[no-untyped-def]
+def _build(w: dict[str, object], cfg: ChunkingSection = CFG, version: str = "v1", ocr=None):  # type: ignore[no-untyped-def]
     return build_corpus(
         w["rows"],  # type: ignore[arg-type]
         {"fdag-g-text": "A guidance"},
@@ -396,6 +401,7 @@ def _build(w: dict[str, object], cfg: ChunkingSection = CFG, version: str = "v1"
         version=version,
         config_sha256="a" * 64,
         inputs_sha256={"x": "b" * 64},
+        ocr=ocr,
     )
 
 
@@ -559,13 +565,25 @@ def test_numbered_prose_is_not_a_heading() -> None:
     assert paths(chunks_of(question, "ich")) == ["1", "2.1"]
 
 
-def test_index_text_maps_ligatures_and_strips_draft_margin_numbers() -> None:
+def test_index_text_maps_ligatures_nfkc_and_strips_margin_numbers_only_when_flagged() -> None:
     assert index_text("Ɵ paƟents ﬁrst ﬂow") == "ti patients first flow"
-    draft = "\n".join(f"{n} Line number {n} of the draft text." for n in range(10, 16))
-    assert index_text(draft).splitlines()[0] == "Line number 10 of the draft text."
-    plain = "The 21 CFR 314.50 text\n5 mg tablets are used\nand more words follow here"
-    assert index_text(plain) == plain
-    assert index_text("37\n38 a b\n39 c d\n40 e f") == "\na b\nc d\ne f"
+    assert index_text("\U0001d451\U0001d45c ① x") == "do 1 x"  # NFKC: math italic, circled digit
+    dose = "Dose\n25 mg\n50 mg\n100 mg\n200 mg\nLimit"
+    assert index_text(dose) == dose
+    assert index_text(dose, line_numbered=False) == dose
+    assert index_text("252 first\n253 second\n254", line_numbered=True) == "first\nsecond\n"
+    assert index_text("252 first\n253 second\n254") == "252 first\n253 second\n254"
+
+
+def test_line_numbered_documents_are_detected_per_document() -> None:
+    draft = "\n".join(f"{n} {SENTENCE.strip()}" for n in range(1, 40))
+    assert is_line_numbered(draft)
+    prose = "\n".join([SENTENCE.strip()] * 30)
+    assert not is_line_numbered(prose)
+    table = prose + "\n" + "\n".join(f"{n} A_1 Glucose 165 mg/dL" for n in range(1, 10))
+    assert not is_line_numbered(table)
+    assert chunk_document_ex("d", DocText(text=draft), "fda_guidance", CFG).line_numbered
+    assert not chunk_document_ex("d", DocText(text=table), "fda_guidance", CFG).line_numbered
 
 
 def test_skip_reasons_and_the_indexable_flag() -> None:
@@ -623,30 +641,8 @@ def test_chunking_pin_ignores_the_rest_of_the_config() -> None:
 class FakeOcr:
     name = "tesseract-0.0-eng-psm3"
 
-    def image_to_text(self, image: object) -> str:
+    def image_to_text(self, image: Image.Image) -> str:
         return "Synthetic recovered guidance text about stability studies. " * 6
-
-
-def test_a_scanned_pdf_is_recovered_by_ocr_with_the_engine_pinned_in_the_row(
-    world: dict[str, object],
-) -> None:
-    res = build_corpus(
-        world["rows"],  # type: ignore[arg-type]
-        {},
-        world["raw"],  # type: ignore[arg-type]
-        world["manifests"],  # type: ignore[arg-type]
-        world["corpus"],  # type: ignore[arg-type]
-        CFG,
-        config_sha256="a" * 64,
-        inputs_sha256={"x": "b" * 64},
-        ocr=FakeOcr(),
-    )
-    assert res.stats.ocr_recovered == ["fdag-g-scan"]
-    assert res.stats.no_text == {}
-    docs = {d["doc_id"]: d for d in map(json.loads, res.docs_path.read_text("utf-8").splitlines())}
-    assert docs["fdag-g-scan"]["extractor"] == "pypdfium2-ocr-1+tesseract-0.0-eng-psm3"
-    assert docs["fdag-g-scan"]["chunk_count"] > 0
-    assert docs["fdag-g-text"]["extractor"] == "pypdfium2-textlayer-1"
 
 
 def test_the_chunk_manifest_is_a_deterministic_gzip_without_nulls(world: dict[str, object]) -> None:
@@ -694,3 +690,102 @@ def test_a_passage_repeated_across_five_documents_is_boilerplate(tmp_path: Path)
     five = run(5, "five").stats.skip_reasons
     assert five["boilerplate"] > 0
     assert "indexable" not in five
+
+
+def test_cfr_chunks_are_never_too_short_but_guidance_is() -> None:
+    assert skip_reason("(a) [Reserved]", 4, kind="cfr") is None
+    assert skip_reason("(a) [Reserved]", 4) == "too_short"
+    assert skip_reason("iv", 1, kind="cfr") == "numeral_only"
+
+
+def test_a_skipped_letter_that_exists_nested_is_promoted_to_top_level() -> None:
+    order, text = _cfr_paths(
+        "(g) G.",
+        "(h) H lead-in.",
+        "(1) One.",
+        "(i) A roman-looking real paragraph.",
+        "(ii) Its second part.",
+        "(j) J.",
+    )
+    assert order == ["body", "p-g", "p-h", "p-i", "p-j"]
+    assert "(ii)" in text["p-i"]
+    assert "(i)" not in text["p-h"]
+
+
+def _versions_world(tmp_path: Path, kinds: list[tuple[str, str, str]]) -> dict[str, object]:
+    raw, manifests = tmp_path / "raw", tmp_path / "m"
+    manifests.mkdir(parents=True)
+    rows = []
+    for kind, source_id, version in kinds:
+        if kind == "cfr":
+            data = CFR_XML
+            doc_id = f"cfr-{source_id}-v{version.replace('-', '')}"
+        else:
+            data = (FIXTURES / "text_two_pages.pdf").read_bytes()
+            slug = source_id.lower().replace("(", "-").strip(")")
+            doc_id = f"{'ich' if kind == 'ich' else 'fdag'}-{slug}"
+        row = _row(kind, source_id, doc_id, version, sha256_bytes(data))
+        path = source_file(raw, row.kind, row.source_id, row.doc_id, row.version, row.url)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        rows.append(row)
+    return {"rows": rows, "raw": raw, "manifests": manifests, "corpus": tmp_path / "c"}
+
+
+def test_five_versions_of_one_cfr_section_stay_indexable(tmp_path: Path) -> None:
+    w = _versions_world(tmp_path, [("cfr", "314.125", f"20{16 + i}-01-0{i + 1}") for i in range(6)])
+    stats = _build(w).stats
+    assert stats.skip_reasons.get("boilerplate", 0) == 0
+    assert stats.skip_reasons["indexable"] == sum(stats.chunks_by_kind.values())
+
+
+def test_boilerplate_counts_families_not_documents(tmp_path: Path) -> None:
+    ich = [("ich", f"Q1A(R{i})", "base") for i in range(6)]  # 6 revisions, one family
+    w = _versions_world(tmp_path / "a", ich)
+    assert _build(w).stats.skip_reasons.get("boilerplate", 0) == 0
+    w = _versions_world(tmp_path / "b", [("ich", f"Q{i}", "base") for i in range(5)])
+    assert _build(w).stats.skip_reasons["boilerplate"] > 0
+
+
+def test_gzip_canonical_writes_a_fixed_header_and_round_trips() -> None:
+    data = b"abc" * 1000
+    packed = gzip_canonical(data)
+    assert packed[:10] == b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff"
+    assert gzip.decompress(packed) == data
+    assert gzip_canonical(data) == packed
+
+
+def test_committed_ocr_text_feeds_the_build_without_tesseract(
+    world: dict[str, object], tmp_path: Path
+) -> None:
+    blank = (FIXTURES / "image_only.pdf").read_bytes()
+    summary = refresh_ocr(
+        {sha256_bytes(blank): blank},
+        tmp_path / "inputs",
+        FakeOcr(),
+        {"tesseract": "0.0"},
+        ocr_page_texts,
+    )
+    assert "new" in summary[0]
+    again = refresh_ocr(
+        {sha256_bytes(blank): blank},
+        tmp_path / "inputs",
+        FakeOcr(),
+        {"tesseract": "0.0"},
+        ocr_page_texts,
+    )
+    assert "same" in again[0]
+    store = load_ocr(tmp_path / "inputs")
+    assert store is not None
+    res = _build(world, ocr=store)
+    assert res.stats.ocr_recovered == ["fdag-g-scan"]
+    assert res.stats.no_text == {}
+    docs = {d["doc_id"]: d for d in map(json.loads, res.docs_path.read_text("utf-8").splitlines())}
+    assert docs["fdag-g-scan"]["extractor"] == "pypdfium2-ocr-1+tesseract-0.0-eng-psm3"
+    assert docs["fdag-g-scan"]["chunk_count"] > 0
+    assert docs["fdag-g-text"]["extractor"] == "pypdfium2-textlayer-1"
+    (tmp_path / "inputs" / "ocr-v1" / f"{sha256_bytes(blank)}.txt.gz").write_bytes(
+        gzip_canonical(b"tampered")
+    )
+    with pytest.raises(OcrInputError, match="does not match"):
+        _build(world, ocr=load_ocr(tmp_path / "inputs"), version="v2")

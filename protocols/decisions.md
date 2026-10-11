@@ -615,6 +615,21 @@ headline number; the module docstring states the same rules.
    families (`agreement.cluster_bootstrap`, 2000 resamples, fixed seed), printed through the
    agreement report's `fmt_ci`, which warns on fewer than 10 families and on more than 5% undefined
    resamples.
+8. **Retrieval conditions (PR 7, C7).** `score --condition retrieval|oracle --contexts <frozen #g
+   bundles file>` scores the gold items that have a bundle; T1 is always scored under CLOSED_BOOK
+   (the T1 call has no context), and the header says so. A T2+T3 record counts only when its input
+   hash equals the bundle's `input_sha256` (`--verify-contexts` rebuilds it from the corpus text) and
+   its params `corpus_version`, `retrieval_config_sha256` and `index_view_version` equal the
+   contexts meta's; any other record is stale and counted. Citation metrics (sample-level, each with a
+   cluster-bootstrap CI and its eligible-sample count): in-context id rate (cited ids that are in the
+   item's passages, over samples citing at least one id); the share of those samples citing an
+   out-of-context id (the id count is reported); the gold-passage citation rate (over samples whose
+   context holds a gold passage, the share citing one; chunk to document through the committed docs
+   manifest, then `targets_match`); for ORACLE, the rate at which an inserted gold passage is
+   cited. Whether a citation actually supports the answer is not judged here (the verifier's
+   job). `--dev-gold <file>` (dev split only, through `load_dev_gold`) scores against an unfrozen dev
+   annotation file; `--headline` stays refused for dev, and `--split test` needs the frozen gold and
+   its tag.
 
 **Open items** (known, deliberately not done in PR 5):
 - Gold-free citation validity on test-unannotated letters (D-016 item 6) is not implemented in

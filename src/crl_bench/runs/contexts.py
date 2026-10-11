@@ -201,6 +201,11 @@ def write_bundles(
     return "wrote"
 
 
+def meta_path_for(bundles_path: Path) -> Path:
+    """``contexts-x.jsonl`` -> ``contexts-x.meta.json``."""
+    return bundles_path.with_name(bundles_path.name.removesuffix(".jsonl") + ".meta.json")
+
+
 def read_bundles(path: Path, meta_path: Path) -> tuple[list[ContextBundle], ContextsMeta]:
     """The bundles of a frozen file, checked against the meta's sha."""
     try:

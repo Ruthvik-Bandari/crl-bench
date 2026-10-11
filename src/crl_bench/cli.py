@@ -214,6 +214,7 @@ app.add_typer(pilot_app, name="pilot")
 
 SchemaDir = Annotated[Path, typer.Option(help="Directory holding the committed schemas.")]
 RawDir = Annotated[Path, typer.Option(help="Where raw downloads go (never committed).")]
+RAG_PROMPT = "t2t3_classify_map_rag.v1"  # the T2+T3 prompt of the retrieval conditions
 ManifestDir = Annotated[Path, typer.Option(help="Where committed manifests go.")]
 CatalogDir = Annotated[
     Path, typer.Option(help="Committed catalog inputs (the eCFR history lives here).")
@@ -1695,18 +1696,34 @@ class GoldSplit(StrEnum):
 
 @app.command("score")
 def score_command(
-    gold: Annotated[str, typer.Option(help="Frozen gold version, e.g. v1.")],
     split: Annotated[GoldSplit, typer.Option(help="test (headline) or dev (not a headline).")],
     model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
     out: Annotated[Path, typer.Option(help="Report, e.g. reports/score-<tag>.md.")],
+    gold: Annotated[str | None, typer.Option(help="Frozen gold version, e.g. v1.")] = None,
+    dev_gold: Annotated[
+        Path | None,
+        typer.Option(help="An `annotate import` dev gold file (--split dev only; unfrozen)."),
+    ] = None,
     model_version: Annotated[
         str | None, typer.Option(help="Pinned version; default: the one in the cache.")
     ] = None,
     condition: Annotated[Condition, typer.Option(help="Run condition to score.")] = (
         Condition.CLOSED_BOOK
     ),
+    contexts: Annotated[
+        Path | None,
+        typer.Option(help="Frozen #g bundles file for --condition retrieval|oracle."),
+    ] = None,
+    verify_contexts: Annotated[
+        bool,
+        typer.Option(
+            "--verify-contexts", help="Rebuild every bundle's input hash from the corpus."
+        ),
+    ] = False,
     t1_prompt: Annotated[str, typer.Option(help="T1 prompt (prompts/<name>.md).")] = T1_PROMPT,
-    t23_prompt: Annotated[str, typer.Option(help="T2+T3 prompt.")] = T23_PROMPT,
+    t23_prompt: Annotated[
+        str | None, typer.Option(help="T2+T3 prompt (default: by condition).")
+    ] = None,
     trials: Annotated[
         int | None, typer.Option(help="Expected trials per item (default: the most seen).")
     ] = None,
@@ -1720,12 +1737,38 @@ def score_command(
     runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
         "runs"
     ),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (--verify-contexts).")] = Path(
+        "data/corpus"
+    ),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
 ) -> None:
-    """Score a model's cached runs against frozen gold (aggregates only; deterministic)."""
+    """Score a model's cached runs against gold (aggregates only; deterministic).
+
+    Gold is a frozen version (`--gold`) or, for `--split dev`, an unfrozen dev file
+    (`--dev-gold`). A test score needs the frozen gold and its git tag. `--condition retrieval` or
+    `oracle` needs `--contexts` (the frozen #g bundles); T1 is always scored closed-book.
+    """
     try:
+        chunk_store = None
+        if verify_contexts:
+            if contexts is None:
+                raise ScoreError("--verify-contexts needs --contexts")
+            rcfg, _ = load_retrieval_config(retrieval_config)
+            from crl_bench.runs.contexts import meta_path_for, read_bundles
+
+            corpus_version = read_bundles(contexts, meta_path_for(contexts))[1].corpus_version
+            chunk_store = ChunkStore.load(corpus_dir, manifest_dir, corpus_version, rcfg.pit)
+        if t23_prompt is None:
+            t23_prompt = T23_PROMPT if condition is Condition.CLOSED_BOOK else RAG_PROMPT
         report = run_score(
             gold_version=gold,
+            dev_gold=dev_gold,
+            contexts=contexts,
+            chunk_store=chunk_store,
+            tag_exists=git_tag_exists,
             split=split.value,
             model=model,
             model_version=model_version,
@@ -1747,6 +1790,9 @@ def score_command(
         TaskExportError,
         CacheError,
         CatalogsMissingError,
+        ContextsError,
+        CorpusBuildError,
+        RetrievalConfigError,
         FileNotFoundError,
         PromptError,
     ) as exc:

@@ -117,6 +117,7 @@ def load_dev_gold(
     manifest_dir: Path,
     export: str = DEFAULT_EXPORT,
     gold_dir: Path = Path("data/gold"),
+    purpose: str = "retrieval eval",
 ) -> list[GoldLetter]:
     """Dev gold from exactly one source, with every letter checked against the dev split.
 
@@ -129,7 +130,7 @@ def load_dev_gold(
         golds = _read_gold_file(dev_gold_path)
     else:
         golds = load_gold(str(gold_version), "dev", gold_dir=gold_dir, manifest_dir=manifest_dir)
-    guard_dev_letters((g.letter_id for g in golds), manifest_dir, export)
+    guard_dev_letters((g.letter_id for g in golds), manifest_dir, export, purpose=purpose)
     return golds
 
 

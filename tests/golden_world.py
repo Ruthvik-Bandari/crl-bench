@@ -28,6 +28,7 @@ from crl_bench.runs.contexts import (
     LoadedContexts,
     build_bundles,
     contexts_path,
+    d_items_source,
     load_contexts,
     meta_path_for,
     render_bundles,
@@ -255,7 +256,7 @@ def run_golden(
             contexts_root=paths.ctx, is_ignored=lambda _p: True,
         )  # fmt: skip
         if not d_path.exists():
-            _write_contexts(paths, d_items, [], "d", f"t1-cache:{MODEL}@{version}")
+            _write_contexts(paths, d_items, [], "d", d_items_source(MODEL, version, t1.sha256))
         res, loaded = go()
     return GoldenRun(m, res, paths, store, loaded, work, res.versions)
 

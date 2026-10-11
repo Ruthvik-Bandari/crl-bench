@@ -465,3 +465,41 @@ def test_attempts_do_not_count_calls_that_completed_under_another_version(tmp_pa
     text = _reports(m, store, plan, tmp_path / "out", other)
     assert "attempted" not in text
     assert "| absent |" in text
+
+
+def test_a_d_bundle_made_under_another_t1_prompt_is_unusable(store_and_bundle: Any) -> None:
+    from crl_bench.runs.contexts import d_items_source, usable_bundles
+    from crl_bench.schemas import ContextsMeta
+
+    _cs, bundle = store_and_bundle
+    meta = ContextsMeta(
+        corpus_version=bundle.corpus_version, corpus_meta_sha256="a" * 64,
+        chunk_manifest_sha256="a" * 64, docs_manifest_sha256="a" * 64, index_meta_sha256=None,
+        index_view_version="index-2", retriever="bm25",
+        retrieval_config_sha256=bundle.retrieval_config_sha256,
+        retrieval_config_file_sha256="c" * 64, condition=Condition.RETRIEVAL, split="dev",
+        inputs="d", model="fake", items_source=d_items_source("fake", VERSION, "a" * 64),
+        n_items=1, bundles_sha256="d" * 64,
+    )  # fmt: skip
+    loaded = {("fake", Condition.RETRIEVAL): [(meta, [bundle])]}
+    versions = {"fake": VERSION}
+    assert usable_bundles(loaded, versions, "a" * 64)[("fake", Condition.RETRIEVAL)]
+    assert usable_bundles(loaded, versions, "b" * 64)[("fake", Condition.RETRIEVAL)] == {}
+
+
+def test_a_bundle_built_from_another_quote_is_no_bundle_and_never_cached(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    cs, bundle = store_and_bundle
+    m = _rag_matrix()
+    store = RunStore(tmp_path / "runs")
+    result = _go(
+        m, Fake(), store, golds=[_gold("L1", QUOTE)], chunk_store=cs, contexts=_contexts(bundle)
+    )
+    assert not result.plan.missing
+    edited = [_gold("L1", QUOTE + " (edited)")]  # the current quote is no longer the bundle's
+    plan = plan_from_cache(m, LETTERS, store, result.versions, _contexts(bundle), edited)
+    assert not [c for c in plan.cells if c.condition is Condition.RETRIEVAL]
+    assert [s.reason for s in plan.skipped if s.condition is Condition.RETRIEVAL] == [
+        "no bundle: quote changed since it was built: run `crl-bench retrieval contexts --matrix t`"
+    ]

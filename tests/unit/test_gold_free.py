@@ -232,8 +232,14 @@ def test_the_planned_sample_file_letters_are_never_input(
 def test_retrieval_path_uses_bundles_params_and_counts_missing_bundles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
 ) -> None:
-    from crl_bench.hashing import sha256_bytes
-    from crl_bench.runs.contexts import meta_path_for, render_bundles, write_bundles
+    from crl_bench.hashing import sha256_bytes, sha256_text
+    from crl_bench.retrieval.context import build_query
+    from crl_bench.runs.contexts import (
+        d_items_source,
+        meta_path_for,
+        render_bundles,
+        write_bundles,
+    )
     from crl_bench.schemas import ContextBundle, ContextsMeta, PassageRef
 
     w = _world(tmp_path, monkeypatch)
@@ -247,7 +253,7 @@ def test_retrieval_path_uses_bundles_params_and_counts_missing_bundles(
         bundles.append(
             ContextBundle(
                 item_id=item, condition=Condition.RETRIEVAL, letter_date=date(2020, 1, 1),
-                query_sha256="a" * 64,
+                query_sha256=sha256_text(build_query(quote[item[-2:]])),
                 passages=[PassageRef(chunk_id="d-a#s#0", retriever_rank=1),
                           PassageRef(chunk_id="d-b#s#0", retriever_rank=2)],
                 order_seed="b" * 64, corpus_version="v2", retrieval_config_sha256=cfg_sha,
@@ -267,7 +273,8 @@ def test_retrieval_path_uses_bundles_params_and_counts_missing_bundles(
         docs_manifest_sha256="a" * 64, index_meta_sha256=None, index_view_version=view,
         retriever="bm25", retrieval_config_sha256=cfg_sha, retrieval_config_file_sha256="d" * 64,
         condition=Condition.RETRIEVAL, split="test", inputs="d", model=MODEL,
-        items_source=f"t1-cache:{MODEL}@{VERSION}", n_items=3,
+        items_source=d_items_source(MODEL, VERSION, load_prompt("t1_extraction.v2").sha256),
+        n_items=3,
         bundles_sha256=sha256_bytes(render_bundles(bundles)),
     )  # fmt: skip
     write_bundles(path, meta_path_for(path), bundles, meta)

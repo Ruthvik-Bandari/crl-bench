@@ -873,6 +873,7 @@ def retrieval_contexts(
         "data/contexts"
     ),
     gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    interim_dir: InterimDir = Path("data/interim"),
     config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
         "configs/retrieval.yaml"
     ),
@@ -900,7 +901,8 @@ def retrieval_contexts(
         results = generate_contexts(
             m, cond, models=[model] if model else None, runs_dir=runs_dir,
             manifest_dir=manifest_dir, corpus_dir=corpus_dir, indexes_dir=indexes_dir,
-            gold_dir=gold_dir, export=export, config_path=config, contexts_root=contexts_dir,
+            gold_dir=gold_dir, interim_dir=interim_dir, export=export, config_path=config,
+            contexts_root=contexts_dir,
             tag_exists=git_tag_exists, device=device, model_version=model_version,
         )  # fmt: skip
     except (

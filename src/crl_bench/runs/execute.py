@@ -215,8 +215,8 @@ def execute_matrix(
             except ProviderError:
                 version = "unpinned"
             versions[model] = version
-            usable = usable_bundles(contexts, {model: version})
-            views = usable_views(contexts, {model: version})
+            usable = usable_bundles(contexts, {model: version}, t1.sha256)
+            views = usable_views(contexts, {model: version}, t1.sha256)
 
             def plan(
                 mm: RunMatrix = mm,
@@ -228,7 +228,7 @@ def execute_matrix(
                     mm, letters, store.cache, model_versions={model: version},
                     golds=golds, prompts_dir=prompts_dir,
                     texts=texts if "T1" in m.tasks else None,
-                    **plan_bundle_args(contexts, {model: version}),
+                    **plan_bundle_args(contexts, {model: version}, t1.sha256),
                 )  # fmt: skip
 
             if "T1" in m.tasks:
@@ -303,7 +303,7 @@ def execute_matrix(
     final = plan_matrix(
         m, letters, store.cache, model_versions=versions,
         golds=golds, prompts_dir=prompts_dir, texts=texts if "T1" in m.tasks else None,
-        **plan_bundle_args(contexts, versions),
+        **plan_bundle_args(contexts, versions, t1.sha256),
     )  # fmt: skip
     notes = ["budget reached: the run stopped before the remaining items"] if stopped else []
     return MatrixResult(final, versions, summary, stopped, notes)
@@ -323,7 +323,8 @@ def plan_from_cache(
     (letter text) lets T1 cells check their inputs; without it they are unchecked."""
     return plan_matrix(
         m, letters, store.cache, model_versions=versions, golds=golds, prompts_dir=prompts_dir,
-        texts=texts, **plan_bundle_args(contexts, versions),
+        texts=texts,
+        **plan_bundle_args(contexts, versions, load_prompt(m.prompts.T1, prompts_dir).sha256),
     )  # fmt: skip
 
 
@@ -351,7 +352,7 @@ def write_reports(
     for model in m.models:
         text = render_run_report(
             m, matrix_sha256, model, cfgs[model], plan, store,
-            version=versions[model], contexts=usable_metas(contexts, model, versions),
+            version=versions[model], contexts=usable_metas(contexts, model, versions, shas["T1"]),
             prompt_shas=shas, t1_unchecked=t1_unchecked,
         )  # fmt: skip
         path = report_path(m, model, reports_dir=reports_dir, runs_dir=runs_dir)

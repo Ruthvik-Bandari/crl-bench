@@ -129,6 +129,7 @@ class Env:
         args: dict[str, Any] = {
             "models": None, "runs_dir": self.man / "runs", "manifest_dir": self.man,
             "corpus_dir": self.man, "indexes_dir": self.man, "gold_dir": self.man / "gold",
+            "interim_dir": self.man / "interim",
             "export": EXPORT, "config_path": self.config, "contexts_root": self.root,
             "tag_exists": lambda _t: True, "is_ignored": lambda _p: True,
         }  # fmt: skip
@@ -279,10 +280,10 @@ def test_git_ignored_matches_the_repo_rules() -> None:
 def test_load_contexts_finds_frozen_bundles(env: Env) -> None:
     m = env.items()
     loaded = load_contexts(m, manifest_dir=env.man, contexts_root=env.root)
-    assert usable_bundles(loaded, {"items": "v"}) == {("items", Condition.RETRIEVAL): {}}
+    assert usable_bundles(loaded, {"items": "v"}, "t" * 64) == {("items", Condition.RETRIEVAL): {}}
     env.run(m, Condition.RETRIEVAL)
     loaded = load_contexts(m, manifest_dir=env.man, contexts_root=env.root)
-    got = usable_bundles(loaded, {"items": "v"})
+    got = usable_bundles(loaded, {"items": "v"}, "t" * 64)
     assert set(got[("items", Condition.RETRIEVAL)]) == {"D1#g1", "D1#g2", "D2#g1", "D2#g2"}
 
 

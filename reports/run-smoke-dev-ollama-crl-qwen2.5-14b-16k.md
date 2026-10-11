@@ -15,7 +15,7 @@
 - corpus v1; retriever hybrid
 - index view: index-2
 - retrieval config sha256: `b34fbb5644b42490d874923bf84c440cab845581bf78b363343a89bb1c7e21d7`
-- contexts retrieval/d: bundles sha256 `46ec8762f6a1f75d57f7432c91c4776fd25f5d2bbb0fbbee4b82a318ba056147`, 49 items, source t1-cache:ollama-crl-qwen2.5-14b-16k@crl-qwen2.5-14b-16k:latest@sha256:dce32098f420
+- contexts retrieval/d: bundles sha256 `46ec8762f6a1f75d57f7432c91c4776fd25f5d2bbb0fbbee4b82a318ba056147`, 49 items, source t1-cache:ollama-crl-qwen2.5-14b-16k@crl-qwen2.5-14b-16k:latest@sha256:dce32098f420#t1prompt=72b698cf8d8d7173643012a5df4ff4f80d3f2e7b999160fd766bc52be36dd5f4
 
 ## Outcomes per task, condition and input kind
 

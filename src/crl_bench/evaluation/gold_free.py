@@ -43,9 +43,11 @@ from crl_bench.evaluation.score import (
     select_current,
     status_table_lines,
 )
+from crl_bench.hashing import sha256_text
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.prompts import load_prompt
 from crl_bench.references.resolve import Catalogs, load_catalogs
+from crl_bench.retrieval.context import build_query
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.runs.contexts import bundle_params, load_contexts, usable_bundles
 from crl_bench.runs.execute import ExecuteError, load_run_texts
@@ -281,8 +283,14 @@ def run_gold_free(
     no_bundle = 0
     if condition is Condition.RETRIEVAL:
         loaded = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
-        bundles = usable_bundles(loaded, {model: version}).get((model, condition), {})
-        need = bundle_params(loaded, {model: version}).get((model, condition), {})
+        usable = usable_bundles(loaded, {model: version}, t1.sha256).get((model, condition), {})
+        need = bundle_params(loaded, {model: version}, t1.sha256).get((model, condition), {})
+        quote_of = {i.item_id: i.fields["deficiency_text"] for i in d_items}
+        bundles = {  # a bundle built from another quote than the current one is not usable
+            i: b
+            for i, b in usable.items()
+            if i in quote_of and b.query_sha256 == sha256_text(build_query(quote_of[i]))
+        }
         no_bundle = sum(1 for i in expected_sha if i not in bundles)
         expected_sha = {i: str(bundles[i].input_sha256) for i in expected_sha if i in bundles}
         values = {p for i in expected_sha for p in [need.get(i, ())]}

@@ -262,19 +262,27 @@ def load_contexts(m: RunMatrix, *, manifest_dir: Path, contexts_root: Path) -> L
     return out
 
 
-def _usable(info: ContextsMeta, model: str, versions: Mapping[str, str]) -> bool:
-    return info.inputs == "g" or info.items_source == f"t1-cache:{model}@{versions.get(model)}"
+def d_items_source(model: str, version: str, t1_sha: str) -> str:
+    """What a ``#d`` contexts file was made from: this model's first-trial T1 records at this
+    model version under this T1 prompt (a new T1 prompt makes the old file unusable)."""
+    return f"t1-cache:{model}@{version}#t1prompt={t1_sha}"
+
+
+def _usable(info: ContextsMeta, model: str, versions: Mapping[str, str], t1_sha: str) -> bool:
+    return info.inputs == "g" or info.items_source == d_items_source(
+        model, str(versions.get(model)), t1_sha
+    )
 
 
 def usable_metas(
-    loaded: LoadedContexts, model: str, versions: Mapping[str, str]
+    loaded: LoadedContexts, model: str, versions: Mapping[str, str], t1_sha: str
 ) -> list[ContextsMeta]:
     return [
         info
         for (who, _cond), files in sorted(loaded.items(), key=lambda kv: (kv[0][0], kv[0][1].value))
         if who == model
         for info, _ in files
-        if _usable(info, model, versions)
+        if _usable(info, model, versions, t1_sha)
     ]
 
 
@@ -286,7 +294,7 @@ def bundle_shas(
 
 
 def bundle_params(
-    loaded: LoadedContexts, versions: Mapping[str, str]
+    loaded: LoadedContexts, versions: Mapping[str, str], t1_sha: str
 ) -> dict[tuple[str, Condition], dict[str, tuple[tuple[str, str], ...]]]:
     """item id -> the key params a record of it must carry (corpus version, retrieval config
     sha: what ``context_item`` writes from the bundle; index view version: the contexts meta's)."""
@@ -299,22 +307,33 @@ def bundle_params(
                 ("retrieval_config_sha256", b.retrieval_config_sha256),
             )
             for info, bundles in files
-            if _usable(info, model, versions)
+            if _usable(info, model, versions, t1_sha)
             for b in bundles
         }
     return out
 
 
-def plan_bundle_args(loaded: LoadedContexts, versions: Mapping[str, str]) -> dict[str, Any]:
-    """The ``bundles`` and ``bundle_params`` arguments of ``plan_matrix`` for these contexts."""
+def bundle_queries(
+    usable: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]],
+) -> dict[tuple[str, Condition], dict[str, str]]:
+    """item id -> the query sha the bundle was built from, to spot a changed quote."""
+    return {k: {i: b.query_sha256 for i, b in v.items()} for k, v in usable.items()}
+
+
+def plan_bundle_args(
+    loaded: LoadedContexts, versions: Mapping[str, str], t1_sha: str
+) -> dict[str, Any]:
+    """The bundle arguments of ``plan_matrix`` (hashes, params, query shas) for these contexts."""
+    usable = usable_bundles(loaded, versions, t1_sha)
     return {
-        "bundles": bundle_shas(usable_bundles(loaded, versions)),
-        "bundle_params": bundle_params(loaded, versions),
+        "bundles": bundle_shas(usable),
+        "bundle_params": bundle_params(loaded, versions, t1_sha),
+        "bundle_queries": bundle_queries(usable),
     }
 
 
 def usable_views(
-    loaded: LoadedContexts, versions: Mapping[str, str]
+    loaded: LoadedContexts, versions: Mapping[str, str], t1_sha: str
 ) -> dict[tuple[str, Condition], dict[str, str]]:
     """item id -> the index view version its contexts file recorded (C11)."""
     out: dict[tuple[str, Condition], dict[str, str]] = {}
@@ -322,26 +341,23 @@ def usable_views(
         out[(model, cond)] = {
             b.item_id: info.index_view_version
             for info, bundles in files
-            if _usable(info, model, versions)
+            if _usable(info, model, versions, t1_sha)
             for b in bundles
         }
     return out
 
 
 def usable_bundles(
-    loaded: LoadedContexts, versions: Mapping[str, str]
+    loaded: LoadedContexts, versions: Mapping[str, str], t1_sha: str
 ) -> dict[tuple[str, Condition], dict[str, ContextBundle]]:
-    """The bundles a run may use: ``#g`` files always; a ``#d`` file only when it was made from
-    this model's T1 cache at this model version (``items_source``), else it is ignored and its
-    items read as having no bundle."""
+    """The bundles a run may use: ``#g`` files always; a ``#d`` file only when its
+    ``items_source`` is exactly this model's T1 cache at this model version under this T1 prompt,
+    else it is ignored and its items read as having no bundle."""
     out: dict[tuple[str, Condition], dict[str, ContextBundle]] = {}
     for (model, cond), files in loaded.items():
         keep: dict[str, ContextBundle] = {}
         for info, bundles in files:
-            if (
-                info.inputs == "d"
-                and info.items_source != f"t1-cache:{model}@{versions.get(model)}"
-            ):
+            if not _usable(info, model, versions, t1_sha):
                 continue
             keep.update({b.item_id: b for b in bundles})
         out[(model, cond)] = keep
@@ -370,6 +386,7 @@ def generate_contexts(
     corpus_dir: Path,
     indexes_dir: Path,
     gold_dir: Path,
+    interim_dir: Path,
     export: str,
     config_path: Path,
     contexts_root: Path,
@@ -437,6 +454,8 @@ def generate_contexts(
         if m.retriever in ("dense", "hybrid")
         else None
     )
+    from crl_bench.runs.execute import ExecuteError, load_run_texts  # execute imports this module
+
     cache = ResponseCache(runs_dir / "cache")
     t1 = load_prompt(m.prompts.T1)
     results: list[ContextsResult] = []
@@ -448,9 +467,15 @@ def generate_contexts(
             if alias is None:
                 raise ContextsError("a #d context needs a model")
             version = model_version or discover_model_version(cache, alias, t1, resolved.letter_ids)
-            records = t1_trial0_records(cache, m, {alias: version}, t1.sha256)[alias]
+            try:  # letter text lets a T1 record of an older text read as stale
+                texts: dict[str, str] | None = load_run_texts(
+                    manifest_dir, interim_dir, export, resolved.letter_ids
+                )
+            except (OSError, ExecuteError):
+                texts = None
+            records = t1_trial0_records(cache, m, {alias: version}, t1.sha256, texts)[alias]
             items, _, _ = model_items(resolved.letter_ids, records)
-            source = f"t1-cache:{alias}@{version}"
+            source = d_items_source(alias, version, t1.sha256)
         if not items:
             raise ContextsError(f"no {inputs} items for {alias or 'gold'}: nothing to build")
         bundles = build_bundles(

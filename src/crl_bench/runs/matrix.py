@@ -33,6 +33,7 @@ from crl_bench.hashing import canonical_json, sha256_bytes, sha256_text
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.prompts import PromptTemplate, load_prompt
 from crl_bench.providers.config import ModelConfig
+from crl_bench.retrieval.context import build_query
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.runs.ledger import compute_cost
 from crl_bench.runs.missing import ExpectedRun, missing_runs
@@ -55,6 +56,10 @@ CALLS_PER_CELL: Final = 2  # the primary call plus at most one repair
 # Assumed ceiling on deficiencies per letter, only to bound the T2 calls of letters whose T1
 # output is not cached yet (their #d items do not exist). Not measured; raise it if T1 exceeds it.
 ASSUMED_MAX_DEFICIENCIES: Final = 25
+NO_BUNDLE_QUOTE: Final = (
+    "no bundle: quote changed since it was built: "
+    "run `crl-bench retrieval contexts --matrix {matrix}`"
+)
 NO_BUNDLE: Final = "no bundle: run `crl-bench retrieval contexts --matrix {matrix}`"
 
 Inputs = Literal["letter", "g", "d"]
@@ -323,6 +328,7 @@ def plan_matrix(
     texts: Mapping[str, str] | None = None,
     bundle_params: Mapping[tuple[str, Condition], Mapping[str, tuple[tuple[str, str], ...]]]
     | None = None,
+    bundle_queries: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
@@ -346,6 +352,7 @@ def plan_matrix(
 
     def add(
         items: Sequence[tuple[str, str | None]],
+        quotes: Mapping[str, str],
         task: Task,
         cond: Condition,
         model: str,
@@ -356,6 +363,15 @@ def plan_matrix(
         for item_id, sha in items:
             if have is not None and item_id not in have:
                 skipped.append(Skipped(item_id, cond, model, NO_BUNDLE.format(matrix=m.name)))
+                continue
+            built_from = (bundle_queries or {}).get((model, cond), {}).get(item_id)
+            if (
+                have is not None
+                and built_from is not None
+                and item_id in quotes
+                and built_from != sha256_text(build_query(quotes[item_id]))
+            ):  # the bundle was built from another quote than the current one
+                skipped.append(Skipped(item_id, cond, model, NO_BUNDLE_QUOTE.format(matrix=m.name)))
                 continue
             if have is not None and isinstance(have, Mapping):
                 sha = have[item_id]  # RAG: the bundle's hash of the rendered input
@@ -369,26 +385,29 @@ def plan_matrix(
                 )  # fmt: skip
 
     gold_in = [(i.item_id, fields_sha256(i.fields)) for i in gold_items(golds)]
+    gold_quotes = {i.item_id: i.fields["deficiency_text"] for i in gold_items(golds)}
     for model in m.models:
         if "T1" in m.tasks:
             t1_in = [
                 (x, None if texts is None else fields_sha256({"letter_text": texts[x]}))
                 for x in sorted(letters)
             ]
-            add(t1_in, Task.T1_EXTRACTION, Condition.CLOSED_BOOK, model, "letter", t1)
+            add(t1_in, {}, Task.T1_EXTRACTION, Condition.CLOSED_BOOK, model, "letter", t1)
         if not want_t2:
             continue
         d_in: list[tuple[str, str | None]] = []
+        d_quotes: dict[str, str] = {}
         if want_d:
             items, _, _ = model_items(sorted(letters), t1_cached[model])
+            d_quotes = {i.item_id: i.fields["deficiency_text"] for i in items}
             d_in = [(i.item_id, fields_sha256(i.fields)) for i in items]
             pending[model] = [x for x in sorted(letters) if (x, 0) not in t1_cached[model]]
         for cond in m.conditions:
             tpl = closed if cond is Condition.CLOSED_BOOK else rag
             if "gold" in m.t23_inputs:
-                add(gold_in, Task.T2_CLASSIFICATION, cond, model, "g", tpl)
+                add(gold_in, gold_quotes, Task.T2_CLASSIFICATION, cond, model, "g", tpl)
             if want_d and cond is not Condition.ORACLE:  # C13: ORACLE runs on gold only
-                add(d_in, Task.T2_CLASSIFICATION, cond, model, "d", tpl)
+                add(d_in, d_quotes, Task.T2_CLASSIFICATION, cond, model, "d", tpl)
 
     absent = {
         (r.item_id, r.task, r.condition, r.model, r.trial): r
@@ -496,7 +515,7 @@ def dry_run(
         prompts_dir=prompts_dir,
         texts=texts,
         **(
-            plan_bundle_args(contexts_loader(), versions)
+            plan_bundle_args(contexts_loader(), versions, t1.sha256)
             if contexts_loader is not None
             else {"bundles": {}}
         ),

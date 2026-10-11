@@ -15,7 +15,7 @@
 - corpus v1; retriever bm25
 - index view: index-2
 - retrieval config sha256: `b34fbb5644b42490d874923bf84c440cab845581bf78b363343a89bb1c7e21d7`
-- contexts retrieval/d: bundles sha256 `c83fa56150795964375885891f21c25dfebc94656b1a4e90b685db0b2a828b36`, 6 items, source t1-cache:recorded@recorded@sha256:57b7c0d85d859c034747532e6747a3f8222d00a283648298dbb02bf82a8f57e3
+- contexts retrieval/d: bundles sha256 `c83fa56150795964375885891f21c25dfebc94656b1a4e90b685db0b2a828b36`, 6 items, source t1-cache:recorded@recorded@sha256:57b7c0d85d859c034747532e6747a3f8222d00a283648298dbb02bf82a8f57e3#t1prompt=72b698cf8d8d7173643012a5df4ff4f80d3f2e7b999160fd766bc52be36dd5f4
 - contexts retrieval/g: bundles sha256 `4f47daaf9ac82372c6277452ac1a2dac4460f84160a165a90741229aafc43798`, 6 items, source dev-gold:gold.jsonl
 
 ## Outcomes per task, condition and input kind

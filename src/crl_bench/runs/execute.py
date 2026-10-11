@@ -21,7 +21,14 @@ from crl_bench.prompts import PromptTemplate, load_prompt
 from crl_bench.providers.base import Provider, ProviderError
 from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
-from crl_bench.runs.contexts import LoadedContexts, usable_bundles, usable_metas
+from crl_bench.runs.contexts import (
+    LoadedContexts,
+    bundle_shas,
+    usable_bundles,
+    usable_metas,
+    usable_views,
+)
+from crl_bench.runs.ledger import LedgerEntry
 from crl_bench.runs.matrix import Cell, MatrixPlan, plan_matrix, t1_trial0_records
 from crl_bench.runs.report import render_run_report, report_path, write_report
 from crl_bench.runs.runner import (
@@ -34,7 +41,7 @@ from crl_bench.runs.runner import (
     gold_items,
     model_items,
 )
-from crl_bench.runs.store import RunStore, ledger_for_keys
+from crl_bench.runs.store import RunStore
 from crl_bench.schemas import (
     ClassificationMappingOutput,
     Condition,
@@ -86,11 +93,26 @@ class _Cells:
         progress: Callable[[str], None] | None,
     ) -> None:
         self.store, self.budget, self.summary, self.progress = store, budget, summary, progress
-        self.keys: set[str] = set()
         self.code_sha = current_code_sha()  # once per run
+        # Spend of this run: this process writes one ledger file, so read only what is appended
+        # after the offset taken now (once), and keep a running total.
+        path = store.ledger.writer_path
+        self._ledger_path = path
+        self._offset = path.stat().st_size if path.exists() else 0
+        self._spent = 0.0
 
     def spent(self) -> float:
-        return sum(e.cost_usd for e in ledger_for_keys(self.store, self.keys))
+        if not self._ledger_path.exists():
+            return self._spent
+        with self._ledger_path.open("rb") as fh:
+            fh.seek(self._offset)
+            chunk = fh.read()
+        complete = chunk[: chunk.rfind(b"\n") + 1]
+        self._offset += len(complete)
+        for line in complete.decode("utf-8").splitlines():
+            if line.strip():
+                self._spent += LedgerEntry.model_validate_json(line).cost_usd
+        return self._spent
 
     def run(
         self,
@@ -112,7 +134,6 @@ class _Cells:
                 item.fields, out_model, cell.trial, self.store, code_sha=self.code_sha,
                 key_params=item.key_params,
             )  # fmt: skip
-            self.keys.add(out.record.cache_key)
             sm.total += 1
             sm.by_status[out.record.status] += 1
             sm.repaired += out.record.repaired
@@ -145,11 +166,12 @@ def _t2_items(
     golds: Sequence[GoldLetter],
     store: RunStore,
     t1_sha: str,
+    texts: Mapping[str, str] | None,
 ) -> dict[str, BatchItem]:
     """The closed-book T2 items by id: gold ``#g`` and this model's ``#d``."""
     base = {i.item_id: i for i in gold_items(golds)}
     if "model" in m.t23_inputs:
-        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha)[model]
+        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts)[model]
         base.update({i.item_id: i for i in model_items(list(letters), recs)[0]})
     return base
 
@@ -194,6 +216,7 @@ def execute_matrix(
                 version = "unpinned"
             versions[model] = version
             usable = usable_bundles(contexts, {model: version})
+            views = usable_views(contexts, {model: version})
 
             def plan(
                 mm: RunMatrix = mm,
@@ -203,8 +226,8 @@ def execute_matrix(
             ) -> MatrixPlan:
                 return plan_matrix(
                     mm, letters, store.cache, model_versions={model: version},
-                    bundles={k: set(v) for k, v in usable.items()}, golds=golds,
-                    prompts_dir=prompts_dir,
+                    bundles=bundle_shas(usable), golds=golds, prompts_dir=prompts_dir,
+                    texts=texts if "T1" in m.tasks else None,
                 )  # fmt: skip
 
             if "T1" in m.tasks:
@@ -219,7 +242,16 @@ def execute_matrix(
                     break
             if "T2" not in m.tasks:
                 continue
-            base = _t2_items(m, model, version, letters, golds, store, t1.sha256)
+            base = _t2_items(
+                m,
+                model,
+                version,
+                letters,
+                golds,
+                store,
+                t1.sha256,
+                texts if "T1" in m.tasks else None,
+            )
             for cond in m.conditions:
                 if cond is Condition.CLOSED_BOOK:
                     continue
@@ -238,6 +270,7 @@ def execute_matrix(
                 base: Mapping[str, BatchItem] = base,
                 usable: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]] = usable,
                 made: dict[tuple[Condition, str], BatchItem] = made,
+                views: Mapping[tuple[str, Condition], Mapping[str, str]] = views,
             ) -> BatchItem:
                 key = (cell.condition, cell.item_id)
                 if key not in made:
@@ -248,9 +281,15 @@ def execute_matrix(
                         raise ExecuteError("a chunk store is needed for retrieval contexts")
                     else:
                         bundle = usable[(model, cell.condition)][cell.item_id]
-                        made[key] = context_item(
-                            bundle, item.fields["deficiency_text"], chunk_store
-                        )
+                        try:
+                            made[key] = context_item(
+                                bundle,
+                                item.fields["deficiency_text"],
+                                chunk_store,
+                                index_view_version=views[(model, cell.condition)][cell.item_id],
+                            )
+                        except ValueError as exc:
+                            raise ExecuteError(str(exc)) from exc
                 return made[key]
 
             p2 = plan()
@@ -262,8 +301,8 @@ def execute_matrix(
                 break
     final = plan_matrix(
         m, letters, store.cache, model_versions=versions,
-        bundles={k: set(v) for k, v in usable_bundles(contexts, versions).items()},
-        golds=golds, prompts_dir=prompts_dir,
+        bundles=bundle_shas(usable_bundles(contexts, versions)), golds=golds,
+        prompts_dir=prompts_dir, texts=texts if "T1" in m.tasks else None,
     )  # fmt: skip
     notes = ["budget reached: the run stopped before the remaining items"] if stopped else []
     return MatrixResult(final, versions, summary, stopped, notes)
@@ -277,12 +316,14 @@ def plan_from_cache(
     contexts: LoadedContexts,
     golds: Sequence[GoldLetter] = (),
     prompts_dir: Path | None = None,
+    texts: Mapping[str, str] | None = None,
 ) -> MatrixPlan:
-    """The plan from the cache alone (no provider): what ``run --offline`` renders."""
+    """The plan from the cache alone (no provider): what ``run --offline`` renders. ``texts``
+    (letter text) lets T1 cells check their inputs; without it they are unchecked."""
     usable = usable_bundles(contexts, versions)
     return plan_matrix(
-        m, letters, store.cache, model_versions=versions,
-        bundles={k: set(v) for k, v in usable.items()}, golds=golds, prompts_dir=prompts_dir,
+        m, letters, store.cache, model_versions=versions, bundles=bundle_shas(usable),
+        golds=golds, prompts_dir=prompts_dir, texts=texts,
     )  # fmt: skip
 
 
@@ -297,7 +338,7 @@ def write_reports(
     *,
     reports_dir: Path,
     runs_dir: Path,
-    notes: Sequence[str] = (),
+    t1_unchecked: bool = False,
     prompts_dir: Path | None = None,
 ) -> list[Path]:
     """One report per model. The online run and ``--offline`` both end here, so they agree."""
@@ -311,7 +352,7 @@ def write_reports(
         text = render_run_report(
             m, matrix_sha256, model, cfgs[model], plan, store,
             version=versions[model], contexts=usable_metas(contexts, model, versions),
-            prompt_shas=shas, notes=notes,
+            prompt_shas=shas, t1_unchecked=t1_unchecked,
         )  # fmt: skip
         path = report_path(m, model, reports_dir=reports_dir, runs_dir=runs_dir)
         write_report(path, text)

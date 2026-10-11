@@ -36,6 +36,10 @@ class LedgerEntry(_Frozen):
     attempt_id: str = ""  # one execute_item invocation; separates retries of the same key
     model: str
     task: str
+    # Which cell the call was for (None in lines written before these fields existed).
+    item_id: str | None = None
+    condition: str | None = None
+    trial_id: int | None = None
     input_tokens: int
     output_tokens: int
     tokens_missing: bool
@@ -83,6 +87,9 @@ def make_call_entry(
         attempt_id=attempt_id,
         model=key.model,
         task=key.task.value,
+        item_id=key.item_id,
+        condition=key.condition.value,
+        trial_id=key.trial_id,
         input_tokens=in_tok,
         output_tokens=out_tok,
         tokens_missing=input_tokens is None or output_tokens is None,

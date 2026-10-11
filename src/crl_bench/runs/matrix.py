@@ -29,7 +29,7 @@ from crl_bench.evaluation.retrieval_eval import (
     load_dev_gold,
     pilot_letters,
 )
-from crl_bench.hashing import sha256_bytes
+from crl_bench.hashing import canonical_json, sha256_bytes, sha256_text
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.prompts import PromptTemplate, load_prompt
 from crl_bench.providers.config import ModelConfig
@@ -218,6 +218,9 @@ class Cell:
     inputs: Inputs
     model_version: str
     prompt_sha256: str
+    # sha256 of the item's rendered input; None when it cannot be computed (clean clone, no
+    # letter text), and then the cell matches on item, version and prompt only.
+    input_sha256: str | None = None
 
     def expected(self) -> ExpectedRun:
         return ExpectedRun(
@@ -228,6 +231,7 @@ class Cell:
             self.trial,
             self.model_version,
             self.prompt_sha256,
+            self.input_sha256,
         )
 
     @property
@@ -254,9 +258,20 @@ class MatrixPlan:
         return cell not in self.missing
 
 
+def fields_sha256(fields: Mapping[str, str]) -> str:
+    """The run key's ``input_sha256`` of an item's rendered fields."""
+    return sha256_text(canonical_json(dict(fields)))
+
+
 def t1_trial0_records(
-    cache: ResponseCache, m: RunMatrix, versions: Mapping[str, str], t1_sha: str
+    cache: ResponseCache,
+    m: RunMatrix,
+    versions: Mapping[str, str],
+    t1_sha: str,
+    texts: Mapping[str, str] | None = None,
 ) -> dict[str, dict[tuple[str, int], RunRecord]]:
+    """Usable T1 trial-0 records per model; with ``texts``, only those made from the current
+    letter text (a record of an older text is stale and does not feed ``#d`` items)."""
     out: dict[str, dict[tuple[str, int], RunRecord]] = {a: {} for a in m.models}
     for rec in cache.iter_records():
         k = rec.key
@@ -268,6 +283,11 @@ def t1_trial0_records(
             and k.model in out
             and k.model_version == versions.get(k.model, UNKNOWN_VERSION)
             and k.prompt_sha256 == t1_sha
+            and (
+                texts is None
+                or k.item_id not in texts
+                or k.input_sha256 == fields_sha256({"letter_text": texts[k.item_id]})
+            )
         ):
             out[k.model][(k.item_id, 0)] = rec
     return out
@@ -279,15 +299,19 @@ def plan_matrix(
     cache: ResponseCache,
     *,
     model_versions: Mapping[str, str],
-    bundles: Mapping[tuple[str, Condition], Collection[str]],
+    bundles: Mapping[tuple[str, Condition], Collection[str] | Mapping[str, str | None]],
     golds: Sequence[GoldLetter] = (),
     prompts_dir: Path | None = None,
+    texts: Mapping[str, str] | None = None,
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
     ``bundles`` maps (model alias, condition) to the item ids that have a context bundle
-    (both ``#g`` and that model's ``#d`` ids). A RETRIEVAL/ORACLE cell without one is skipped.
-    A model with no entry in ``model_versions`` counts as ``unknown``: every cell is absent.
+    (both ``#g`` and that model's ``#d`` ids), or to a mapping id -> the bundle's
+    ``input_sha256``. A RETRIEVAL/ORACLE cell without a bundle is skipped. With ``texts`` (letter
+    text) T1 cells carry the expected input hash too, so a record made from other inputs reads as
+    absent (a new key, never an overwrite). A model with no entry in ``model_versions`` counts as
+    ``unknown``: every cell is absent.
     """
     t1 = load_prompt(m.prompts.T1, prompts_dir)
     closed = load_prompt(m.prompts.T2_closed, prompts_dir)
@@ -295,46 +319,55 @@ def plan_matrix(
     want_t2 = "T2" in m.tasks
     want_d = want_t2 and "model" in m.t23_inputs
     versions = {a: model_versions.get(a, UNKNOWN_VERSION) for a in m.models}
-    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256) if want_d else {}
+    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256, texts) if want_d else {}
     cells: list[Cell] = []
     skipped: list[Skipped] = []
     pending: dict[str, list[str]] = {}
 
     def add(
-        items: Sequence[str],
+        items: Sequence[tuple[str, str | None]],
         task: Task,
         cond: Condition,
         model: str,
         inputs: Inputs,
         tpl: PromptTemplate,
     ) -> None:
-        have = bundles.get((model, cond), ()) if cond is not Condition.CLOSED_BOOK else None
-        for item_id in items:
+        have = bundles.get((model, cond), {}) if cond is not Condition.CLOSED_BOOK else None
+        for item_id, sha in items:
             if have is not None and item_id not in have:
                 skipped.append(Skipped(item_id, cond, model, NO_BUNDLE.format(matrix=m.name)))
                 continue
+            if have is not None and isinstance(have, Mapping):
+                sha = have[item_id]  # RAG: the bundle's hash of the rendered input
+            elif have is not None:
+                sha = None
             for trial in range(m.trials):
                 cells.append(
-                    Cell(item_id, task, cond, model, trial, inputs, versions[model], tpl.sha256)
-                )
+                    Cell(item_id, task, cond, model, trial, inputs, versions[model],
+                         tpl.sha256, sha)
+                )  # fmt: skip
 
-    gold_ids = [i.item_id for i in gold_items(golds)]
+    gold_in = [(i.item_id, fields_sha256(i.fields)) for i in gold_items(golds)]
     for model in m.models:
         if "T1" in m.tasks:
-            add(sorted(letters), Task.T1_EXTRACTION, Condition.CLOSED_BOOK, model, "letter", t1)
+            t1_in = [
+                (x, None if texts is None else fields_sha256({"letter_text": texts[x]}))
+                for x in sorted(letters)
+            ]
+            add(t1_in, Task.T1_EXTRACTION, Condition.CLOSED_BOOK, model, "letter", t1)
         if not want_t2:
             continue
-        d_ids: list[str] = []
+        d_in: list[tuple[str, str | None]] = []
         if want_d:
             items, _, _ = model_items(sorted(letters), t1_cached[model])
-            d_ids = [i.item_id for i in items]
+            d_in = [(i.item_id, fields_sha256(i.fields)) for i in items]
             pending[model] = [x for x in sorted(letters) if (x, 0) not in t1_cached[model]]
         for cond in m.conditions:
             tpl = closed if cond is Condition.CLOSED_BOOK else rag
             if "gold" in m.t23_inputs:
-                add(gold_ids, Task.T2_CLASSIFICATION, cond, model, "g", tpl)
+                add(gold_in, Task.T2_CLASSIFICATION, cond, model, "g", tpl)
             if want_d and cond is not Condition.ORACLE:  # C13: ORACLE runs on gold only
-                add(d_ids, Task.T2_CLASSIFICATION, cond, model, "d", tpl)
+                add(d_in, Task.T2_CLASSIFICATION, cond, model, "d", tpl)
 
     absent = {
         (r.item_id, r.task, r.condition, r.model, r.trial): r
@@ -411,8 +444,12 @@ def dry_run(
     tag_exists: Callable[[str], bool],
     model_version: str | None = None,
     prompts_dir: Path | None = None,
-    bundles: Callable[[Mapping[str, str]], Mapping[tuple[str, Condition], Collection[str]]]
+    bundles: Callable[
+        [Mapping[str, str]],
+        Mapping[tuple[str, Condition], Collection[str] | Mapping[str, str | None]],
+    ]
     | None = None,
+    texts_of: Callable[[Sequence[str]], Mapping[str, str] | None] | None = None,
 ) -> list[str]:
     """The plan's report lines. No network, no provider: the model version is ``model_version``,
     else the one the cache holds for the alias, else ``unknown`` (every cell absent). No
@@ -430,6 +467,7 @@ def dry_run(
             )
         except NoCachedVersionError:
             versions[alias] = UNKNOWN_VERSION
+    texts = texts_of(resolved.letter_ids) if texts_of is not None else None
     plan = plan_matrix(
         m,
         resolved.letter_ids,
@@ -438,5 +476,10 @@ def dry_run(
         bundles=bundles(versions) if bundles else {},
         golds=resolved.golds,
         prompts_dir=prompts_dir,
+        texts=texts,
     )
-    return dry_run_lines(m, plan, cfgs, versions)
+    lines = dry_run_lines(m, plan, cfgs, versions)
+    if "T1" in m.tasks and texts is None:
+        lines.insert(1, "T1 inputs unchecked: no letter text here; T1 cells match on item, "
+                     "version and prompt only")  # fmt: skip
+    return lines

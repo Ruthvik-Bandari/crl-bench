@@ -8,6 +8,7 @@ import json
 import shutil
 import time
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
@@ -157,6 +158,7 @@ from crl_bench.retrieval.dense import (
 from crl_bench.runs.cache import CacheError
 from crl_bench.runs.contexts import (
     ContextsError,
+    bundle_shas,
     generate_contexts,
     load_contexts,
     usable_bundles,
@@ -181,6 +183,7 @@ from crl_bench.runs.matrix import (
     dry_run as dry_run_report,
 )
 from crl_bench.runs.missing import missing_runs
+from crl_bench.runs.report import error_bucket
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
@@ -1212,6 +1215,16 @@ def runs_missing(
     )
 
 
+def _texts_or_none(
+    manifest_dir: Path, interim_dir: Path, export: str, ids: Sequence[str]
+) -> dict[str, str] | None:
+    """Canonical letter text, or None on a clone without data/interim (inputs then unchecked)."""
+    try:
+        return load_run_texts(manifest_dir, interim_dir, export, ids)
+    except (OSError, ExecuteError):
+        return None
+
+
 @app.command("run")
 def run_matrix_cmd(
     matrix: Annotated[str, typer.Option(help="Matrix name in configs/runs.yaml.")],
@@ -1266,7 +1279,6 @@ def run_matrix_cmd(
             raise ProviderError(f"unknown model aliases {unknown} (see {models_path})")
         if dry_run and offline:
             raise MatrixError("--dry-run and --offline are exclusive")
-        loaded = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
         if not dry_run and not offline:
             for alias in m.models:
                 check_billing(cfgs[alias], allow_paid=allow_paid, budget_usd=budget_usd)
@@ -1274,7 +1286,12 @@ def run_matrix_cmd(
             lines = dry_run_report(
                 m, cfgs, RunStore(runs_dir), manifest_dir=manifest_dir, gold_dir=gold_dir,
                 export=export, tag_exists=git_tag_exists, model_version=model_version,
-                bundles=lambda v: {k: set(b) for k, b in usable_bundles(loaded, v).items()},
+                bundles=lambda v: bundle_shas(
+                    usable_bundles(
+                        load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir), v
+                    )
+                ),
+                texts_of=lambda ids: _texts_or_none(manifest_dir, interim_dir, export, ids),
             )  # fmt: skip
             for line in lines:
                 typer.echo(line)
@@ -1287,7 +1304,9 @@ def run_matrix_cmd(
             m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export,
             tag_exists=git_tag_exists,
         )  # fmt: skip
+        loaded = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
         t1_template = load_prompt(m.prompts.T1)
+        t1_unchecked = False
         if offline:
             versions: dict[str, str] = {}
             for alias in m.models:
@@ -1297,8 +1316,11 @@ def run_matrix_cmd(
                     )
                 except NoCachedVersionError:
                     versions[alias] = "unknown"
-            plan = plan_from_cache(m, resolved.letter_ids, store, versions, loaded, resolved.golds)
-            notes: list[str] = []
+            have = _texts_or_none(manifest_dir, interim_dir, export, resolved.letter_ids)
+            t1_unchecked = "T1" in m.tasks and have is None
+            plan = plan_from_cache(
+                m, resolved.letter_ids, store, versions, loaded, resolved.golds, texts=have
+            )
             summary_line = "offline: 0 provider calls"
         else:
             texts = (
@@ -1315,9 +1337,13 @@ def run_matrix_cmd(
                 provider_factory=lambda a: OpenAICompatibleProvider(cfgs[a]),
                 cfgs=cfgs, store=store, texts=texts, contexts=loaded, chunk_store=chunk_store,
                 golds=resolved.golds,
-                budget=Budget(budget_usd) if allow_paid and budget_usd else None,
+                budget=Budget(budget_usd) if budget_usd is not None else None,
             )  # fmt: skip
-            versions, plan, notes = result.versions, result.plan, result.notes
+            versions, plan = result.versions, result.plan
+            for note in result.notes:
+                typer.echo(note, err=True)
+            for item_id, trial, reason in result.summary.errors[:20]:
+                typer.echo(f"error: {item_id} trial {trial}: {error_bucket(reason)}", err=True)
             s = result.summary
             summary_line = (
                 f"{s.total} cells run: {s.new} new, {s.cached} cached, {s.provider_calls} calls; "
@@ -1325,7 +1351,7 @@ def run_matrix_cmd(
             )
         paths = write_reports(
             m, matrix_sha, plan, versions, cfgs, store, loaded, reports_dir=reports_dir,
-            runs_dir=runs_dir, notes=notes,
+            runs_dir=runs_dir, t1_unchecked=t1_unchecked,
         )  # fmt: skip
         typer.echo(summary_line)
         for path in paths:
@@ -1343,6 +1369,7 @@ def run_matrix_cmd(
         SplitError,
         OfflineIncompleteError,
         ExecuteError,
+        TaskExportError,
         TrialConfigError,
     ) as exc:
         _fail(exc, "run")

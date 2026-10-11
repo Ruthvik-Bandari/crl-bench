@@ -34,21 +34,48 @@ def write_report(path: Path, text: str) -> None:
     atomic_write_text(path, text)
 
 
-def _records_of(store: RunStore, cells: Sequence[Cell]) -> dict[Cell, RunRecord]:
-    """The cached record of each cell (a completed one over an error one), deterministic."""
+def error_bucket(reason: str) -> str:
+    """A coarse class of an error reason. Only the class is ever shown: a reason may quote
+    server text."""
+    for prefix, name in (
+        ("context overflow", "context overflow"),
+        ("suspected truncation", "suspected truncation"),
+        ("cannot pin model version", "unpinned model version"),
+        ("model version", "unpinned model version"),
+        ("unreadable cache entry", "unreadable cache entry"),
+        ("cache conflict", "cache conflict"),
+        ("ledger append failed", "ledger write failed"),
+        ("primary call failed", "provider call failed"),
+        ("repair call failed", "provider call failed"),
+    ):
+        if reason.startswith(prefix):
+            return name
+    return "other"
+
+
+def _records_of(
+    store: RunStore, cells: Sequence[Cell]
+) -> tuple[dict[Cell, RunRecord], Counter[Cell]]:
+    """The cached record of each cell, and per cell how many records of other inputs were
+    excluded as stale. A record counts only if it matches the cell's expected input hash (when
+    the cell has one); a completed record is preferred over an error one."""
     want: dict[tuple[str, Task, Condition, str, int], list[Cell]] = defaultdict(list)
     for c in cells:
         want[(c.item_id, c.task, c.condition, c.model, c.trial)].append(c)
     found: dict[Cell, RunRecord] = {}
+    stale: Counter[Cell] = Counter()
     for rec in sorted(store.cache.iter_records(), key=lambda r: r.cache_key):
         k = rec.key
         for c in want.get((k.item_id, k.task, k.condition, k.model, k.trial_id), ()):
             if k.model_version != c.model_version or k.prompt_sha256 != c.prompt_sha256:
                 continue
+            if c.input_sha256 is not None and k.input_sha256 != c.input_sha256:
+                stale[c] += 1
+                continue
             old = found.get(c)
             if old is None or (old.status == "error" and rec.status != "error"):
                 found[c] = rec
-    return found
+    return found, stale
 
 
 def render_run_report(
@@ -62,13 +89,16 @@ def render_run_report(
     version: str,
     contexts: Sequence[ContextsMeta],
     prompt_shas: dict[str, str],
-    notes: Sequence[str] = (),
+    t1_unchecked: bool = False,
 ) -> str:
     cells = [c for c in plan.cells if c.model == model]
-    recs = _records_of(store, cells)
+    recs, stale = _records_of(store, cells)
     entries = defaultdict(list)
+    attempts: Counter[tuple[str, str, str, str, int]] = Counter()  # calls per cell slot
     for e in store.ledger.entries():
         entries[e.cache_key].append(e)
+        if e.item_id is not None and e.condition is not None and e.trial_id is not None:
+            attempts[(e.task, e.condition, e.item_id, e.model, e.trial_id)] += 1
     lines: list[str] = []
     w = lines.append
     w(f"# Run report: {m.name} / {model}")
@@ -89,6 +119,9 @@ def render_run_report(
         w(f"- {label}: {', '.join(f'`{v}`' for v in sorted(vals)) or 'none recorded'}")
     for name, sha in sorted(prompt_shas.items()):
         w(f"- prompt {name} sha256 `{sha}`")
+    if t1_unchecked:
+        w("- T1 inputs unchecked: no letter text was available; T1 cells match on item, version "
+          "and prompt only")  # fmt: skip
     w(f"- corpus {m.corpus or 'n/a'}; retriever {m.retriever}")
     views = sorted({x.index_view_version for x in contexts})
     cfg_shas = sorted({x.retrieval_config_sha256 for x in contexts})
@@ -107,11 +140,12 @@ def render_run_report(
     w("")
     w(f"First-attempt pass is status ok without the repair call, over completed records (ok, "
       f"format_failure, refusal). Parse-failure rate is format_failure over completed, against the "
-      f"M3 threshold of {M3_PARSE_FAILURE_MAX:.0%}.")  # fmt: skip
+      f"M3 threshold of {M3_PARSE_FAILURE_MAX:.0%}. Stale records (made from other inputs than the "
+      "current ones) are excluded and counted.")  # fmt: skip
     w("")
-    w("| task | condition | inputs | cells | ok | format_failure | refusal | missing | repaired "
-      "| first-attempt pass | parse failures | M3 |")  # fmt: skip
-    w("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    w("| task | condition | inputs | cells | ok | format_failure | refusal | missing | stale "
+      "(excluded) | repaired | first-attempt pass | parse failures | M3 |")  # fmt: skip
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     reasons: Counter[tuple[str, str, str, str]] = Counter()
     for key, cs in sorted(groups.items()):
         got = [recs[c] for c in cs if c in recs and recs[c].status != "error"]
@@ -121,12 +155,22 @@ def render_run_report(
         first = sum(1 for r in got if r.status == "ok" and not r.repaired)
         for c in miss:
             r = recs.get(c)
-            why = "error: " + short(r.error_reason or "unknown") if r else "absent"
+            slot = (c.task.value, c.condition.value, c.item_id, c.model, c.trial)
+            tried = attempts.get(slot, 0)
+            if r is not None:
+                why = "error: " + short(error_bucket(r.error_reason or ""))
+            elif tried:
+                why = f"error: attempted ({tried} call(s)), no completed record"
+            else:
+                why = "absent"
             reasons[(*key, why)] += 1
         ff = n["format_failure"]
+        # BUILD_PLAN section 4, week 4, M3 ("parse failures <5%"): format_failure over completed
+        # answers (ok + format_failure + refusal), counted after the one repair.
         m3 = "n/a" if done == 0 else ("within" if ff / done <= M3_PARSE_FAILURE_MAX else "ABOVE")
         w(f"| {' | '.join(key)} | {len(cs)} | {n['ok']} | {ff} | {n['refusal']} | {len(miss)} "
-          f"| {sum(1 for r in got if r.repaired)} | {pct(first, done)} | {pct(ff, done)} "
+          f"| {sum(stale[c] for c in cs)} | {sum(1 for r in got if r.repaired)} "
+          f"| {pct(first, done)} | {pct(ff, done)} "
           f"| {m3} |")  # fmt: skip
     w("")
     w("Missing cells by reason:")
@@ -161,6 +205,4 @@ def render_run_report(
     skipped = Counter((s.condition.value, s.reason) for s in plan.skipped if s.model == model)
     for (cond, why), count in sorted(skipped.items()):
         w(f"- skipped {count} items: {cond}: {why}")
-    for note in notes:
-        w(f"- {note}")
     return finalize("\n".join(lines) + "\n")

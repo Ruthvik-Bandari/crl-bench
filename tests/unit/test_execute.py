@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from crl_bench.corpus.chunk import INDEX_VIEW_VERSION
 from crl_bench.evaluation.retrieval_eval import LetterMeta
 from crl_bench.pilot import load_letter_texts
 from crl_bench.providers.base import ChatRequest, ChatResponse, ProviderError
@@ -319,3 +320,134 @@ def test_a_test_report_goes_to_the_ignored_runs_dir(tmp_path: Path) -> None:
     assert report_path(m, "fake", reports_dir=Path("reports"), runs_dir=Path("runs")) == Path(
         "runs/reports/run-t-fake.md"
     )
+
+
+# --- fix round 1 -----------------------------------------------------------------------------
+
+
+def test_interrupt_in_the_middle_of_a_t1_batch_then_resume(tmp_path: Path) -> None:
+    m = _matrix()
+    store = RunStore(tmp_path / "runs")
+    with pytest.raises(Interrupted):
+        _go(m, Fake(interrupt_at=1), store)
+    assert len(list(store.cache.iter_records())) == 1
+    fake = Fake()
+    _go(m, fake, store)
+    assert fake.calls == 11  # 12 cells in all, one already cached
+    assert len(list(store.cache.iter_records())) == 12
+
+
+def test_budget_of_zero_stops_before_the_first_item(tmp_path: Path) -> None:
+    fake = Fake()
+    result = _go(_matrix(trials=1), fake, RunStore(tmp_path / "runs"), budget=Budget(0.0))
+    assert result.budget_stopped
+    assert fake.calls == 0
+
+
+def test_retrieval_trials_have_distinct_keys_with_the_index_view_in_the_params(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cs, bundle = store_and_bundle
+    m = _matrix(
+        tasks=["T2"], letters="gold", dev_gold="x.jsonl", t23_inputs=["gold"],
+        conditions=["retrieval"], corpus="v1", trials=3,
+    )  # fmt: skip
+    store = RunStore(tmp_path / "runs")
+    _go(m, Fake(), store, golds=[_gold("L1", QUOTE)], chunk_store=cs, contexts=_contexts(bundle))
+    recs = list(store.cache.iter_records())
+    assert len(recs) == 3
+    assert len({r.cache_key for r in recs}) == 3
+    for r in recs:
+        assert r.key.params["index_view_version"] == INDEX_VIEW_VERSION
+        assert r.key.params["corpus_version"] == "v1"
+        assert "retrieval_config_sha256" in r.key.params
+    item = context_item(bundle, QUOTE, cs)
+    monkeypatch.setattr("crl_bench.runs.runner.INDEX_VIEW_VERSION", "index-3")
+    other = context_item(bundle, QUOTE, cs)
+    assert item.key_params["index_view_version"] != other.key_params["index_view_version"]
+    with pytest.raises(ValueError, match="index view"):
+        context_item(bundle, QUOTE, cs, index_view_version="index-2")  # meta says old view
+
+
+def test_tampered_bundle_is_a_typed_error(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    cs, bundle = store_and_bundle
+    tampered = bundle.model_copy(update={"input_sha256": "0" * 64})
+    with pytest.raises(ExecuteError, match="input_sha256"):
+        _go(
+            _rag_matrix(), Fake(), RunStore(tmp_path / "r"), golds=[_gold("L1", QUOTE)],
+            chunk_store=cs, contexts=_contexts(tampered),
+        )  # fmt: skip
+
+
+def test_refrozen_bundle_makes_cells_absent_and_the_report_excludes_old_records(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    from crl_bench.runs.matrix import dry_run_lines
+
+    cs, bundle = store_and_bundle
+    m = _rag_matrix()
+    golds = [_gold("L1", QUOTE)]
+    store = RunStore(tmp_path / "runs")
+    result = _go(m, Fake(), store, golds=golds, chunk_store=cs, contexts=_contexts(bundle))
+    assert not result.plan.missing
+    # the same item re-frozen with another passage block: another input hash
+    new = bundle.model_copy(update={"input_sha256": "1" * 64})
+    plan = plan_from_cache(m, LETTERS, store, result.versions, _contexts(new), golds)
+    stale_cells = [c for c in plan.missing if c.condition is Condition.RETRIEVAL]
+    assert len(stale_cells) == 1
+    assert not [c for c in plan.missing if c.condition is Condition.CLOSED_BOOK]
+    lines = dry_run_lines(m, plan, {"fake": _cfg()}, result.versions)
+    assert any("retrieval" in ln and "(absent 1, error 0)" in ln for ln in lines)
+    text = _reports(m, store, plan, tmp_path / "out", result.versions)
+    row = next(ln for ln in text.splitlines() if ln.startswith("| T2 | retrieval"))
+    cols = [c.strip() for c in row.strip("|").split("|")]
+    assert cols[4] == "0"  # ok: the old record is excluded
+    assert cols[8] == "1"  # stale (excluded)
+
+
+def test_an_attempted_cell_without_a_record_reports_an_error_bucket_not_absent(
+    tmp_path: Path,
+) -> None:
+    from crl_bench.runs.report import error_bucket
+
+    m = _matrix(tasks=["T2"], letters="gold", dev_gold="x.jsonl", t23_inputs=["gold"], trials=1)
+    store = RunStore(tmp_path / "runs")
+    cfg = _cfg(context_window=150)  # every answer overflows the window: an uncached error
+    result = _go(m, Fake(), store, cfg=cfg, golds=[_gold("L1", QUOTE)])
+    assert result.summary.by_status["error"] == 1
+    assert error_bucket(result.summary.errors[0][2]) == "context overflow"
+    text = _reports(m, store, result.plan, tmp_path / "out", result.versions)
+    assert "error: attempted (1 call(s)), no completed record" in text
+    assert QUOTE not in text
+
+
+def test_budget_note_is_not_in_the_report(tmp_path: Path) -> None:
+    cfg = _cfg(price_in_per_mtok=100_000.0, price_out_per_mtok=0.0)
+    m = _matrix(trials=1)
+    store = RunStore(tmp_path / "runs")
+    result = _go(m, Fake(), store, cfg=cfg, budget=Budget(15.0))
+    assert result.notes
+    online = _reports(m, store, result.plan, tmp_path / "a", result.versions)
+    again = _reports(
+        m, store, plan_from_cache(m, LETTERS, store, result.versions, {}), tmp_path / "b",
+        result.versions,
+    )  # fmt: skip
+    assert "budget" not in online
+    assert online == again
+
+
+def test_t1_cells_carry_the_letter_text_hash_and_a_changed_text_is_stale(
+    tmp_path: Path,
+) -> None:
+    m = _matrix(tasks=["T1"], trials=1)
+    store = RunStore(tmp_path / "runs")
+    result = _go(m, Fake(), store)
+    same = plan_from_cache(m, LETTERS, store, result.versions, {}, texts=TEXTS)
+    assert not same.missing
+    edited = {**TEXTS, "L1": "edited letter"}
+    plan = plan_from_cache(m, LETTERS, store, result.versions, {}, texts=edited)
+    assert [c.item_id for c in plan.missing] == ["L1"]
+    plan_unchecked = plan_from_cache(m, LETTERS, store, result.versions, {})
+    assert not plan_unchecked.missing  # no text: inputs unchecked

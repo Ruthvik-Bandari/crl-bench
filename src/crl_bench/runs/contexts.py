@@ -260,6 +260,28 @@ def usable_metas(
     ]
 
 
+def bundle_shas(
+    usable: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]],
+) -> dict[tuple[str, Condition], dict[str, str | None]]:
+    """item id -> the bundle's ``input_sha256``, per (model, condition), for ``plan_matrix``."""
+    return {k: {i: b.input_sha256 for i, b in v.items()} for k, v in usable.items()}
+
+
+def usable_views(
+    loaded: LoadedContexts, versions: Mapping[str, str]
+) -> dict[tuple[str, Condition], dict[str, str]]:
+    """item id -> the index view version its contexts file recorded (C11)."""
+    out: dict[tuple[str, Condition], dict[str, str]] = {}
+    for (model, cond), files in loaded.items():
+        out[(model, cond)] = {
+            b.item_id: info.index_view_version
+            for info, bundles in files
+            if _usable(info, model, versions)
+            for b in bundles
+        }
+    return out
+
+
 def usable_bundles(
     loaded: LoadedContexts, versions: Mapping[str, str]
 ) -> dict[tuple[str, Condition], dict[str, ContextBundle]]:

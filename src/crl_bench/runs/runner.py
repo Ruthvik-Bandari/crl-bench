@@ -40,6 +40,7 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ValidationError
 
+from crl_bench.corpus.chunk import INDEX_VIEW_VERSION
 from crl_bench.hashing import cache_key, canonical_json, sha256_text
 from crl_bench.prompts import PASSAGES_FIELD, PromptTemplate, neutralize, passages_block, render
 from crl_bench.providers.base import ChatRequest, ChatResponse, Provider, ProviderError
@@ -102,10 +103,22 @@ def deficiency_item(item_id: str, quote: str) -> BatchItem:
     return BatchItem(item_id, {DEFICIENCY_FIELD: quote}, condition=Condition.CLOSED_BOOK)
 
 
-def context_item(bundle: ContextBundle, quote: str, store: ChunkStore) -> BatchItem:
+def context_item(
+    bundle: ContextBundle,
+    quote: str,
+    store: ChunkStore,
+    *,
+    index_view_version: str | None = None,
+) -> BatchItem:
     """The RETRIEVAL/ORACLE T2/T3 item: the quote plus the rendered passage block, so
     ``input_sha256`` covers the passages. Refuses a quote the bundle was not built from, or a
-    store other than the one the bundle was built on."""
+    store other than the one the bundle was built on. ``index_view_version`` (the bundle meta's,
+    C11) must equal this code's ``INDEX_VIEW_VERSION``; it is part of the run key's params."""
+    if index_view_version is not None and index_view_version != INDEX_VIEW_VERSION:
+        raise ValueError(
+            f"{bundle.item_id}: the contexts were built with index view {index_view_version!r}, "
+            f"this code is {INDEX_VIEW_VERSION!r}; rebuild them with `retrieval contexts`"
+        )
     if bundle.condition is Condition.CLOSED_BOOK:
         raise ValueError(f"{bundle.item_id}: a closed-book run has no context bundle")
     if bundle.chunk_manifest_sha256 != store.chunk_manifest_sha256:
@@ -127,6 +140,7 @@ def context_item(bundle: ContextBundle, quote: str, store: ChunkStore) -> BatchI
         {
             "corpus_version": bundle.corpus_version,
             "retrieval_config_sha256": bundle.retrieval_config_sha256,
+            "index_view_version": INDEX_VIEW_VERSION,
         },
         bundle.condition,
     )

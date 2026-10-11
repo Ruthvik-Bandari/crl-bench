@@ -641,6 +641,13 @@ def counted_gold_references(d: GoldDeficiency) -> list[tuple[GoldReference, list
     return out
 
 
+def corpus_gold_targets(d: GoldDeficiency) -> frozenset[str]:
+    """The gold targets a corpus document can match: those of the counted references (resolved
+    or ambiguous), statutes dropped. The one definition behind the ORACLE gold-flag check, the
+    gold-passage citation rate and the contexts' ``ordered_gold_targets``."""
+    return frozenset(t for _, targets in counted_gold_references(d) for t in targets)
+
+
 def gold_targets(d: GoldDeficiency, *, chosen_only: bool = False) -> frozenset[str]:
     return frozenset(
         t
@@ -774,7 +781,7 @@ def rag_sample(
 ) -> RagSample:
     cited = [c for ref in (out.references if out else []) for c in ref.citation_ids]
     context = set(bundle.passage_ids)
-    gold = gold_targets(item.deficiency)
+    gold = corpus_gold_targets(item.deficiency)
     gold_in_context = {c for c in context if _chunk_is_gold(c, gold, doc_targets)}
     inserted = set(bundle.inserted_gold)
     return RagSample(
@@ -1509,12 +1516,19 @@ def _load_rag(
     if contexts is None:
         raise ScoreError(f"--condition {condition.value} needs --contexts <frozen bundles file>")
     from crl_bench.corpus.config import load_retrieval_config
-    from crl_bench.retrieval.context import build_query, ordered_gold_targets
-    from crl_bench.runs.contexts import ContextsError, meta_path_for, read_bundles
+    from crl_bench.retrieval.context import build_query
+    from crl_bench.runs.contexts import (
+        BundleMetaMismatchError,
+        ContextsError,
+        meta_path_for,
+        read_bundles,
+    )
     from crl_bench.runs.runner import context_item
 
     try:
         bundles, meta = read_bundles(contexts, meta_path_for(contexts))
+    except BundleMetaMismatchError:
+        raise
     except ContextsError as exc:
         raise ScoreError(str(exc)) from exc
     if (meta.condition, meta.split, meta.inputs) != (condition, split, "g"):
@@ -1522,12 +1536,6 @@ def _load_rag(
             f"{contexts.name} holds {meta.condition.value}/{meta.split}/#{meta.inputs} contexts, "
             f"not {condition.value}/{split}/#g"
         )
-    if any(
-        (b.corpus_version, b.retrieval_config_sha256)
-        != (meta.corpus_version, meta.retrieval_config_sha256)
-        for b in bundles
-    ):
-        raise ScoreError(f"{contexts.name}: a bundle disagrees with its meta (corpus or config)")
     if any(b.input_sha256 is None for b in bundles):
         raise ScoreError(f"{contexts.name}: a bundle has no input_sha256; rebuild the contexts")
     by_item = {i.item_id: i for i in items}
@@ -1549,7 +1557,7 @@ def _load_rag(
                 f"corpus {meta.corpus_version}; the manifest does not match the contexts"
             )
         if condition is Condition.ORACLE:
-            gold = frozenset(ordered_gold_targets(by_item[b.item_id].deficiency))
+            gold = corpus_gold_targets(by_item[b.item_id].deficiency)
             computed = {c for c in b.passage_ids if _chunk_is_gold(c, gold, doc_targets)}
             if computed != {p.chunk_id for p in b.passages if p.is_gold}:
                 raise BundleGoldMismatchError(

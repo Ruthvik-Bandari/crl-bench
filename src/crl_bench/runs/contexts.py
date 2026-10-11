@@ -67,6 +67,10 @@ class ContextsError(ValueError):
     """Contexts cannot be built, located, or read."""
 
 
+class BundleMetaMismatchError(ContextsError):
+    """A bundle's corpus version or config sha disagrees with its contexts meta."""
+
+
 class ContextsFrozenError(ContextsError):
     """The file is frozen and the new bytes differ."""
 
@@ -213,11 +217,20 @@ def read_bundles(path: Path, meta_path: Path) -> tuple[list[ContextBundle], Cont
         data = path.read_bytes()
         if sha256_bytes(data) != meta.bundles_sha256:
             raise ContextsError(f"{path.name} does not match its meta")
-        return [
+        bundles = [
             ContextBundle.model_validate_json(line) for line in data.decode("utf-8").splitlines()
-        ], meta
+        ]
     except (OSError, ValidationError) as exc:
         raise ContextsError(f"{path.name}: unreadable contexts ({type(exc).__name__})") from exc
+    for b in bundles:
+        if (b.corpus_version, b.retrieval_config_sha256) != (
+            meta.corpus_version,
+            meta.retrieval_config_sha256,
+        ):
+            raise BundleMetaMismatchError(
+                f"{path.name}: bundle {b.item_id} disagrees with its meta (corpus or config)"
+            )
+    return bundles, meta
 
 
 LoadedContexts = dict[tuple[str, Condition], list[tuple[ContextsMeta, list[ContextBundle]]]]

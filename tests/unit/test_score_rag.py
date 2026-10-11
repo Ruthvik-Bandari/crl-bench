@@ -504,3 +504,44 @@ def test_injected_chunk_store_verifies_the_bundles(
         _score(tmp_path, w, real_catalogs, chunk_store=other)
     text = _score(tmp_path, w, real_catalogs, chunk_store=store)
     assert "input hashes re-verified against the corpus text" in text
+
+
+def test_one_gold_target_definition_for_the_oracle_check_and_the_metric() -> None:
+    from crl_bench.retrieval.context import ordered_gold_targets
+    from crl_bench.schemas import CitationStatus, GoldReference
+
+    base = _gold_letter("crl-a").deficiencies[1]
+    statute = GoldReference(
+        text="section 505", source="named_in_letter", origin="annotator_added",
+        status=CitationStatus.RESOLVED, targets=["FD&C Act 505(b)(2)"],
+    )  # fmt: skip
+    d = base.model_copy(update={"references": [*base.references, statute]})
+    assert sc.corpus_gold_targets(d) == frozenset(ordered_gold_targets(d))
+    assert sc.corpus_gold_targets(d) == frozenset({"21 CFR 211.68"})  # the statute is dropped
+    statute_only = base.model_copy(update={"references": [statute]})
+    assert sc.corpus_gold_targets(statute_only) == frozenset()
+
+
+def test_a_bundle_that_disagrees_with_its_meta_is_refused_everywhere(
+    tmp_path: Path, store: ChunkStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crl_bench.runs.contexts import BundleMetaMismatchError, load_contexts, read_bundles
+    from crl_bench.schemas import RunMatrix
+
+    w = _world(tmp_path, store, monkeypatch)
+    bundles, meta = read_bundles(w["path"], meta_path_for(w["path"]))
+    other = [b.model_copy(update={"corpus_version": "v2"}) for b in bundles]
+    path = tmp_path / "ctx2" / "contexts-v1-retrieval-dev-g.jsonl"
+    meta2 = meta.model_copy(update={"bundles_sha256": sha256_bytes(render_bundles(other))})
+    write_bundles(path, meta_path_for(path), other, meta2)
+    with pytest.raises(BundleMetaMismatchError, match="disagrees with its meta"):
+        read_bundles(path, meta_path_for(path))
+    m = RunMatrix.model_validate(
+        {"name": "t", "split": "dev", "letters": "gold", "dev_gold": "x.jsonl", "tasks": ["T2"],
+         "t23_inputs": ["gold"], "conditions": ["retrieval"], "corpus": "v1", "models": ["fake"],
+         "trials": 1}
+    )  # fmt: skip
+    with pytest.raises(BundleMetaMismatchError):
+        load_contexts(m, manifest_dir=tmp_path, contexts_root=tmp_path / "ctx2")
+    with pytest.raises(BundleMetaMismatchError):
+        _score(tmp_path, {**w, "path": path})

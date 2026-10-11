@@ -1,5 +1,7 @@
 """Split, gold sample, gold freeze, `--split` export and load_gold (synthetic, offline)."""
 
+import csv
+import io
 import json
 from pathlib import Path
 from typing import Any
@@ -379,7 +381,7 @@ def test_gold_sample_is_test_only_and_rerun_needs_extend_or_force(repo: Repo) ->
     assert not set(repo.sample_ids) & set(repo.dev)
     assert set(repo.double) <= set(repo.sample_ids)
     with pytest.raises(SplitError, match="--extend-to"):
-        write_sample(repo.man, repo.interim, EXPORT, letters=10, double_frac=0.4)
+        write_sample(repo.man, repo.interim, EXPORT, letters=12, double_frac=0.4)
     path, ext = write_sample(
         repo.man, repo.interim, EXPORT, letters=10, double_frac=0.4, extend_to=16
     )
@@ -617,6 +619,8 @@ def test_cli_freeze_prints_tag_command_and_does_not_tag(repo: Repo) -> None:
     res = runner.invoke(app, args)
     assert res.exit_code == 0, res.output
     assert "git tag gold-v1" in res.output
+    assert "0 dev gold letters" in res.output
+    assert "-dev.jsonl" not in res.output  # no dev letters: no dev file is named
     again = runner.invoke(app, args)
     assert again.exit_code == 1
     assert "already frozen" in again.output
@@ -675,7 +679,40 @@ def test_references_only_change_needs_its_own_row(repo: Repo) -> None:
     adj = _adj_with(repo, lid, lambda g: _with(g, references=[ref]))
     with pytest.raises(FreezeError, match=rf"{lid}#d1/references"):
         repo.run(adj=adj)
-    _write_log(repo, _row(f"{lid}#d1", "references", "", "", "21 CFR 211.68"))
+    _write_log(repo, _row(f"{lid}#d1", "references", "", "", '["21 CFR 211.68"]'))
+    assert repo.run(adj=adj)["adjudication"]["double_via_log"] == 1
+
+
+def _csv_row(*fields: str) -> str:
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerow(fields)
+    return buf.getvalue()
+
+
+def test_references_final_label_is_a_json_list_even_with_a_semicolon_in_a_reference(
+    repo: Repo,
+) -> None:
+    lid = repo.double[0]
+    texts = ["Guidance for Industry; Stability", "21 CFR 211.68"]
+    refs = [
+        GoldReference(
+            text=t,
+            source="named_in_letter",
+            origin="annotator_added",
+            status=CitationStatus.UNRESOLVED,
+            targets=[],
+        )
+        for t in texts
+    ]
+    adj = _adj_with(repo, lid, lambda g: _with(g, references=refs))
+
+    def row(final: str) -> str:
+        return _csv_row(f"{lid}#d1", "references", "", "", final, "r", "2.1", "1.3", "Ruthvik")
+
+    _write_log(repo, row("; ".join(texts)))
+    with pytest.raises(FreezeError, match=r"final_label .* != adjudicated value"):
+        repo.run(adj=adj)  # the old "; "-joined form is ambiguous and refused
+    _write_log(repo, row(json.dumps(texts)))
     assert repo.run(adj=adj)["adjudication"]["double_via_log"] == 1
 
 
@@ -793,3 +830,56 @@ def test_freeze_guards_a_corrupt_sample_manifest(repo: Repo) -> None:
     (repo.man / f"gold-sample-{EXPORT}.json").write_text("{not json")
     with pytest.raises(FreezeError, match="not valid JSON"):
         repo.run()
+
+
+# --- final-review fixes ------------------------------------------------------------------------
+
+
+def test_published_freeze_files_and_dir_are_world_readable(repo: Repo) -> None:
+    repo.run()
+    vdir = repo.out / "v1"
+    modes = {
+        p.name: p.stat().st_mode & 0o777
+        for p in (vdir, vdir / "pre-adjudication", *vdir.rglob("*.json*"))
+    }
+    assert modes["v1"] == 0o755
+    assert modes["pre-adjudication"] == 0o755
+    files = [m for n, m in modes.items() if n.endswith((".json", ".jsonl"))]
+    assert files
+    assert all(m == 0o644 for m in files), modes
+
+
+def test_atomic_writes_are_0644(tmp_path: Path) -> None:
+    from crl_bench.io import atomic_write_bytes, atomic_write_text
+
+    atomic_write_text(tmp_path / "t.txt", "x")
+    atomic_write_bytes(tmp_path / "b.bin", b"x")
+    assert (tmp_path / "t.txt").stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / "b.bin").stat().st_mode & 0o777 == 0o644
+
+
+def test_freeze_error_id_lists_are_capped_at_ten(repo: Repo) -> None:
+    many = [f"crl-x{i:02d}" for i in range(25)]
+    dup = [gold(i, "0" * 64) for i in many[:12] for _ in (0, 1)]
+    with pytest.raises(FreezeError, match=r"\+2 more") as exc:
+        repo.run(a1=dup)
+    assert "crl-x11" not in str(exc.value)  # the 11th and 12th are summarised, not listed
+    assert "crl-x09" in str(exc.value)
+
+
+def test_gold_sample_with_identical_arguments_is_a_noop(repo: Repo) -> None:
+    path = repo.man / f"gold-sample-{EXPORT}.json"
+    before = path.read_bytes()
+    mtime = path.stat().st_mtime_ns
+    cli = ["--manifest-dir", str(repo.man), "--interim-dir", str(repo.interim)]
+    res = runner.invoke(app, ["gold", "sample", "--letters", "10", "--double-frac", "0.4", *cli])
+    assert res.exit_code == 0, res.output
+    assert res.output.startswith("unchanged ")
+    assert path.read_bytes() == before
+    assert path.stat().st_mtime_ns == mtime  # not even rewritten
+    split = runner.invoke(app, ["gold", "split", "--manifest-dir", str(repo.man)])
+    assert split.exit_code == 0
+    assert split.output.startswith("unchanged ")
+    other = runner.invoke(app, ["gold", "sample", "--letters", "12", "--double-frac", "0.4", *cli])
+    assert other.exit_code == 1
+    assert "--extend-to" in other.output

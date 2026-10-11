@@ -260,9 +260,12 @@ kappa at least 0.5 on the pilot (M1) and at least 0.6 on the full double-annotat
    (k counts such items in the order of the final file), with field `item` and final_label `added`.
    `field` is a codebook field name (span, primary_category, secondary_category, unreadable,
    references, fda_requests, note) and `final_label` is the final value (a category value, `true` or
-   `false`, `start:end` for a span, references as their texts joined by `; `). Every change from
-   A1 needs its own row, and a row without a change or a disagreement is rejected at the freeze. Pre-adjudication exports are archived and
-   used for agreement. A rule change during the main round bumps the codebook version and
+   `false`, `start:end` for a span; `references` as a JSON list of their texts, for example
+   `["21 CFR 211.68", "Guidance for Industry; Stability"]`; `fda_requests` as a JSON list of
+   `start:end` spans). A change to the letter's `abstain_note` has a row with item_id = the
+   letter id, field `abstain_note` and final_label = the final note (empty when removed). Every
+   change from A1 needs its own row, and a row without a change or a disagreement is rejected at
+   the freeze. Pre-adjudication exports are archived and used for agreement. A rule change during the main round bumps the codebook version and
    triggers re-review of the affected items.
 5. **Freeze.** Freeze the gold set before any model output is scored against it. Tag the commit.
    After the tag, nothing changes without a decision-log entry in `protocols/decisions.md`.

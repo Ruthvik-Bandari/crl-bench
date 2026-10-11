@@ -95,9 +95,12 @@ titles); guidance titles absent from the current-only catalog are reported as `u
 selectable (`--t1-prompt t1_extraction.v1`; default v2); v1 and v2 reports sit side by side.
 
 Re-running with a warm cache makes no model calls and rewrites a byte-identical report. Score
-extraction against frozen gold with `crl_bench.evaluation.t1.t1_match` (quotes are located in the
-letter, matched one-to-one by character IoU >= 0.5 with a 3x length bound each way, page
-furniture ignored, per codebook E4); `evaluation.pilot.t1_recall` is deprecated. Tests that call
+cached runs against frozen gold with `crl-bench score --gold v1 --split test --model <alias> --out
+reports/score-<tag>.md` (see `annotation/README.md` section 6; T1 uses `t1_match`: quotes are
+located in the letter, matched one-to-one by character IoU >= 0.5 with a 3x length bound each way,
+page furniture ignored, per codebook E4). No CLI yet runs T1 on test letters or T2/T3 on gold-input
+`#g` items (the full-runs PR adds `crl-bench run`), so `crl-bench score` is tested on synthetic
+records only. Tests that call
 a real model carry `@pytest.mark.live` and run only with `CRL_BENCH_LIVE=1`.
 
 ### Reproduce the pilot tables on a clean clone (no Ollama, no letter text)

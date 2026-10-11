@@ -10,10 +10,12 @@ Refuses (nothing written) unless all of these hold (D-016):
 * the gold sample was drawn from this split (sha) and every sample letter is in A1 and in the
   adjudicated file; nothing outside the sample is (A1, A2, adjudicated); A2 is exactly the double
   list; the adjudicated file is test-only;
-* for each double letter, every disagreement ``compute_agreement`` finds has a row in the
-  adjudication log; wherever there are no log rows (agreed double letters, single letters) the
-  adjudicated labels equal A1's; the log parses with the codebook header and its
-  ``codebook_version`` equals the codebook's;
+* adjudication is checked per ITEM: single letters equal A1; in a double letter every field of an
+  item that differs from A1 (and every added or removed item) needs its own log row, every
+  disagreement ``compute_agreement`` finds has a row, a row is accepted only when it is required
+  and its ``final_label`` equals the adjudicated value (``references`` and ``fda_requests`` are
+  JSON lists); the log parses with the codebook header and its ``codebook_version`` equals the
+  codebook's;
 * the optional dev gold holds only dev-split letters (no adjudication needed) and shares no letter
   with the test gold.
 
@@ -30,6 +32,7 @@ import re
 import shutil
 import tempfile
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +65,15 @@ class FreezeError(ValueError):
     pass
 
 
+MAX_IDS = 10
+
+
+def _ids(items: Iterable[str]) -> str:
+    """An id list for an error message: the first ten, then "+N more"."""
+    xs = list(items)
+    return str(xs) if len(xs) <= MAX_IDS else f"{xs[:MAX_IDS]} +{len(xs) - MAX_IDS} more"
+
+
 def version_dir(out_dir: Path, version: str) -> Path:
     """Everything a freeze writes lives in ``<out>/<version>/`` (published by one rename)."""
     return out_dir / version
@@ -82,10 +94,10 @@ def _load_gold(path: Path, label: str, alias: str | None) -> list[GoldLetter]:
             ) from exc
     dup = sorted(i for i, c in Counter(g.letter_id for g in out).items() if c > 1)
     if dup:
-        raise FreezeError(f"{label}: duplicate letters {dup}")
+        raise FreezeError(f"{label}: duplicate letters {_ids(dup)}")
     wrong = sorted(g.letter_id for g in out if alias is not None and g.annotator != alias)
     if wrong:
-        raise FreezeError(f"{label}: letters not annotated by {alias}: {wrong}")
+        raise FreezeError(f"{label}: letters not annotated by {alias}: {_ids(wrong)}")
     return out
 
 
@@ -199,9 +211,9 @@ def _fmt(field: str, d: GoldDeficiency) -> str:
     if field == "unreadable":
         return str(d.unreadable).lower()
     if field == "references":
-        return "; ".join(r.text for r in d.references)
+        return json.dumps([r.text for r in d.references], ensure_ascii=False)
     if field == "fda_requests":
-        return "; ".join(f"{r.span.start}:{r.span.end}" for r in d.fda_requests)
+        return json.dumps([f"{r.span.start}:{r.span.end}" for r in d.fda_requests])
     return d.note
 
 
@@ -246,11 +258,12 @@ def _check_adjudication(
             )
         except AgreementError as exc:
             raise FreezeError(f"agreement could not be computed: {exc}") from exc
-        disagree = {
-            d.item_a1 or d.item_a2.replace("#d", "#A2:d")  # type: ignore[union-attr]
-            for d in res.disagreements
-            if d.item_a1 or d.item_a2
-        }
+        disagree: set[str] = set()
+        for d in res.disagreements:
+            if d.item_a1:
+                disagree.add(d.item_a1)
+            elif d.item_a2:
+                disagree.add(d.item_a2.replace("#d", "#A2:d"))
         disagree |= {*res.abstain_only_a1, *res.abstain_only_a2}
     else:
         disagree = set()
@@ -330,12 +343,14 @@ def _check_adjudication(
     unlogged = sorted(f"{i}/{f}" for i, f in required if (i, f) not in seen)
     if unlogged:
         raise FreezeError(
-            f"adjudicated labels change A1 without a log row (item_id/field): {unlogged}"
+            f"adjudicated labels change A1 without a log row (item_id/field): {_ids(unlogged)}"
         )
     needed = {i for i in disagree if i in valid}
     missing = sorted(needed - {r["item_id"] for r in log})
     if missing:
-        raise FreezeError(f"disagreements with no row in the adjudication log (item_id): {missing}")
+        raise FreezeError(
+            f"disagreements with no row in the adjudication log (item_id): {_ids(missing)}"
+        )
     changed = {i.split("#", 1)[0] for i, _ in required}
     logged = {r["item_id"].split("#", 1)[0] for r in log}
     return {
@@ -389,25 +404,25 @@ def freeze(
     for golds, label in ((g1, "A1"), (g2, "A2"), (gadj, "adjudicated")):
         in_dev = sorted(g.letter_id for g in golds if g.letter_id in dev)
         if in_dev:
-            raise FreezeError(f"{label}: dev letters must not be in the test gold: {in_dev}")
+            raise FreezeError(f"{label}: dev letters must not be in the test gold: {_ids(in_dev)}")
         outside = sorted(g.letter_id for g in golds if g.letter_id not in in_sample)
         if outside:
-            raise FreezeError(f"{label}: letters outside the gold sample: {outside}")
+            raise FreezeError(f"{label}: letters outside the gold sample: {_ids(outside)}")
     not_dev = sorted(g.letter_id for g in gdev if g.letter_id not in dev)
     if not_dev:
-        raise FreezeError(f"dev gold: letters not in the dev split: {not_dev}")
+        raise FreezeError(f"dev gold: letters not in the dev split: {_ids(not_dev)}")
     both = sorted({g.letter_id for g in gdev} & {g.letter_id for g in gadj})
     if both:
-        raise FreezeError(f"dev gold and test gold share letters: {both}")
+        raise FreezeError(f"dev gold and test gold share letters: {_ids(both)}")
     for golds, label, want in ((g1, "A1", in_sample), (gadj, "adjudicated", in_sample)):
         gone = sorted(want - {g.letter_id for g in golds})
         if gone:
-            raise FreezeError(f"{label} is missing sample letters: {gone}")
+            raise FreezeError(f"{label} is missing sample letters: {_ids(gone)}")
     if {g.letter_id for g in g2} != double:
         raise FreezeError(
             "A2 must hold exactly the double-annotation list; "
-            f"missing {sorted(double - {g.letter_id for g in g2})}, "
-            f"not on the list {sorted({g.letter_id for g in g2} - double)}"
+            f"missing {_ids(sorted(double - {g.letter_id for g in g2}))}, "
+            f"not on the list {_ids(sorted({g.letter_id for g in g2} - double))}"
         )
 
     needed = {g.letter_id for g in (*g1, *g2, *gadj, *gdev)}
@@ -421,7 +436,7 @@ def freeze(
     )
     if stale:
         raise FreezeError(
-            f"extracted rows {stale} were made by a different extractor than the committed "
+            f"extracted rows {_ids(stale)} were made by a different extractor than the committed "
             f"meta ({anchor['letters_extractor_version']}); re-run `crl-bench extract letters`"
         )
 
@@ -495,6 +510,8 @@ def freeze(
             tmp / f"gold-{version}.meta.json",
             (json.dumps(meta, indent=1, sort_keys=True) + "\n").encode(),
         )
+        tmp.chmod(0o755)  # mkdtemp makes 0700; the published version dir is a normal directory
+        (tmp / "pre-adjudication").chmod(0o755)
         tmp.rename(final_dir)  # one rename publishes every output at once
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

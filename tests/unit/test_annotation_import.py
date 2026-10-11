@@ -610,3 +610,29 @@ def test_cli_import_end_to_end(
     res = runner.invoke(cli.app, ["annotate", "import", str(src), "--annotator-alias", "A1", *args])
     assert res.exit_code == 1
     assert "text integrity" in res.output
+
+
+def test_an_empty_export_is_refused() -> None:
+    from crl_bench.annotation.importer import import_export, letter_ids_in
+
+    with pytest.raises(AnnotationImportError, match="empty"):
+        letter_ids_in([])
+    with pytest.raises(AnnotationImportError, match="empty"):
+        import_export([], {}, "A1", lambda t, o: [], {}, {})  # type: ignore[arg-type, return-value]
+
+
+def test_cli_import_of_an_empty_export_refuses_and_writes_nothing(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from crl_bench.cli import app
+
+    empty = tmp_path / "empty.json"
+    empty.write_text("[]")
+    out = tmp_path / "a1.jsonl"
+    res = CliRunner().invoke(
+        app, ["annotate", "import", str(empty), "--annotator-alias", "A1", "--out", str(out)]
+    )
+    assert res.exit_code == 1
+    assert "empty" in res.output
+    assert "Traceback" not in res.output
+    assert not out.exists()

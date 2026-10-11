@@ -195,6 +195,35 @@ def build_sample(
     }
 
 
+def _draw(
+    manifest_dir: Path,
+    interim_dir: Path,
+    export: str,
+    split: dict[str, Any],
+    test_letters: list[SplitLetter],
+    letters: int,
+    double_frac: float,
+    seed: int,
+    previous: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    split_sha = sha256_file(split_path(manifest_dir, export))
+    if previous is not None and previous["split_sha256"] != split_sha:
+        raise SplitError("the split manifest changed since the sample was drawn")
+    test_ids = set(split["letter_ids"]["test"])
+    canon = load_canonical(manifest_dir, interim_dir, export, test_ids)
+    proposals = {i: len(presegment(c.letter.text)) for i, c in canon.items()}
+    return build_sample(
+        test_letters,
+        export=export,
+        seed=seed,
+        target_letters=letters,
+        double_frac=double_frac,
+        split_sha256=split_sha,
+        proposals=proposals,
+        previous=previous,
+    )
+
+
 def write_sample(
     manifest_dir: Path,
     interim_dir: Path,
@@ -223,26 +252,23 @@ def write_sample(
             raise SplitError(f"--extend-to {extend_to} is not above the current {have} letters")
         letters = extend_to
     elif previous is not None and not force:
+        same = (
+            previous["seed"] == seed
+            and previous["target_letters"] == letters
+            and previous["double_frac"] == double_frac
+            and previous["split_sha256"] == sha256_file(split_path(manifest_dir, export))
+        )
+        if same:  # identical arguments over the same split: nothing to do, nothing rewritten
+            return path, previous
         raise SplitError(
-            f"{path} exists; nothing was written. Use --extend-to N to grow it (append-only) "
-            "or --force for a deliberate re-draw"
+            f"{path} exists and differs from the sample these arguments produce; nothing was "
+            "written. Use --extend-to N to grow it (append-only) or --force for a deliberate "
+            "re-draw"
         )
     else:
         previous = None
-    split_sha = sha256_file(split_path(manifest_dir, export))
-    if previous is not None and previous["split_sha256"] != split_sha:
-        raise SplitError("the split manifest changed since the sample was drawn")
-    canon = load_canonical(manifest_dir, interim_dir, export, test_ids)
-    proposals = {i: len(presegment(c.letter.text)) for i, c in canon.items()}
-    result = build_sample(
-        test_letters,
-        export=export,
-        seed=seed,
-        target_letters=letters,
-        double_frac=double_frac,
-        split_sha256=split_sha,
-        proposals=proposals,
-        previous=previous,
+    result = _draw(
+        manifest_dir, interim_dir, export, split, test_letters, letters, double_frac, seed, previous
     )
     atomic_write_text(path, json.dumps(result, indent=1, sort_keys=True) + "\n")
     return path, result

@@ -148,6 +148,9 @@ model responses, publish the cache as a release asset, pinned by hash. This is d
 only; nothing is published by the code. The cache holds model output, so check the data license
 of the letters before uploading anything that quotes them.
 
+GNU tar is required (`--sort`, `--owner` and `--mtime` are not in macOS bsdtar): on macOS run
+`brew install gnu-tar` and use `gtar` in place of `tar` below. `sha256sum` is `shasum -a 256` on macOS.
+
 ```bash
 # from the repo root, after `crl-bench runs missing ...` reports nothing missing
 tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \

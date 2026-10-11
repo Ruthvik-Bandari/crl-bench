@@ -126,6 +126,16 @@ def test_ece_bins_are_lo_exclusive_hi_inclusive() -> None:
     assert ece([s2(1, conf=0.0), s2(2, pred=CE, conf=0.1)]) == pytest.approx(0.45)
 
 
+def test_ece_float_guard_rounds_to_1e9_but_keeps_real_edge_crossings() -> None:
+    # 0.1000001 is above the 0.1 edge: bin 1 apart from the 0.1 sample in bin 0
+    # (0.5 * |1 - 0.1| + 0.5 * |0 - 0.1000001| = 0.50000005; one shared bin would give 0.39999995)
+    apart = ece([s2(1, conf=0.1), s2(2, pred=CE, conf=0.1000001)])
+    assert apart == pytest.approx(0.50000005, abs=1e-9)
+    # 0.1 * 3 is 0.30000000000000004 but still sits in (0.2, 0.3] with 0.3: one bin, 0.2
+    assert 0.1 * 3 > 0.3
+    assert ece([s2(1, conf=0.1 * 3), s2(2, pred=CE, conf=0.3)]) == pytest.approx(0.2)
+
+
 def test_ece_excludes_abstentions_unreadable_and_failures() -> None:
     samples = [
         s2(1, conf=0.8),  # the only counted sample: correct at 0.8 -> |1 - 0.8| = 0.2
@@ -473,6 +483,8 @@ def _record(
     fields: dict[str, str] | None = None,
     status: str = "ok",
     temperature: float = 0.7,
+    prompt_sha: str | None = None,
+    schema_sha: str = SCHEMA_SHA,
 ) -> RunRecord:
     key = RunKey(
         task=task,
@@ -480,9 +492,9 @@ def _record(
         item_id=item_id,
         model="fake",
         model_version=VERSION,
-        prompt_sha256=T1_SHA if task is Task.T1_EXTRACTION else T23_SHA,
+        prompt_sha256=prompt_sha or (T1_SHA if task is Task.T1_EXTRACTION else T23_SHA),
         input_sha256=_fields_sha(fields or {}),
-        output_schema_sha256=SCHEMA_SHA,
+        output_schema_sha256=schema_sha,
         params={"temperature": temperature, "seed": 100 + trial, "trial_id": trial},
         trial_id=trial,
     )
@@ -620,6 +632,7 @@ def test_render_score_end_to_end_hand_checked(tmp_path: Path, real_catalogs: Cat
     assert "micro precision: 1.000" in report
     assert "micro recall: 1.000" in report
     assert "D-010 request coverage" in report
+    assert "not de-duplicated" in report  # M9: repeated citations each take a rank
     assert "- accuracy: 1.000" in report
     assert "- ECE (10 equal-width bins; answered readable samples): 0.100" in report  # |1-0.9|
     assert "document-level Hit@1 (eligible samples 4): 1.000" in report  # 2 letters x 2 trials
@@ -937,3 +950,189 @@ def test_report_has_rq4_bucket_table_and_answered_fraction(
     assert "answered fraction 1.000 of 8 readable samples" in report
     assert "ranks resolved citations in order" in report
     assert "95% CI" in report.split("complete-group samples:")[1]
+
+
+# --- final-review fixes --------------------------------------------------------------------
+
+
+def _score_world(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogs: Catalogs,
+    extra: Sequence[RunRecord] = (),
+    *,
+    schema_for: Mapping[tuple[str, int], str] | None = None,
+    trials: int | None = None,
+) -> str:
+    """``run_score`` over synthetic gold and a synthetic cache (loaders patched, no data/)."""
+    from types import SimpleNamespace
+
+    import crl_bench.evaluation.score as sc
+    from crl_bench.prompts import load_prompt
+
+    golds = [_gold_letter("crl-a"), _gold_letter("crl-b")]
+    letter = SimpleNamespace(
+        letter=SimpleNamespace(text=TEXT), letter_date=date(2020, 1, 1), text_sha256="a" * 64
+    )
+
+    class _Rec:
+        @staticmethod
+        def model_validate_json(line: str) -> SimpleNamespace:
+            return SimpleNamespace(letter_id=line, family_id=f"fam-{line[-1]}")
+
+    manifest = tmp_path / "manifests"
+    manifest.mkdir(parents=True, exist_ok=True)
+    (manifest / "openfda-crl-2026-10-05.jsonl").write_text("crl-a\ncrl-b\n", "utf-8")
+    monkeypatch.setattr(sc, "LetterRecord", _Rec)
+    monkeypatch.setattr(sc, "load_gold", lambda *a, **k: golds)
+    monkeypatch.setattr(
+        sc, "committed_text_hashes", lambda *a, **k: {g.letter_id: "a" * 64 for g in golds}
+    )
+    monkeypatch.setattr(sc, "load_canonical", lambda *a, **k: {g.letter_id: letter for g in golds})
+    t1p, t23p = load_prompt("t1_extraction.v2"), load_prompt("t2t3_classify_map_closed.v1")
+    cache = ResponseCache(tmp_path / "runs" / "cache")
+    schema_for = schema_for or {}
+    t1_out: dict[str, object] = {
+        "deficiencies": [
+            {"quote": Q1, "summary": "s", "fda_requests": [R1]},
+            {"quote": Q2, "summary": "s", "fda_requests": [R2]},
+        ],
+        "abstain_reason": None,
+    }
+    recs: list[RunRecord] = []
+    for g in golds:
+        for t in (0, 1):
+            recs.append(
+                _record(
+                    g.letter_id,
+                    t,
+                    t1_out,
+                    task=Task.T1_EXTRACTION,
+                    fields={"letter_text": TEXT},
+                    prompt_sha=t1p.sha256,
+                )
+            )
+            for i, (q, cat) in enumerate(
+                ((Q1, "product_quality"), (Q2, "facility_inspections")), 1
+            ):
+                item = f"{g.letter_id}#g{i}"
+                recs.append(
+                    _record(
+                        item,
+                        t,
+                        _t23(cat, 0.9),
+                        fields={"deficiency_text": q},
+                        prompt_sha=t23p.sha256,
+                        schema_sha=schema_for.get((item, t), SCHEMA_SHA),
+                    )
+                )
+    for r in (*recs, *extra):
+        cache.put(r)
+    return sc.run_score(
+        gold_version="v1",
+        split="test",
+        model="fake",
+        model_version=None,
+        condition=Condition.CLOSED_BOOK,
+        t1_prompt="t1_extraction.v2",
+        t23_prompt="t2t3_classify_map_closed.v1",
+        trials=trials,
+        headline=None,
+        gold_dir=tmp_path / "gold",
+        manifest_dir=manifest,
+        interim_dir=tmp_path / "interim",
+        catalog_dir=tmp_path,
+        runs_dir=tmp_path / "runs",
+        export="2026-10-05",
+        catalogs=catalogs,
+        n_resamples=20,
+    )
+
+
+def test_score_ignores_stale_cached_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    from crl_bench.prompts import load_prompt
+
+    clean = _score_world(tmp_path / "clean", monkeypatch, real_catalogs)
+    t23p = load_prompt("t2t3_classify_map_closed.v1")
+    # records cached when crl-a#g1 was another deficiency (input = Q2's quote), wrong label
+    stale = [
+        _record(
+            "crl-a#g1",
+            t,
+            _t23("labeling", 0.95),
+            fields={"deficiency_text": Q2},
+            prompt_sha=t23p.sha256,
+        )
+        for t in (0, 1, 2)
+    ]
+    dirty = _score_world(tmp_path / "dirty", monkeypatch, real_catalogs, stale)
+    assert "- excluded stale records: 0" in clean
+    assert "- excluded stale records: 3" in dirty
+    assert dirty.replace("records: 3", "records: 0") == clean
+
+
+def test_score_refuses_several_output_schemas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_catalogs: Catalogs
+) -> None:
+    with pytest.raises(ScoreError, match="several output schemas") as e:
+        _score_world(tmp_path, monkeypatch, real_catalogs, schema_for={("crl-a#g1", 1): "9" * 64})
+    assert "9" * 64 in str(e.value)
+    assert "\n" not in str(e.value)
+
+
+def test_select_records_refuses_duplicate_item_trial_pairs() -> None:
+    a = _record("crl-a#g1", 0, _t23())
+    b = _record("crl-a#g1", 0, _t23(), temperature=0.7).model_copy(
+        update={"key": a.key.model_copy(update={"params": {**a.key.params, "seed": 999}})}
+    )
+    with pytest.raises(ScoreError, match="several cached records"):
+        select_records(
+            [a, b],
+            model="fake",
+            model_version=None,
+            task=Task.T2_CLASSIFICATION,
+            condition=Condition.CLOSED_BOOK,
+            prompt_sha256=T23_SHA,
+            item_ids={"crl-a#g1"},
+        )
+
+
+def test_cli_prompt_errors_are_one_line_without_a_traceback(tmp_path: Path) -> None:
+    pilot_sel = REPO / "data" / "manifests" / "pilot-selection-2026-10-05.json"
+    commands = [
+        ["score", "--gold", "v1", "--split", "dev", "--model", "m", "--t1-prompt", "nope"],
+        ["pilot", "--offline", "--t1-prompt", "nope", "--runs-dir", str(tmp_path)],
+        [
+            "runs",
+            "missing",
+            "--pilot",
+            str(pilot_sel),
+            "--model",
+            "m",
+            "--t1-prompt",
+            "nope",
+            "--runs-dir",
+            str(tmp_path),
+        ],
+    ]
+    for args in commands:
+        extra = ["--out", str(tmp_path / "o.md")] if args[0] == "score" else []
+        res = CliRunner().invoke(app, [*args, *extra])
+        assert res.exit_code == 1, (args, res.output)
+        assert "must end in a version" in res.output
+        assert "Traceback" not in res.output
+        assert len(res.output.strip().splitlines()) == 1
+
+
+def test_cli_missing_gold_and_prompt_name_their_producers(tmp_path: Path) -> None:
+    base = ["score", "--split", "test", "--model", "m", "--out", str(tmp_path / "o.md")]
+    res = CliRunner().invoke(app, [*base, "--gold", "v9", "--gold-dir", str(tmp_path)])
+    assert res.exit_code == 1
+    assert "crl-bench gold freeze" in res.output
+    assert "the command that makes it" not in res.output
+    res = CliRunner().invoke(app, [*base, "--gold", "v9", "--t1-prompt", "nope.v9"])
+    assert res.exit_code == 1
+    assert "committed, restore it with git" in res.output
+    assert len(res.output.strip().splitlines()) == 1

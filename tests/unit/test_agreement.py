@@ -344,7 +344,7 @@ def test_few_clusters_warning_and_single_family_ci_undefined() -> None:
     one = {k: "F" for k in fam}
     res1 = compute_agreement(a1, a2, one, n_resamples=50)
     assert res1.classification.ci.lo is None
-    assert "undefined (fewer than 2 families) \u26a0 few clusters (1 families)" in (
+    assert "undefined (fewer than 2 families) \u26a0 few clusters (1 family)" in (
         render_agreement_report(res1, round_name="pilot", sha_a1=SHA, sha_a2=SHA)
     )
 
@@ -358,7 +358,7 @@ def test_many_clusters_have_no_cluster_warning() -> None:
 
 def test_high_skip_rate_is_flagged() -> None:
     from crl_bench.evaluation.agreement import BootstrapCI
-    from crl_bench.evaluation.agreement import _ci as fmt
+    from crl_bench.evaluation.agreement import fmt_ci as fmt
 
     assert "resamples undefined" not in fmt(BootstrapCI(0.1, 0.9, 100, 96, 20))  # 4%
     flagged = fmt(BootstrapCI(0.1, 0.9, 100, 90, 20))  # 10%
@@ -658,6 +658,7 @@ def test_cli_writes_a_deterministic_text_free_report(tmp_path: Path) -> None:
     (tmp_path / "r2").mkdir()
     res1, out = _cli(tmp_path / "r1", "pilot")
     assert res1.exit_code == 0, res1.output
+    assert str(tmp_path / "r1" / "dis.md") in res1.output  # M11: the disagreements path is echoed
     first = out.read_bytes()
     _, out2 = _cli(tmp_path / "r2", "pilot")
     assert first == out2.read_bytes()

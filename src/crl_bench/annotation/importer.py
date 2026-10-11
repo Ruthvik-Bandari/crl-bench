@@ -502,6 +502,8 @@ def letter_ids_in(export: object) -> set[str]:
     """Letter ids of every task in an export; a clean error when the export is not a task list."""
     if not isinstance(export, list) or not all(isinstance(t, dict) for t in export):
         raise AnnotationImportError("malformed Label Studio export: expected a JSON list of tasks")
+    if not export:
+        raise AnnotationImportError("the Label Studio export is empty ([]): nothing to import")
     return {_task_letter(t) for t in export}
 
 
@@ -516,6 +518,8 @@ def import_export(
     """All annotated tasks as gold letters, plus the number of tasks without an annotation."""
     if not isinstance(export, list) or not all(isinstance(t, dict) for t in export):
         raise AnnotationImportError("malformed Label Studio export: expected a JSON list of tasks")
+    if not export:
+        raise AnnotationImportError("the Label Studio export is empty ([]): nothing to import")
     out: list[GoldLetter] = []
     skipped = 0
     seen: set[str] = set()

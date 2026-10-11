@@ -45,17 +45,19 @@ annotator_chosen view: no annotator_chosen target) are not eligible. Citation st
 use the pilot's view (guidance absent from the catalog is ``unverifiable``; CFR "paragraph not
 checked" is its own bucket). The nonexistent-citation rate is verified_invalid rows over all
 predicted rows (only CFR sections and ICH codes beyond the family range can be verified_invalid).
-Closed-book ``citation_ids`` are fabricated passage ids and are counted separately.
+Hit@k does not de-duplicate: a citation repeated across reference strings takes a rank for every
+occurrence. Closed-book ``citation_ids`` are fabricated passage ids and are counted separately.
 
-RQ4. Records are grouped by RunKey minus (trial_id, seed). A group is complete when every trial
-0..k-1 has a non-error record (``missing_runs`` decides); only complete groups are scored and the
+RQ4. Records are grouped by RunKey minus (trial_id, seed). The trial set is every trial id in
+``--trials N`` (0..N-1), else the distinct ids present. A group is complete when every trial in
+the set has a non-error record (``missing_runs`` decides); only complete groups are scored and the
 rest are listed. pass@1 is the mean single-sample accuracy; pass^k the share of readable items
 correct on all k trials (k trials present, at least 2); the expected value under independence is
 pass@1 raised to k; run-to-run agreement is the mean over items of the share of trial pairs whose
 primary category agrees (a failure or abstention is the label "no answer").
 
 All intervals are percentile cluster-bootstrap 95% CIs that resample families
-(``agreement.cluster_bootstrap``), printed with ``agreement._ci`` and its warnings.
+(``agreement.cluster_bootstrap``), printed with ``agreement.fmt_ci`` and its warnings.
 """
 
 from __future__ import annotations
@@ -67,6 +69,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from itertools import combinations
 from pathlib import Path
 from typing import Final
@@ -78,9 +81,9 @@ from crl_bench.annotation.tasks import committed_text_hashes, load_canonical
 from crl_bench.evaluation.agreement import (
     N_RESAMPLES,
     BootstrapCI,
-    _ci,
-    _f,
     cluster_bootstrap,
+    fmt_ci,
+    fmt_metric,
 )
 from crl_bench.evaluation.t1 import T1Match, t1_match
 from crl_bench.pilot_refs import resolve_reference_string, shown_status
@@ -156,6 +159,28 @@ def gold_item_index(golds: Sequence[GoldLetter], family_of: Mapping[str, str]) -
 # --- sample selection ----------------------------------------------------------------------
 
 
+def _relevant(
+    records: Sequence[RunRecord],
+    *,
+    model: str,
+    model_version: str | None,
+    task: Task,
+    condition: Condition,
+    prompt_sha256: str,
+    item_ids: set[str],
+) -> list[RunRecord]:
+    return [
+        r
+        for r in records
+        if r.key.model == model
+        and r.key.task is task
+        and r.key.condition is condition
+        and r.key.prompt_sha256 == prompt_sha256
+        and r.key.item_id in item_ids
+        and (model_version is None or r.key.model_version == model_version)
+    ]
+
+
 def select_records(
     records: Sequence[RunRecord],
     *,
@@ -166,17 +191,19 @@ def select_records(
     prompt_sha256: str,
     item_ids: set[str],
 ) -> list[RunRecord]:
-    """Records of one task for these items; refuses several model versions or parameter sets."""
-    out = [
-        r
-        for r in records
-        if r.key.model == model
-        and r.key.task is task
-        and r.key.condition is condition
-        and r.key.prompt_sha256 == prompt_sha256
-        and r.key.item_id in item_ids
-        and (model_version is None or r.key.model_version == model_version)
-    ]
+    """Records of one task for these items; refuses several versions, parameter sets or schemas.
+
+    Also refuses several surviving records for one (item, trial).
+    """
+    out = _relevant(
+        records,
+        model=model,
+        model_version=model_version,
+        task=task,
+        condition=condition,
+        prompt_sha256=prompt_sha256,
+        item_ids=item_ids,
+    )
     versions = sorted({r.key.model_version for r in out})
     if len(versions) > 1:
         raise ScoreError(f"{task.value}: several model versions {versions}; pass --model-version")
@@ -186,7 +213,61 @@ def select_records(
             f"{task.value}: records carry {len(shapes)} different parameter sets (excluding "
             "seed and trial); score one temperature/budget at a time"
         )
+    schemas = sorted({r.key.output_schema_sha256 for r in out})
+    if len(schemas) > 1:
+        raise ScoreError(f"{task.value}: several output schemas {schemas}; score one at a time")
+    pairs = Counter((r.key.item_id, r.key.trial_id) for r in out)
+    if dup := sum(n > 1 for n in pairs.values()):
+        raise ScoreError(
+            f"{task.value}: {dup} (item, trial) pair(s) have several cached records; "
+            "pass --model-version or score one run set at a time"
+        )
     return sorted(out, key=lambda r: (r.key.item_id, r.key.trial_id))
+
+
+def select_current(
+    records: Sequence[RunRecord],
+    *,
+    inputs: Mapping[str, str],
+    trials: Sequence[int] | None,
+    model: str,
+    model_version: str | None,
+    task: Task,
+    condition: Condition,
+    prompt_sha256: str,
+    item_ids: set[str],
+) -> tuple[list[RunRecord], int]:
+    """``select_records`` over only the records that match an expected run, plus the stale count.
+
+    ``inputs`` maps item_id to the input_sha256 the current gold produces. A record of this
+    task, model, prompt and items whose input differs (cached against an older gold) or whose
+    trial is outside ``trials`` is dropped and counted before any refusal check.
+    """
+    mine = _relevant(
+        records,
+        model=model,
+        model_version=model_version,
+        task=task,
+        condition=condition,
+        prompt_sha256=prompt_sha256,
+        item_ids=item_ids,
+    )
+    keep = [
+        r
+        for r in mine
+        if inputs.get(r.key.item_id) == r.key.input_sha256
+        and (trials is None or r.key.trial_id in trials)
+    ]
+    chosen = select_records(
+        keep,
+        model=model,
+        model_version=model_version,
+        task=task,
+        condition=condition,
+        prompt_sha256=prompt_sha256,
+        item_ids=item_ids,
+    )
+    return chosen, len(mine) - len(keep)
 
 
 def _group_params(key: RunKey) -> str:
@@ -395,7 +476,9 @@ def ece(samples: Sequence[T2Sample]) -> float | None:
     bins: dict[int, list[T2Sample]] = defaultdict(list)
     for s in ans:
         conf = s.confidence or 0.0
-        bins[max(0, -(-round(conf * 1_000_000) // 100_000) - 1)].append(s)  # (lo, hi]; 0 in bin 0
+        # (lo, hi]; 0 in bin 0. Round to 1e-9 first so a float such as 0.1 * 3 = 0.30000000000000004
+        # does not leave its bin; a confidence 1e-7 above an edge still moves to the next bin.
+        bins[max(0, -(-round(conf * 1_000_000_000) // 100_000_000) - 1)].append(s)
     total = 0.0
     for members in bins.values():
         acc = sum(s.correct for s in members) / len(members)
@@ -739,6 +822,7 @@ class ScoreSetup:
     export: str
     anchor_digest: str  # sha256 over the committed (letter_id, text_sha256) pairs
     headline: bool
+    excluded_stale: int = 0  # cached records not matching an expected run (older gold input)
 
 
 @dataclass(frozen=True)
@@ -753,7 +837,11 @@ def _fmt(x: float | None) -> str:
 
 
 def _line(name: str, value: float | None, ci: BootstrapCI) -> str:
-    return f"- {name}: {_f(value)}; 95% CI {_ci(ci)}"
+    return f"- {name}: {fmt_metric(value)}; 95% CI {fmt_ci(ci)}"
+
+
+def _t1_stat(i: int, samples: Sequence[T1Sample]) -> float | None:
+    return t1_prf(samples)[i]
 
 
 def _t1_section(samples: Sequence[T1Sample], n_resamples: int) -> list[str]:
@@ -768,7 +856,7 @@ def _t1_section(samples: Sequence[T1Sample], n_resamples: int) -> list[str]:
     out.append("")
     prf = t1_prf(samples)
     for i, name in enumerate(("precision", "recall", "F1")):
-        ci = _boot(samples, fam, lambda ss, i=i: t1_prf(ss)[i], n_resamples)  # type: ignore[misc]
+        ci = _boot(samples, fam, partial(_t1_stat, i), n_resamples)
         out.append(_line(f"micro {name}", prf[i], ci))
     out.append(
         f"- counts: gold {sum(s.n_gold for s in samples)}, predicted "
@@ -828,7 +916,7 @@ def _t2_section(samples: Sequence[T2Sample], n_resamples: int) -> list[str]:
     out.append(
         f"- abstentions: {sum(s.abstained for s in samples)} "
         f"(on UNREADABLE items {sum(s.abstained and s.unreadable for s in samples)}); "
-        f"abstention precision {_f(prec)}, recall {_f(rec)}"
+        f"abstention precision {fmt_metric(prec)}, recall {fmt_metric(rec)}"
     )
     out.append(
         "- failed samples (format_failure or refusal), counted incorrect on readable items: "
@@ -866,8 +954,9 @@ def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -
         "Hit@k ranks resolved citations in order, within each reference string and across "
         "strings, and takes the first k citations; an unresolved string contributes none. So "
         'Hit@3 is not "any of the (at most 3) reference strings": a string that packs several '
-        "citations uses several ranks. Eligible samples include UNREADABLE items, abstained and "
-        "failed samples (eligible misses)."
+        "citations uses several ranks, and a citation repeated across strings is not "
+        "de-duplicated (each occurrence takes a rank). Eligible samples include UNREADABLE "
+        "items, abstained and failed samples (eligible misses)."
     )
     out.append("")
     views: list[tuple[str, Callable[[T3Sample], bool | None]]] = [
@@ -886,7 +975,7 @@ def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -
             _line(
                 f"{name} (eligible samples {n_eligible(samples, fn)})",
                 hit_rate(samples, fn),
-                _boot(samples, fam, lambda ss, fn=fn: hit_rate(ss, fn), n_resamples),  # type: ignore[misc]
+                _boot(samples, fam, partial(hit_rate, fn=fn), n_resamples),
             )
         )
     out.append("")
@@ -976,7 +1065,8 @@ def _rq4_section(
             )
         )
         out.append(
-            f"- expected p^{k} under independence (pass@1^{k}): {_f(rq4_independence(items))}; "
+            f"- expected p^{k} under independence (pass@1^{k}): "
+            f"{fmt_metric(rq4_independence(items))}; "
             "D-004: the gap between observed and expected is mostly arithmetic"
         )
         out.append(
@@ -1080,6 +1170,7 @@ def render_score(
         f"- expected samples ({k_expected} trial(s); T1 per letter, T2+T3 per gold item): "
         f"{len(expected)}; missing {len(gaps)} (absent {by_reason['absent']}, "
         f"error {by_reason['error']}); missing samples are not scored",
+        f"- excluded stale records: {setup.excluded_stale}",
         "",
     ]
     out += _t1_section(t1_samples, n_resamples)
@@ -1098,6 +1189,26 @@ def _parse_t1(rec: RunRecord) -> ExtractionOutput | None:
         return None
 
 
+def _input_shas(
+    golds: Sequence[GoldLetter], items: Sequence[GoldItem], letters: Mapping[str, LetterInfo]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Expected input_sha256 per T1 letter and per T2+T3 gold item, from the current gold."""
+    from crl_bench.hashing import canonical_json, sha256_text
+    from crl_bench.runs.runner import deficiency_item
+
+    t1 = {
+        g.letter_id: sha256_text(canonical_json({"letter_text": letters[g.letter_id].text}))
+        for g in golds
+    }
+    t23 = {
+        it.item_id: sha256_text(
+            canonical_json(dict(deficiency_item(it.item_id, it.deficiency.quote).fields))
+        )
+        for it in items
+    }
+    return t1, t23
+
+
 def _expected(
     setup: ScoreSetup,
     golds: Sequence[GoldLetter],
@@ -1105,10 +1216,8 @@ def _expected(
     letters: Mapping[str, LetterInfo],
     trials: Sequence[int],
 ) -> list[ExpectedRun]:
-    from crl_bench.hashing import canonical_json, sha256_text
-    from crl_bench.runs.runner import deficiency_item
-
     cond = Condition(setup.condition)
+    t1_sha, t23_sha = _input_shas(golds, items, letters)
     out = [
         ExpectedRun(
             g.letter_id,
@@ -1118,14 +1227,12 @@ def _expected(
             t,
             setup.model_version,
             setup.t1_prompt_sha256,
-            sha256_text(canonical_json({"letter_text": letters[g.letter_id].text})),
+            t1_sha[g.letter_id],
         )
         for g in golds
         for t in trials
     ]
     for it in items:
-        fields = deficiency_item(it.item_id, it.deficiency.quote).fields
-        sha = sha256_text(canonical_json(dict(fields)))
         out += [
             ExpectedRun(
                 it.item_id,
@@ -1135,7 +1242,7 @@ def _expected(
                 t,
                 setup.model_version,
                 setup.t23_prompt_sha256,
-                sha,
+                t23_sha[it.item_id],
             )
             for t in trials
         ]
@@ -1165,10 +1272,13 @@ def run_score(
     """Load frozen gold and the run cache and render the report.
 
     Refuses: a dev report asked to be a headline; gold whose text hash differs from the committed
-    extraction anchor; several model versions or parameter sets among the records.
+    extraction anchor; several model versions, parameter sets or output schemas among the
+    records. Records that do not match an expected run (input hash of the current gold, trial id)
+    are excluded and counted.
     """
     if split == "dev" and headline:
         raise ScoreError("a dev report is never a headline result; drop --headline")
+    t1_tpl, t23_tpl = load_prompt(t1_prompt), load_prompt(t23_prompt)
     golds = load_gold(gold_version, split, gold_dir=gold_dir, manifest_dir=manifest_dir)
     committed = committed_text_hashes(manifest_dir, export)
     check_anchor(golds, committed)
@@ -1193,12 +1303,15 @@ def run_score(
         )
         for g in golds
     }
-    t1_tpl, t23_tpl = load_prompt(t1_prompt), load_prompt(t23_prompt)
     cache = ResponseCache(runs_dir / "cache")
     records = list(cache.iter_records())
     gold_items = gold_item_index(golds, family_of)
-    t1_records = select_records(
+    t1_sha, t23_sha = _input_shas(golds, gold_items, letters)
+    wanted = None if trials is None else range(trials)
+    t1_records, stale1 = select_current(
         records,
+        inputs=t1_sha,
+        trials=wanted,
         model=model,
         model_version=model_version,
         task=Task.T1_EXTRACTION,
@@ -1206,8 +1319,10 @@ def run_score(
         prompt_sha256=t1_tpl.sha256,
         item_ids={g.letter_id for g in golds},
     )
-    t23_records = select_records(
+    t23_records, stale23 = select_current(
         records,
+        inputs=t23_sha,
+        trials=wanted,
         model=model,
         model_version=model_version,
         task=Task.T2_CLASSIFICATION,
@@ -1236,6 +1351,7 @@ def run_score(
         export=export,
         anchor_digest=digest,
         headline=split == "test" if headline is None else headline,
+        excluded_stale=stale1 + stale23,
     )
     return render_score(
         setup,

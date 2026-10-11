@@ -9,15 +9,15 @@ from collections import Counter
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Literal, NoReturn
 
 import typer
 
 from crl_bench import __version__
 from crl_bench.annotation.freeze import FreezeError, GoldError, freeze
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
-from crl_bench.annotation.sample import split_letter_ids, write_sample
-from crl_bench.annotation.split import SPLIT_DEFAULT_SEED, SplitError, write_split
+from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sample
+from crl_bench.annotation.split import SPLIT_DEFAULT_SEED, SplitError, split_path, write_split
 from crl_bench.annotation.tasks import (
     DEFAULT_OUT,
     TaskExportError,
@@ -89,7 +89,7 @@ from crl_bench.pilot_scored import (
     render_scored,
     write_fixture,
 )
-from crl_bench.prompts import load_prompt
+from crl_bench.prompts import PromptError, load_prompt
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
@@ -140,6 +140,9 @@ _PRODUCERS = (  # path fragment -> the command that produces that input
     ("catalog-ich", "`crl-bench catalog ich`"),
     ("catalog-cfr", "`crl-bench catalog cfr`"),
     ("ecfr", "`crl-bench catalog cfr`"),
+    ("data/gold", "`crl-bench gold freeze` (frozen gold; see annotation/README.md)"),
+    ("gold-v", "`crl-bench gold freeze` (frozen gold; see annotation/README.md)"),
+    ("prompts/", "COMMITTED"),
 )
 
 
@@ -148,7 +151,10 @@ def _fail(exc: Exception, command: str) -> NoReturn:
     if isinstance(exc, FileNotFoundError) and exc.filename is not None:
         path = str(exc.filename)
         maker = next((cmd for frag, cmd in _PRODUCERS if frag in path), "the command that makes it")
-        message = f"{command}: missing input {path}; produce it with {maker}"
+        if maker == "COMMITTED":
+            message = f"{command}: missing input {path}; it is committed, restore it with git"
+        else:
+            message = f"{command}: missing input {path}; produce it with {maker}"
     else:
         message = f"{command}: {exc}"
     typer.echo(" ".join(message.split()), err=True)
@@ -415,6 +421,7 @@ def pilot(
     if ctx.invoked_subcommand is not None:
         return
     try:
+        load_prompt(t1_prompt)  # fail early and in one line on a bad prompt name
         models = load_models(models_path)
         if model not in models:
             raise ProviderError(f"unknown model {model!r}; have {sorted(models)}")
@@ -462,6 +469,7 @@ def pilot(
         FileNotFoundError,
         OfflineIncompleteError,
         CacheError,
+        PromptError,
     ) as exc:
         _fail(exc, "pilot")
     new = result.t1_summary.new + result.t23_summary.new
@@ -564,7 +572,14 @@ def runs_missing(
         )
         missing = missing_runs(expected, store.cache)
         bad = store.cache.invalid_files()
-    except (FileNotFoundError, KeyError, CacheError, ProviderError, OfflineIncompleteError) as exc:
+    except (
+        FileNotFoundError,
+        KeyError,
+        CacheError,
+        ProviderError,
+        OfflineIncompleteError,
+        PromptError,
+    ) as exc:
         _fail(exc, "runs missing")
     if texts is None:
         typer.echo("note: no letter text; T1 input hashes were not checked", err=True)
@@ -619,7 +634,11 @@ def annotate_export_tasks(
         typer.Option("--letters", help="Letter id; repeat the option or comma-separate."),
     ] = None,
     split: Annotated[
-        str | None, typer.Option(help="dev, test or double (the list from `gold split`).")
+        str | None,
+        typer.Option(
+            help="dev or test (the split from `gold split`); sample (the test letters Ruthvik "
+            "annotates, from `gold sample`) or double (the sample subset both annotators label)."
+        ),
     ] = None,
     out: Annotated[Path, typer.Option(help="Tasks JSON (git-ignored by default).")] = DEFAULT_OUT,
     headings: Annotated[
@@ -671,6 +690,7 @@ def annotate_import(
     if annotator_alias not in ("A1", "A2"):
         typer.echo("annotate import: --annotator-alias must be A1 or A2", err=True)
         raise typer.Exit(code=1)
+    alias: Literal["A1", "A2"] = "A1" if annotator_alias == "A1" else "A2"
     try:
         data = json.loads(export_json.read_text("utf-8"))
         canonical = load_canonical(manifest_dir, interim_dir, export, letter_ids_in(data))
@@ -678,7 +698,7 @@ def annotate_import(
         gold, skipped = import_export(
             data,
             canonical,
-            annotator_alias,  # type: ignore[arg-type]
+            alias,
             lambda text, on: resolve_text(text, on, catalogs),
             load_silver_refs(manifest_dir, export),
             load_guidance_titles(manifest_dir),
@@ -701,6 +721,10 @@ gold_app = typer.Typer(no_args_is_help=True, help="Dev/test split and the gold f
 app.add_typer(gold_app, name="gold")
 
 
+def _bytes_or_none(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
 @gold_app.command("split")
 def gold_split(
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
@@ -714,6 +738,7 @@ def gold_split(
     manifest_dir: ManifestDir = Path("data/manifests"),
 ) -> None:
     """Split included usable letters into dev/test by family (stratified, seeded)."""
+    before = _bytes_or_none(split_path(manifest_dir, export))
     try:
         path, result = write_split(
             manifest_dir, export, seed=seed, test_frac=test_frac, force=force
@@ -721,7 +746,8 @@ def gold_split(
     except (SplitError, FileNotFoundError, ValueError) as exc:
         _fail(exc, "gold split")
     c = result["counts"]
-    typer.echo(f"wrote {path}: {c['dev_letters']} dev and {c['test_letters']} test letters")
+    verb = "unchanged" if path.read_bytes() == before else "wrote"
+    typer.echo(f"{verb} {path}: {c['dev_letters']} dev and {c['test_letters']} test letters")
     for key, row in result["strata"].items():
         typer.echo(f"  {key}: {row}")
 
@@ -748,6 +774,7 @@ def gold_sample(
     ),
 ) -> None:
     """Draw the gold sample (family-whole, stratified) and its double-annotation list."""
+    before = _bytes_or_none(sample_path(manifest_dir, export))
     try:
         path, result = write_sample(
             manifest_dir,
@@ -762,8 +789,9 @@ def gold_sample(
     except (SplitError, TaskExportError, SnapshotError, FileNotFoundError, ValueError) as exc:
         _fail(exc, "gold sample")
     c = result["counts"]
+    verb = "unchanged" if path.read_bytes() == before else "wrote"
     typer.echo(
-        f"wrote {path}: {c['sample_letters']} letters in {c['sample_families']} families, "
+        f"{verb} {path}: {c['sample_letters']} letters in {c['sample_families']} families, "
         f"{c['double_annotate']} double, {c['presegment_proposals']} presegmenter proposals"
     )
     for key, row in result["strata"].items():
@@ -817,9 +845,12 @@ def gold_freeze(
     ) as exc:
         _fail(exc, "gold freeze")
     c = meta["counts"]
+    files = f"{out}/{version}/gold-{version}-test.jsonl"
+    if c["dev_gold_letters"]:
+        files += f" and {out}/{version}/gold-{version}-dev.jsonl"
     typer.echo(
         f"froze {c['test_gold_letters']} test and {c['dev_gold_letters']} dev gold letters as "
-        f"{out}/{version}/gold-{version}-test.jsonl, -dev.jsonl"
+        f"{files}"
     )
     typer.echo(f"commit (git add -f {out}/{version}) and then run: git tag gold-{version}")
 
@@ -881,7 +912,7 @@ def annotate_agreement(
             f"{name} (kappa >= {bar}): {status} \u2014 {kappa_summary(result)}"
             + (" [applies to this round]" if applies else "")
         )
-    typer.echo(f"wrote {out}")
+    typer.echo(f"wrote {out} and {dis_path}")
 
 
 class GoldSplit(StrEnum):
@@ -944,6 +975,7 @@ def score_command(
         CacheError,
         CatalogsMissingError,
         FileNotFoundError,
+        PromptError,
     ) as exc:
         _fail(exc, "score")
     atomic_write_text(out, report)

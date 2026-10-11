@@ -521,7 +521,7 @@ def milestone(kappa: float | None, threshold: float) -> str:
     return "PASS" if kappa >= threshold else "FAIL"
 
 
-def _f(x: float | None, digits: int = 3) -> str:
+def fmt_metric(x: float | None, digits: int = 3) -> str:
     return "undefined" if x is None else f"{x:.{digits}f}"
 
 
@@ -529,10 +529,11 @@ FEW_CLUSTERS = 10
 SKIP_WARN = 0.05
 
 
-def _ci(ci: BootstrapCI) -> str:
+def fmt_ci(ci: BootstrapCI) -> str:
     warn = ""
     if ci.n_clusters < FEW_CLUSTERS:
-        warn += f" \u26a0 few clusters ({ci.n_clusters} families): CI unreliable"
+        unit = "family" if ci.n_clusters == 1 else "families"
+        warn += f" \u26a0 few clusters ({ci.n_clusters} {unit}): CI unreliable"
     if ci.lo is None or ci.hi is None:
         why = (
             "fewer than 2 families"
@@ -552,8 +553,9 @@ def kappa_summary(res: AgreementResult) -> str:
     """\u03ba on N pairs (A1 n1 / A2 n2 deficiencies; extraction F1 x; k excluded UNREADABLE)."""
     cl, p = res.classification, res.extraction.b_vs_a
     return (
-        f"\u03ba={_f(cl.kappa.kappa)} on {cl.kappa.n} pairs (A1 {p.n_a} / A2 {p.n_b} deficiencies; "
-        f"extraction F1 {_f(p.f1)}; {cl.n_excluded_unreadable} excluded UNREADABLE)"
+        f"\u03ba={fmt_metric(cl.kappa.kappa)} on {cl.kappa.n} pairs "
+        f"(A1 {p.n_a} / A2 {p.n_b} deficiencies; "
+        f"extraction F1 {fmt_metric(p.f1)}; {cl.n_excluded_unreadable} excluded UNREADABLE)"
     )
 
 
@@ -577,8 +579,9 @@ def _ids(ids: Sequence[str]) -> str:
 
 def _prf_rows(name: str, p: PRF) -> str:
     return (
-        f"| {name} | {p.n_a} | {p.n_b} | {p.matched} | {_f(p.precision)} | {_f(p.recall)} "
-        f"| {_f(p.f1)} |"
+        f"| {name} | {p.n_a} | {p.n_b} | {p.matched} | {fmt_metric(p.precision)} "
+        f"| {fmt_metric(p.recall)} "
+        f"| {fmt_metric(p.f1)} |"
     )
 
 
@@ -620,7 +623,7 @@ def render_agreement_report(
         "",
         "## Milestones (classification kappa)",
         "",
-        f"- {kappa_summary(res)}, 95% CI {_ci(cl.ci)}",
+        f"- {kappa_summary(res)}, 95% CI {fmt_ci(cl.ci)}",
         f"- M1 (pilot, kappa >= {M1_THRESHOLD}): **{m1}** ({mark1})",
         f"- M2 (full, kappa >= {M2_THRESHOLD}): **{m2}** ({mark2})",
         "",
@@ -634,7 +637,8 @@ def render_agreement_report(
         _prf_rows("A2 against A1", ex.b_vs_a),
         _prf_rows("A1 against A2", ex.a_vs_b),
         "",
-        f"Symmetric F1: {_f(ex.symmetric_f1)} (the two F1s are equal under one-to-one matching).",
+        f"Symmetric F1: {fmt_metric(ex.symmetric_f1)} "
+        "(the two F1s are equal under one-to-one matching).",
         "",
         f"IoU of the {len(ex.ious)} matched pairs:",
         "",
@@ -650,10 +654,10 @@ def render_agreement_report(
         f"- Matched deficiencies: {cl.n_matched}",
         f"- Excluded (either annotator marked UNREADABLE): {cl.n_excluded_unreadable}",
         f"- Pairs analyzed: {cl.kappa.n}",
-        f"- Raw agreement: {_f(cl.kappa.raw_agreement)}",
-        f"- Expected (chance) agreement: {_f(cl.kappa.expected)}",
-        f"- Cohen's kappa: {_f(k)}" + (f" ({cl.kappa.reason})" if cl.kappa.reason else ""),
-        f"- 95% CI (cluster bootstrap over families): {_ci(cl.ci)}",
+        f"- Raw agreement: {fmt_metric(cl.kappa.raw_agreement)}",
+        f"- Expected (chance) agreement: {fmt_metric(cl.kappa.expected)}",
+        f"- Cohen's kappa: {fmt_metric(k)}" + (f" ({cl.kappa.reason})" if cl.kappa.reason else ""),
+        f"- 95% CI (cluster bootstrap over families): {fmt_ci(cl.ci)}",
         "",
     ]
     if cl.categories:
@@ -679,8 +683,8 @@ def render_agreement_report(
         "",
         f"- Pairs: {u.n}; both flagged {u.both}; only A1 {u.only_a1}; only A2 {u.only_a2}; "
         f"neither {u.neither}",
-        f"- Raw agreement: {_f(u.kappa.raw_agreement)}",
-        f"- Cohen's kappa: {_f(u.kappa.kappa)}"
+        f"- Raw agreement: {fmt_metric(u.kappa.raw_agreement)}",
+        f"- Cohen's kappa: {fmt_metric(u.kappa.kappa)}"
         + (f" ({u.kappa.reason})" if u.kappa.reason else ""),
         "",
         "## Guidance references (Jaccard of resolved target sets per matched deficiency)",
@@ -693,8 +697,8 @@ def render_agreement_report(
         "| 95% CI |",
         "|---|---|---|---|---|---|---|",
         *[
-            f"| {j.name} | {j.n_pairs} | {j.n_both_empty} | {_f(j.mean_nonempty)} "
-            f"| {_ci(j.ci_nonempty)} | {_f(j.mean_all)} | {_ci(j.ci_all)} |"
+            f"| {j.name} | {j.n_pairs} | {j.n_both_empty} | {fmt_metric(j.mean_nonempty)} "
+            f"| {fmt_ci(j.ci_nonempty)} | {fmt_metric(j.mean_all)} | {fmt_ci(j.ci_all)} |"
             for j in res.references
         ],
         "",

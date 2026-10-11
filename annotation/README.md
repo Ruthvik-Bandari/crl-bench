@@ -76,3 +76,101 @@ git-ignored (`annotation/exports/`); do not commit them.
 - Nobody picks letters for annotation or double annotation; use `crl-bench gold sample` (the
   gold sample, ~80 letters) and its double list (20% of the sample).
 - If a rule seems wrong, write a note (rule id E1 to E9) rather than improvising.
+
+## 6. Main round → agreement → adjudication → freeze → score
+
+Every command below was run end to end in a scratch clone on synthetic Label Studio exports.
+Paths under `annotation/tasks/`, `annotation/exports/`, `annotation/gold/` and
+`annotation/adjudication/` are git-ignored (they hold letter text or labels).
+
+**A1 (Ruthvik, test sample).**
+
+```bash
+uv run crl-bench annotate export-tasks --split sample --out annotation/tasks/sample.json
+# annotate in Label Studio (section 2), Export > JSON to annotation/exports/ls-A1.json
+uv run crl-bench annotate import annotation/exports/ls-A1.json --annotator-alias A1 \
+    --out annotation/gold/A1.jsonl
+```
+
+Dev letters (no adjudication, never blind) are exported with `--split dev` and imported the same
+way with `--out annotation/gold/dev.jsonl`; pass that file to the freeze as `--dev-gold`.
+
+### A2 (Anish, blind second annotator)
+
+1. Ruthvik runs `uv run crl-bench annotate export-tasks --split double --out
+   annotation/tasks/double.json` and sends Anish only that tasks file.
+2. Anish uses his OWN local Label Studio instance or project (section 1). He never uses a shared
+   project, because A1's labels would be visible there.
+3. Anish installs the committed labeling config (`annotation/labelstudio/config.xml`, section 2)
+   and imports the tasks file.
+4. Anish annotates per `protocols/annotation.md`, then Export > JSON and returns the JSON file.
+5. Ruthvik imports it: `uv run crl-bench annotate import ls-A2.json --annotator-alias A2 --out
+   annotation/gold/A2.jsonl`.
+6. Anish must NOT open, before the freeze tag: `reports/`, `annotation/pilot-reference-audit*.csv`,
+   `runs/`, `data/gold/`, anything under `annotation/gold/`, `annotation/exports/` or
+   `annotation/adjudication/` (they hold A1's labels or the disagreement lists), A1's Label Studio
+   project or its exports, and any model output for a non-development letter.
+
+### Agreement
+
+```bash
+uv run crl-bench annotate agreement annotation/gold/A1.jsonl annotation/gold/A2.jsonl \
+    --round main --out reports/agreement-main.md
+```
+
+It prints the M1 and M2 kappa checks, writes the committed report (aggregates and ids only) and
+the per-item disagreement list `annotation/adjudication/main-disagreements.md` (git-ignored; the
+command echoes both paths). Letters only A1 has are ignored for agreement.
+
+### Adjudication
+
+Resolve each listed item by discussion citing a codebook rule (`protocols/annotation.md`
+section 6 step 4), and write one row per decision to `annotation/adjudication-log.csv` (header
+`item_id,field,A1_label,A2_label,final_label,reason,codebook_rule,codebook_version,decided_by`; quote
+a field that contains a comma). Example row:
+
+```csv
+crl-nda208742-20160721#d1,primary_category,clinical_efficacy,clinical_safety,clinical_safety,E5 tie-break,E5,1.3,A1+A2
+```
+
+`references` and `fda_requests` take a JSON list as `final_label`.
+
+The `--adjudicated` file is a copy of A1's imported JSONL edited to the final labels: the same
+format (one `GoldLetter` JSON object per line), and `annotator` stays `A1`. Letters that are
+single-annotated or fully agreed stay byte-equal to A1's; the freeze refuses any change that has no
+log row. `#dN` is the N-th deficiency of that letter in A1's file (1-based). Example, applying a
+`primary_category` decision with `jq`:
+
+```bash
+cp annotation/gold/A1.jsonl annotation/gold/adjudicated.jsonl
+jq -c --arg id crl-nda208742-20160721 --arg v clinical_safety \
+    'if .letter_id == $id then .deficiencies[0].primary_category = $v else . end' \
+    annotation/gold/adjudicated.jsonl > annotation/gold/adjudicated.tmp \
+    && mv annotation/gold/adjudicated.tmp annotation/gold/adjudicated.jsonl
+```
+
+### Freeze
+
+```bash
+uv run crl-bench gold freeze --a1 annotation/gold/A1.jsonl --a2 annotation/gold/A2.jsonl \
+    --adjudicated annotation/gold/adjudicated.jsonl \
+    --adjudication-log annotation/adjudication-log.csv \
+    --dev-gold annotation/gold/dev.jsonl --version v1     # drop --dev-gold if there is none
+git add -f data/gold/v1 annotation/adjudication-log.csv reports/agreement-main.md
+git commit -m "gold: freeze v1" && git tag gold-v1
+```
+
+The freeze refuses on any gap (nothing is written) and never tags itself.
+
+### Score
+
+```bash
+uv run crl-bench score --gold v1 --split test --model ollama-crl-qwen2.5-14b-16k \
+    --out reports/score-test-ollama-crl-qwen2.5-14b-16k.md
+```
+
+`--split dev` gives a report labelled "DEV, not a headline result". The scorer reads the cached
+runs in `runs/cache`, keeps only records that match the current gold's inputs (it prints
+`excluded stale records: N`), and refuses mixed model versions, parameter sets or output schemas.
+No CLI yet runs T1 on test letters or T2/T3 on gold-input `#g` items (the full-runs PR adds
+`crl-bench run`); until then `crl-bench score` is exercised on synthetic records only.

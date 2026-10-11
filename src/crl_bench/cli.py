@@ -72,6 +72,22 @@ from crl_bench.evaluation.agreement import (
     render_disagreements,
 )
 from crl_bench.evaluation.pilot import write_gold_template
+from crl_bench.evaluation.retrieval_eval import (
+    DEFAULT_EXPORT,
+    PitExclusions,
+    RetrievalEvalError,
+    build_retrievers,
+    eval_queries,
+    guard_dev_letters,
+    load_dev_gold,
+    load_letter_meta,
+    not_evaluated_line,
+    pilot_letters,
+    render_report,
+    report_context,
+    run_evaluation,
+    silver_queries,
+)
 from crl_bench.evaluation.score import ScoreError, run_score
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
@@ -665,6 +681,124 @@ def retrieval_index(
         f"embeddings {meta.shape} sha256 {meta.embeddings_sha256}; device {meta.device}; "
         f"{meta.chunks_per_second} chunks/s over {meta.encode_seconds}s; wrote {meta_path}"
     )
+
+
+@retrieval_app.command("eval")
+def retrieval_eval(
+    gold: Annotated[
+        str | None, typer.Option("--gold", help="Frozen gold version; its DEV split only.")
+    ] = None,
+    dev_gold: Annotated[
+        Path | None, typer.Option(help="An `annotate import` dev gold file (unfrozen is fine).")
+    ] = None,
+    corpus: Annotated[str, typer.Option(help="Corpus version label.")] = "v1",
+    retrievers: Annotated[str, typer.Option(help="Comma list of bm25, dense, hybrid.")] = (
+        "bm25,dense,hybrid"
+    ),
+    letters: Annotated[
+        str | None, typer.Option(help="`pilot`: only the pilot selection's letters.")
+    ] = None,
+    silver: Annotated[
+        bool,
+        typer.Option(
+            "--silver",
+            help="DIAGNOSTIC, never M1: recall against letter-cited references of the pilot "
+            "letters (needs --letters pilot).",
+        ),
+    ] = False,
+    out: Annotated[Path | None, typer.Option(help="Report path (text-free).")] = None,
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    indexes_dir: Annotated[Path, typer.Option(help="Embeddings (never committed).")] = Path(
+        "data/indexes"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    interim_dir: InterimDir = Path("data/interim"),
+    config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+    device: Annotated[str, typer.Option(help="auto, cpu, mps or cuda.")] = "auto",
+) -> None:
+    """Recall@k and MRR of the retrievers on DEV gold; the M1 gate. Dev only: no split option."""
+    try:
+        if letters not in (None, "pilot"):
+            raise RetrievalEvalError("--letters accepts only `pilot`")
+        if silver and (gold is not None or dev_gold is not None):
+            raise RetrievalEvalError("--silver is a diagnostic: it takes no gold source")
+        if silver and letters != "pilot":
+            raise RetrievalEvalError("--silver runs on the pilot letters only: add --letters pilot")
+        if gold is not None and dev_gold is not None:
+            raise RetrievalEvalError("give exactly one of --gold and --dev-gold")
+        names = [n.strip() for n in retrievers.split(",") if n.strip()]
+        pilot = pilot_letters(manifest_dir, export)
+        guard_dev_letters(pilot, manifest_dir, export)  # before any corpus or index work
+        target = out or Path(f"reports/retrieval-{'silver' if silver else 'm1'}-{corpus}.md")
+        cfg, cfg_sha = load_retrieval_config(config)
+        golds = []
+        if not silver and (gold is not None or dev_gold is not None):
+            golds = load_dev_gold(
+                gold_version=gold,
+                dev_gold_path=dev_gold,
+                manifest_dir=manifest_dir,
+                export=export,
+                gold_dir=gold_dir,
+            )
+        if not silver and not golds:
+            line = not_evaluated_line(len(pilot))
+            ctx = report_context(
+                cfg, cfg_sha, manifest_dir=manifest_dir, version=corpus,
+                gold_label="none (no dev gold available)", silver=False, r=None,
+            )  # fmt: skip
+            text = render_report(
+                ctx, {}, skipped={}, m1=None, pit=PitExclusions({}, ()), status_line=line
+            )
+            atomic_write_text(target, text)
+            typer.echo(line)
+            typer.echo(f"wrote {target}")
+            return
+        store = ChunkStore.load(corpus_dir, manifest_dir, corpus, cfg.pit)
+        built = build_retrievers(
+            names, store, cfg, version=corpus, manifest_dir=manifest_dir,
+            indexes_dir=indexes_dir, device=device,
+        )  # fmt: skip
+        meta = load_letter_meta(manifest_dir, export)
+        wanted = pilot if letters == "pilot" else None
+        if silver:
+            queries = silver_queries(
+                pilot, store, cfg, manifest_dir=manifest_dir, interim_dir=interim_dir,
+                meta=meta, export=export,
+            )  # fmt: skip
+            label = "SILVER: letter-cited resolved references of the pilot letters (not gold)"
+        else:
+            queries = eval_queries(golds, store, cfg, letters=wanted, meta=meta)
+            label = f"dev gold version {gold}" if gold else f"dev gold file {dev_gold.name}"  # type: ignore[union-attr]
+        ctx = report_context(
+            cfg, cfg_sha, manifest_dir=manifest_dir, version=corpus, gold_label=label,
+            silver=silver, r=built,
+        )  # fmt: skip
+        text, lines = run_evaluation(
+            queries, built, ctx, cfg, pilot=pilot,
+            gold_letter_ids=None if silver else {g.letter_id for g in golds}, store=store,
+        )  # fmt: skip
+        atomic_write_text(target, text)
+    except (
+        RetrievalEvalError,
+        GoldError,
+        SplitError,
+        RetrievalConfigError,
+        RetrievalError,
+        CorpusBuildError,
+        TaskExportError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:
+        _fail(exc, "retrieval eval")
+    for line in lines:
+        typer.echo(line)
+    typer.echo(f"wrote {target}")
 
 
 @corpus_app.command("ocr")

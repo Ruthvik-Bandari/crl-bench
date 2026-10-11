@@ -195,6 +195,7 @@ def write_bundles(
             f"or inputs); nothing was written; delete the meta to re-freeze deliberately"
         )
     path.parent.mkdir(parents=True, exist_ok=True)
+    # No meta means an earlier write crashed (the meta goes last), so redoing the file is safe.
     atomic_write_text(path, data.decode("utf-8"))
     atomic_write_text(meta_path, meta_text)
     return "wrote"
@@ -214,17 +215,19 @@ def read_bundles(path: Path, meta_path: Path) -> tuple[list[ContextBundle], Cont
         raise ContextsError(f"{path.name}: unreadable contexts ({type(exc).__name__})") from exc
 
 
-def discover_bundles(
-    m: RunMatrix, *, manifest_dir: Path, contexts_root: Path
-) -> dict[tuple[str, Condition], frozenset[str]]:
-    """Item ids with a frozen bundle, per (model alias, condition), for ``plan_matrix``. A
-    missing file is simply absent; a file that fails its meta check raises."""
-    out: dict[tuple[str, Condition], frozenset[str]] = {}
+LoadedContexts = dict[tuple[str, Condition], list[tuple[ContextsMeta, list[ContextBundle]]]]
+
+
+def load_contexts(m: RunMatrix, *, manifest_dir: Path, contexts_root: Path) -> LoadedContexts:
+    """The frozen bundle files of the matrix, per (model alias, condition): the ``#g`` file and
+    that model's ``#d`` file, each checked against its meta (a failing file raises; a missing
+    one is simply absent)."""
+    out: LoadedContexts = {}
     for cond in m.conditions:
         if cond is Condition.CLOSED_BOOK or m.corpus is None:
             continue
         for model in m.models:
-            ids: set[str] = set()
+            files: list[tuple[ContextsMeta, list[ContextBundle]]] = []
             kinds: list[tuple[Inputs, str | None]] = [("g", None), ("d", model)]
             for inputs, who in kinds:
                 if inputs == "d" and cond is Condition.ORACLE:
@@ -235,8 +238,45 @@ def discover_bundles(
                     is_ignored=lambda _p: True,  # reading only: nothing is written
                 )  # fmt: skip
                 if meta.is_file():
-                    ids |= {b.item_id for b in read_bundles(path, meta)[0]}
-            out[(model, cond)] = frozenset(ids)
+                    bundles, info = read_bundles(path, meta)
+                    files.append((info, bundles))
+            out[(model, cond)] = files
+    return out
+
+
+def _usable(info: ContextsMeta, model: str, versions: Mapping[str, str]) -> bool:
+    return info.inputs == "g" or info.items_source == f"t1-cache:{model}@{versions.get(model)}"
+
+
+def usable_metas(
+    loaded: LoadedContexts, model: str, versions: Mapping[str, str]
+) -> list[ContextsMeta]:
+    return [
+        info
+        for (who, _cond), files in sorted(loaded.items(), key=lambda kv: (kv[0][0], kv[0][1].value))
+        if who == model
+        for info, _ in files
+        if _usable(info, model, versions)
+    ]
+
+
+def usable_bundles(
+    loaded: LoadedContexts, versions: Mapping[str, str]
+) -> dict[tuple[str, Condition], dict[str, ContextBundle]]:
+    """The bundles a run may use: ``#g`` files always; a ``#d`` file only when it was made from
+    this model's T1 cache at this model version (``items_source``), else it is ignored and its
+    items read as having no bundle."""
+    out: dict[tuple[str, Condition], dict[str, ContextBundle]] = {}
+    for (model, cond), files in loaded.items():
+        keep: dict[str, ContextBundle] = {}
+        for info, bundles in files:
+            if (
+                info.inputs == "d"
+                and info.items_source != f"t1-cache:{model}@{versions.get(model)}"
+            ):
+                continue
+            keep.update({b.item_id: b for b in bundles})
+        out[(model, cond)] = keep
     return out
 
 

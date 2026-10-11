@@ -411,12 +411,13 @@ def dry_run(
     tag_exists: Callable[[str], bool],
     model_version: str | None = None,
     prompts_dir: Path | None = None,
-    bundles: Mapping[tuple[str, Condition], Collection[str]] | None = None,
+    bundles: Callable[[Mapping[str, str]], Mapping[tuple[str, Condition], Collection[str]]]
+    | None = None,
 ) -> list[str]:
     """The plan's report lines. No network, no provider: the model version is ``model_version``,
     else the one the cache holds for the alias, else ``unknown`` (every cell absent). No
-    contexts are read here: ``bundles`` (from ``discover_bundles``) says which items have one,
-    and a RETRIEVAL/ORACLE cell without one shows as skipped."""
+    contexts are read here: ``bundles`` (versions -> ids per (model, condition)) says which
+    items have one, and a RETRIEVAL/ORACLE cell without one shows as skipped."""
     resolved = resolve_letters(
         m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export, tag_exists=tag_exists
     )
@@ -434,7 +435,7 @@ def dry_run(
         resolved.letter_ids,
         store.cache,
         model_versions=versions,
-        bundles=bundles or {},
+        bundles=bundles(versions) if bundles else {},
         golds=resolved.golds,
         prompts_dir=prompts_dir,
     )

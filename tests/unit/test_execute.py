@@ -1,0 +1,321 @@
+"""The matrix executor (FakeProvider only: no network, no live model)."""
+
+from __future__ import annotations
+
+import json
+import re
+from contextlib import nullcontext
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from crl_bench.evaluation.retrieval_eval import LetterMeta
+from crl_bench.pilot import load_letter_texts
+from crl_bench.providers.base import ChatRequest, ChatResponse, ProviderError
+from crl_bench.providers.config import ModelConfig
+from crl_bench.retrieval import BM25Retriever, ChunkStore
+from crl_bench.runs.contexts import LoadedContexts, build_bundles
+from crl_bench.runs.execute import (
+    Budget,
+    ExecuteError,
+    execute_matrix,
+    load_run_texts,
+    plan_from_cache,
+    write_reports,
+)
+from crl_bench.runs.runner import context_item, gold_items
+from crl_bench.runs.store import RunStore
+from crl_bench.schemas import Condition, RetrievalConfig, RunMatrix
+from tests.unit.test_annotation_tasks import _repo
+from tests.unit.test_contexts_cli import QUOTE, _chunk, _doc, _gold
+
+VERSION = "fake:1b@sha256:abc123abc123"
+MARKER = "ZZ-QUOTE-TEXT-ZZ"
+LETTER_MARKER = "ZZ-LETTER-TEXT-ZZ"
+T2_OK = json.dumps(
+    {
+        "primary_category": "product_quality",
+        "secondary_category": None,
+        "confidence": 0.7,
+        "references": [],
+        "abstain_reason": None,
+    }
+)
+T1_OK = json.dumps(
+    {
+        "deficiencies": [
+            {"quote": f"{MARKER} one", "summary": "s", "fda_requests": []},
+            {"quote": f"{MARKER} two", "summary": "s", "fda_requests": []},
+        ],
+        "abstain_reason": None,
+    }
+)
+
+
+class Interrupted(BaseException):
+    pass
+
+
+class Fake:
+    """Replies by task; counts completed calls; can fail or be interrupted on demand."""
+
+    def __init__(self, t2: list[str] | None = None, interrupt_at: int | None = None) -> None:
+        self.t2 = list(t2 or [])
+        self.interrupt_at = interrupt_at
+        self.calls = 0
+        self.fail_t2 = False
+
+    def resolve_model_version(self) -> str:
+        return VERSION
+
+    def complete(self, req: ChatRequest) -> ChatResponse:
+        if self.interrupt_at is not None and self.calls == self.interrupt_at:
+            raise Interrupted
+        is_t1 = "deficiencies" in (req.json_schema or {}).get("properties", {})
+        if not is_t1 and self.fail_t2:
+            raise ProviderError("down")
+        self.calls += 1
+        text = T1_OK if is_t1 else (self.t2.pop(0) if self.t2 else T2_OK)
+        return ChatResponse(
+            text=text,
+            input_tokens=max(100, len(req.user) // 3),
+            output_tokens=5,
+            model_version=VERSION,
+            latency_s=0.1,
+            finish_reason="stop",
+        )
+
+
+def _cfg(**over: Any) -> ModelConfig:
+    base: dict[str, Any] = {
+        "name": "fake", "provider": "openai_compatible", "base_url": "http://localhost:1/v1",
+        "model": "fake:1b", "params": {"temperature": 0.7, "seed": 100},
+    }  # fmt: skip
+    return ModelConfig(**{**base, **over})
+
+
+def _matrix(**over: Any) -> RunMatrix:
+    base: dict[str, Any] = {
+        "name": "t", "split": "dev", "letters": "pilot", "tasks": ["T1", "T2"],
+        "t23_inputs": ["model"], "conditions": ["closed_book"], "models": ["fake"], "trials": 2,
+    }  # fmt: skip
+    return RunMatrix.model_validate({**base, **over})
+
+
+LETTERS = ["L1", "L2"]
+TEXTS = {x: f"{LETTER_MARKER} {x}" for x in LETTERS}
+
+
+def _go(
+    m: RunMatrix, fake: Fake, store: RunStore, cfg: ModelConfig | None = None, **kw: Any
+) -> Any:
+    args: dict[str, Any] = {
+        "provider_factory": lambda _a: nullcontext(fake), "cfgs": {"fake": cfg or _cfg()},
+        "store": store, "texts": TEXTS, "contexts": {}, "chunk_store": None, "progress": None,
+    }  # fmt: skip
+    return execute_matrix(m, LETTERS, **{**args, **kw})
+
+
+def test_full_run_then_interrupt_and_resume_make_exactly_the_remaining_calls(
+    tmp_path: Path,
+) -> None:
+    m = _matrix()
+    store = RunStore(tmp_path / "runs")
+    with pytest.raises(Interrupted):
+        _go(m, Fake(interrupt_at=4), store)
+    assert len(list(store.cache.iter_records())) == 4  # the four T1 cells
+    fake = Fake()
+    result = _go(m, fake, store)
+    # T1: 2 letters x 2 trials (cached); T2: 4 #d items x 2 trials = 8 new calls.
+    assert fake.calls == 8
+    assert result.summary.cached == 0
+    assert result.summary.new == 8
+    assert len(list(store.cache.iter_records())) == 12
+    assert not result.plan.missing
+    again = Fake()
+    _go(m, again, store)
+    assert again.calls == 0
+
+
+def test_d_items_of_this_invocation_run_in_the_same_invocation(tmp_path: Path) -> None:
+    fake = Fake()
+    result = _go(_matrix(trials=1), fake, RunStore(tmp_path / "runs"))
+    assert fake.calls == 2 + 4
+    assert result.plan.pending_d == {"fake": []}
+
+
+def test_cached_format_failure_is_not_retried_but_an_error_is(tmp_path: Path) -> None:
+    m = _matrix(tasks=["T2"], letters="gold", dev_gold="x.jsonl", t23_inputs=["gold"], trials=1)
+    golds = [_gold("L1", QUOTE)]
+    bad = '{"primary_category": "nonsense"}'
+    store = RunStore(tmp_path / "runs")
+    first = Fake(t2=[bad, bad])
+    _go(m, first, store, golds=golds)
+    assert first.calls == 2  # primary and one repair
+    second = Fake()
+    _go(m, second, store, golds=golds)
+    assert second.calls == 0  # format_failure is a completed run
+    # an error is uncached, so it is retried on the next run
+    store2 = RunStore(tmp_path / "runs2")
+    down = Fake()
+    down.fail_t2 = True
+    res = _go(m, down, store2, golds=golds)
+    assert res.summary.by_status["error"] == 1
+    assert down.calls == 0
+    up = Fake()
+    _go(m, up, store2, golds=golds)
+    assert up.calls == 1
+
+
+def test_ledger_has_one_line_per_call_including_repairs(tmp_path: Path) -> None:
+    m = _matrix(tasks=["T2"], letters="gold", dev_gold="x.jsonl", t23_inputs=["gold"], trials=1)
+    store = RunStore(tmp_path / "runs")
+    fake = Fake(t2=['{"primary_category": "nonsense"}'])
+    _go(m, fake, store, golds=[_gold("L1", QUOTE)])
+    entries = store.ledger.entries()
+    assert fake.calls == 2
+    assert sorted(e.call_kind for e in entries) == ["primary", "repair"]
+
+
+def test_budget_stop_fires_before_the_next_item(tmp_path: Path) -> None:
+    cfg = _cfg(price_in_per_mtok=100_000.0, price_out_per_mtok=0.0)  # $10 per fake call
+    fake = Fake()
+    result = _go(_matrix(trials=1), fake, RunStore(tmp_path / "runs"), cfg=cfg, budget=Budget(15.0))
+    assert result.budget_stopped
+    assert fake.calls == 2  # $10 < $15 then $20 >= $15
+    assert result.notes
+
+
+# --- contexts at run time ---------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def store_and_bundle() -> tuple[ChunkStore, Any]:
+    docs = [_doc("cfr-314.50-v2020")]
+    chunks = [_chunk("cfr-314.50-v2020", "FDA may refuse to approve an NDA lacking adequate data")]
+    for i in range(30):
+        name = f"g-fill{i:02d}"
+        docs.append(
+            _doc(name, kind="fda_guidance", source_id=name, target_ids=[name],
+                 valid_from=None, valid_from_source="catalog_issue_date")
+        )  # fmt: skip
+        chunks.append(_chunk(name, f"stability approve data product t{i}"))
+    cs = ChunkStore.from_rows(docs, chunks, RetrievalConfig().pit)
+    golds = [_gold("L1", QUOTE)]
+    (bundle,) = build_bundles(
+        gold_items(golds), Condition.RETRIEVAL, golds=golds, cfg=RetrievalConfig(), store=cs,
+        retriever=BM25Retriever(cs, RetrievalConfig()), corpus_version="v1",
+        letter_meta={"L1": LetterMeta(on=date(2022, 6, 1), family_id="f")},
+    )  # fmt: skip
+    return cs, bundle
+
+
+def _rag_matrix() -> RunMatrix:
+    return _matrix(
+        tasks=["T2"], letters="gold", dev_gold="x.jsonl", t23_inputs=["gold"],
+        conditions=["closed_book", "retrieval"], corpus="v1", trials=1,
+    )  # fmt: skip
+
+
+def _contexts(bundle: Any) -> LoadedContexts:
+    from crl_bench.schemas import ContextsMeta
+
+    meta = ContextsMeta(
+        corpus_version="v1", corpus_meta_sha256="a" * 64, chunk_manifest_sha256="a" * 64,
+        docs_manifest_sha256="a" * 64, index_meta_sha256=None, index_view_version="index-2",
+        retriever="bm25", retrieval_config_sha256="b" * 64,
+        retrieval_config_file_sha256="c" * 64, condition=Condition.RETRIEVAL, split="dev",
+        inputs="g", model=None, items_source="dev-gold:x.jsonl", n_items=1,
+        bundles_sha256="d" * 64,
+    )  # fmt: skip
+    return {("fake", Condition.RETRIEVAL): [(meta, [bundle])]}
+
+
+def test_retrieval_cells_run_with_the_rag_prompt_and_a_tampered_bundle_refuses(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    cs, bundle = store_and_bundle
+    golds = [_gold("L1", QUOTE)]
+    fake = Fake()
+    res = _go(
+        _rag_matrix(), fake, RunStore(tmp_path / "ok"), golds=golds, chunk_store=cs,
+        contexts=_contexts(bundle),
+    )  # fmt: skip
+    assert fake.calls == 2  # the closed-book cell and the retrieval cell
+    assert not res.plan.missing
+    tampered = bundle.model_copy(update={"input_sha256": "0" * 64})
+    bad = Fake()
+    with pytest.raises(ValueError, match="input_sha256"):
+        _go(
+            _rag_matrix(), bad, RunStore(tmp_path / "bad"), golds=golds, chunk_store=cs,
+            contexts=_contexts(tampered),
+        )  # fmt: skip
+    assert bad.calls == 1  # only the closed-book cell ran; no retrieval call was made
+
+
+def test_context_item_refuses_a_tampered_bundle_directly(
+    store_and_bundle: tuple[ChunkStore, Any],
+) -> None:
+    cs, bundle = store_and_bundle
+    assert context_item(bundle, QUOTE, cs).fields  # the genuine one is fine
+    other = bundle.model_copy(update={"input_sha256": "f" * 64})
+    with pytest.raises(ValueError, match="input_sha256"):
+        context_item(other, QUOTE, cs)
+
+
+# --- texts and the report ------------------------------------------------------------------------
+
+
+def test_load_run_texts_equals_the_pilot_loader(tmp_path: Path) -> None:
+    man, interim = _repo(tmp_path)
+    ids = ["crl-syn-20200101"]
+    assert load_run_texts(man, interim, "2026-10-05", ids) == load_letter_texts(
+        interim, "2026-10-05", ids
+    )
+    with pytest.raises(ExecuteError, match="no canonical text"):
+        load_run_texts(man, interim, "2026-10-05", ["nope"])
+
+
+def _reports(m: RunMatrix, store: RunStore, plan: Any, out: Path, versions: dict[str, str]) -> str:
+    (path,) = write_reports(
+        m, "e" * 64, plan, versions, {"fake": _cfg()}, store, {}, reports_dir=out,
+        runs_dir=out / "runs",
+    )  # fmt: skip
+    return path.read_text("utf-8")
+
+
+def test_report_is_deterministic_text_free_and_offline_equals_online(tmp_path: Path) -> None:
+    m = _matrix()
+    store = RunStore(tmp_path / "runs")
+    fake = Fake()
+    result = _go(m, fake, store)
+    online = _reports(m, store, result.plan, tmp_path / "a", result.versions)
+    again = _reports(m, store, result.plan, tmp_path / "b", result.versions)
+    calls = fake.calls
+    offline_plan = plan_from_cache(m, LETTERS, store, result.versions, {})
+    offline = _reports(m, store, offline_plan, tmp_path / "c", result.versions)
+    assert online == again == offline
+    assert fake.calls == calls  # offline makes no call
+    for secret in (MARKER, LETTER_MARKER, QUOTE):
+        assert secret not in online
+    assert not re.search(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", online)  # no timestamps
+    assert "DEV — not a headline result" in online
+    assert "| T1 | closed_book | letters | 4 | 4 |" in online
+    assert "latency p50" in online
+    assert VERSION in online
+
+
+def test_a_test_report_goes_to_the_ignored_runs_dir(tmp_path: Path) -> None:
+    from crl_bench.runs.report import report_path
+
+    m = RunMatrix.model_validate(
+        {
+            "name": "t", "split": "test", "letters": "sample", "gold": "v1", "tasks": ["T2"],
+            "t23_inputs": ["gold"], "conditions": ["closed_book"], "models": ["fake"], "trials": 1,
+        }
+    )  # fmt: skip
+    assert report_path(m, "fake", reports_dir=Path("reports"), runs_dir=Path("runs")) == Path(
+        "runs/reports/run-t-fake.md"
+    )

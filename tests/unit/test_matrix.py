@@ -387,12 +387,33 @@ def test_dry_run_makes_no_provider_construction(
     assert "billing ollama-crl-qwen2.5-14b-16k: local" in result.output
 
 
-def test_run_without_dry_run_checks_billing_then_stops(tmp_path: Path) -> None:
-    result = CliRunner().invoke(
-        app, ["run", "--matrix", "smoke-dev", "--runs-dir", str(tmp_path / "runs")]
-    )
+def test_offline_makes_no_provider_construction_and_is_byte_stable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import crl_bench.providers.openai_compatible as oc
+
+    def boom(*a: object, **k: object) -> None:
+        raise AssertionError("provider constructed")
+
+    monkeypatch.setattr(oc.OpenAICompatibleProvider, "__init__", boom)
+    args = [
+        "run", "--matrix", "smoke-dev", "--offline", "--manifest-dir", str(_manifests(tmp_path)),
+        "--export", EXPORT, "--runs-dir", str(tmp_path / "runs"),
+        "--reports-dir", str(tmp_path / "reports"), "--contexts-dir", str(tmp_path / "ctx"),
+    ]  # fmt: skip
+    first = CliRunner().invoke(app, args)
+    assert first.exit_code == 0, first.output
+    assert "offline: 0 provider calls" in first.output
+    (report,) = (tmp_path / "reports").glob("run-smoke-dev-*.md")
+    text = report.read_bytes()
+    assert CliRunner().invoke(app, args).exit_code == 0
+    assert report.read_bytes() == text
+
+
+def test_dry_run_and_offline_are_exclusive(tmp_path: Path) -> None:
+    result = CliRunner().invoke(app, ["run", "--matrix", "smoke-dev", "--dry-run", "--offline"])
     assert result.exit_code != 0
-    assert "only `run --dry-run`" in result.output
+    assert "exclusive" in result.output
 
 
 def test_test_matrix_is_refused_by_the_cli(tmp_path: Path) -> None:

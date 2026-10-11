@@ -23,10 +23,11 @@ from crl_bench.runs.contexts import (
     ContextsFrozenError,
     build_bundles,
     contexts_path,
-    discover_bundles,
     generate_contexts,
     git_ignored,
+    load_contexts,
     read_bundles,
+    usable_bundles,
 )
 from crl_bench.runs.matrix import TestGateError, matrix_from_items
 from crl_bench.runs.runner import context_item, gold_items
@@ -275,14 +276,14 @@ def test_git_ignored_matches_the_repo_rules() -> None:
     assert not git_ignored(REPO / "data" / "manifests" / "contexts" / "x.jsonl")
 
 
-def test_discover_finds_frozen_bundles(env: Env) -> None:
+def test_load_contexts_finds_frozen_bundles(env: Env) -> None:
     m = env.items()
-    assert discover_bundles(m, manifest_dir=env.man, contexts_root=env.root) == {
-        ("items", Condition.RETRIEVAL): frozenset()
-    }
+    loaded = load_contexts(m, manifest_dir=env.man, contexts_root=env.root)
+    assert usable_bundles(loaded, {"items": "v"}) == {("items", Condition.RETRIEVAL): {}}
     env.run(m, Condition.RETRIEVAL)
-    found = discover_bundles(m, manifest_dir=env.man, contexts_root=env.root)
-    assert found[("items", Condition.RETRIEVAL)] == {"D1#g1", "D1#g2", "D2#g1", "D2#g2"}
+    loaded = load_contexts(m, manifest_dir=env.man, contexts_root=env.root)
+    got = usable_bundles(loaded, {"items": "v"})
+    assert set(got[("items", Condition.RETRIEVAL)]) == {"D1#g1", "D1#g2", "D2#g1", "D2#g2"}
 
 
 def test_cli_without_a_source_fails_in_one_line() -> None:

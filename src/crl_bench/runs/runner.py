@@ -113,9 +113,17 @@ def context_item(bundle: ContextBundle, quote: str, store: ChunkStore) -> BatchI
     if bundle.query_sha256 != sha256_text(build_query(quote)):
         raise ValueError(f"{bundle.item_id}: the quote is not the one this bundle was built from")
     passages = [(c, store.texts[store.position[c]]) for c in bundle.passage_ids]
+    fields = {DEFICIENCY_FIELD: quote, PASSAGES_FIELD: passages_block(passages)}
+    if bundle.input_sha256 is not None and bundle.input_sha256 != sha256_text(
+        canonical_json(fields)
+    ):
+        raise ValueError(
+            f"{bundle.item_id}: the rendered input does not match the bundle's input_sha256 "
+            "(tampered bundle, changed corpus text or other quote); C9"
+        )
     return BatchItem(
         bundle.item_id,
-        {DEFICIENCY_FIELD: quote, PASSAGES_FIELD: passages_block(passages)},
+        fields,
         {
             "corpus_version": bundle.corpus_version,
             "retrieval_config_sha256": bundle.retrieval_config_sha256,
@@ -547,6 +555,15 @@ def run_item(
     ).record
 
 
+def check_trial_config(model_cfg: ModelConfig, trials: int) -> None:
+    if trials > 1 and (model_cfg.params.temperature == 0 or model_cfg.params.seed is None):
+        raise TrialConfigError(
+            f"{model_cfg.name}: {trials} trials need temperature > 0 and a seed; otherwise they "
+            f"are identical copies (temperature={model_cfg.params.temperature}, "
+            f"seed={model_cfg.params.seed})"
+        )
+
+
 def run_batch(
     provider: Provider,
     model_cfg: ModelConfig,
@@ -561,12 +578,7 @@ def run_batch(
 ) -> BatchSummary:
     """Items x trials, sequentially. Resumable (cache hits cost no calls); an item's error never
     aborts the batch."""
-    if trials > 1 and (model_cfg.params.temperature == 0 or model_cfg.params.seed is None):
-        raise TrialConfigError(
-            f"{model_cfg.name}: {trials} trials need temperature > 0 and a seed; otherwise they "
-            f"are identical copies (temperature={model_cfg.params.temperature}, "
-            f"seed={model_cfg.params.seed})"
-        )
+    check_trial_config(model_cfg, trials)
     wrong = [i.item_id for i in items if i.condition is not condition]
     if wrong:
         raise ValueError(f"items built for another condition than {condition.value}: {wrong[:3]}")

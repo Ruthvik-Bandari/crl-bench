@@ -106,6 +106,7 @@ from crl_bench.pilot import (
     DEFAULT_SEED,
     T1_PROMPT,
     T23_PROMPT,
+    NoCachedVersionError,
     OfflineIncompleteError,
     SelectionError,
     build_scored,
@@ -137,7 +138,7 @@ from crl_bench.pilot_scored import (
 from crl_bench.prompts import PromptError, load_prompt
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
-from crl_bench.providers.guard import check_billing, is_local, is_paid
+from crl_bench.providers.guard import check_billing, is_paid
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
 from crl_bench.references.resolve import CatalogsMissingError, load_catalogs, resolve_text
@@ -154,13 +155,27 @@ from crl_bench.retrieval.dense import (
     load_dense_index,
 )
 from crl_bench.runs.cache import CacheError
-from crl_bench.runs.contexts import ContextsError, discover_bundles, generate_contexts
+from crl_bench.runs.contexts import (
+    ContextsError,
+    generate_contexts,
+    load_contexts,
+    usable_bundles,
+)
+from crl_bench.runs.execute import (
+    Budget,
+    ExecuteError,
+    execute_matrix,
+    load_run_texts,
+    plan_from_cache,
+    write_reports,
+)
 from crl_bench.runs.matrix import (
     MatrixError,
     git_tag_exists,
     load_matrix,
     matrix_from_items,
     require_default_inputs,
+    resolve_letters,
 )
 from crl_bench.runs.matrix import (
     dry_run as dry_run_report,
@@ -1219,16 +1234,29 @@ def run_matrix_cmd(
     allow_unannotated_dev: Annotated[
         bool, typer.Option("--allow-unannotated-dev", help="Permit `letters: all` (C3).")
     ] = False,
+    offline: Annotated[
+        bool, typer.Option("--offline", help="Render the report from the cache; no provider.")
+    ] = False,
     manifest_dir: ManifestDir = Path("data/manifests"),
     contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
         "data/contexts"
     ),
     gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    interim_dir: InterimDir = Path("data/interim"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    reports_dir: Annotated[Path, typer.Option(help="Dev reports (committed).")] = Path("reports"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
 ) -> None:
-    """Run an experiment matrix. Only `--dry-run` exists so far: it prints what would run."""
+    """Run an experiment matrix, plan it (`--dry-run`) or re-render its report (`--offline`)."""
     try:
-        m, _ = load_matrix(matrix_path, matrix, allow_unannotated_dev=allow_unannotated_dev)
+        m, matrix_sha = load_matrix(
+            matrix_path, matrix, allow_unannotated_dev=allow_unannotated_dev
+        )
         if models is not None:
             m = m.model_copy(update={"models": [a.strip() for a in models.split(",") if a.strip()]})
         require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
@@ -1236,21 +1264,73 @@ def run_matrix_cmd(
         unknown = sorted(set(m.models) - cfgs.keys())
         if unknown or not m.models:
             raise ProviderError(f"unknown model aliases {unknown} (see {models_path})")
-        if not dry_run:
+        if dry_run and offline:
+            raise MatrixError("--dry-run and --offline are exclusive")
+        loaded = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
+        if not dry_run and not offline:
             for alias in m.models:
                 check_billing(cfgs[alias], allow_paid=allow_paid, budget_usd=budget_usd)
-            raise MatrixError("only `run --dry-run` is implemented so far")
-        lines = dry_run_report(
-            m,
-            cfgs,
-            RunStore(runs_dir),
-            manifest_dir=manifest_dir,
-            gold_dir=gold_dir,
-            export=export,
+        if dry_run:
+            lines = dry_run_report(
+                m, cfgs, RunStore(runs_dir), manifest_dir=manifest_dir, gold_dir=gold_dir,
+                export=export, tag_exists=git_tag_exists, model_version=model_version,
+                bundles=lambda v: {k: set(b) for k, b in usable_bundles(loaded, v).items()},
+            )  # fmt: skip
+            for line in lines:
+                typer.echo(line)
+            for alias in m.models:
+                paid = is_paid(cfgs[alias])
+                typer.echo(f"billing {alias}: {'PAID' if paid else 'local'}")
+            return
+        store = RunStore(runs_dir)
+        resolved = resolve_letters(  # C2 gate: before any provider or letter text
+            m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export,
             tag_exists=git_tag_exists,
-            model_version=model_version,
-            bundles=discover_bundles(m, manifest_dir=manifest_dir, contexts_root=contexts_dir),
-        )
+        )  # fmt: skip
+        t1_template = load_prompt(m.prompts.T1)
+        if offline:
+            versions: dict[str, str] = {}
+            for alias in m.models:
+                try:
+                    versions[alias] = model_version or discover_model_version(
+                        store.cache, alias, t1_template, resolved.letter_ids
+                    )
+                except NoCachedVersionError:
+                    versions[alias] = "unknown"
+            plan = plan_from_cache(m, resolved.letter_ids, store, versions, loaded, resolved.golds)
+            notes: list[str] = []
+            summary_line = "offline: 0 provider calls"
+        else:
+            texts = (
+                load_run_texts(manifest_dir, interim_dir, export, resolved.letter_ids)
+                if "T1" in m.tasks
+                else {}
+            )
+            chunk_store = None
+            if set(m.conditions) != {Condition.CLOSED_BOOK}:
+                rcfg, _ = load_retrieval_config(retrieval_config)
+                chunk_store = ChunkStore.load(corpus_dir, manifest_dir, str(m.corpus), rcfg.pit)
+            result = execute_matrix(
+                m, resolved.letter_ids,
+                provider_factory=lambda a: OpenAICompatibleProvider(cfgs[a]),
+                cfgs=cfgs, store=store, texts=texts, contexts=loaded, chunk_store=chunk_store,
+                golds=resolved.golds,
+                budget=Budget(budget_usd) if allow_paid and budget_usd else None,
+            )  # fmt: skip
+            versions, plan, notes = result.versions, result.plan, result.notes
+            s = result.summary
+            summary_line = (
+                f"{s.total} cells run: {s.new} new, {s.cached} cached, {s.provider_calls} calls; "
+                f"{dict(sorted(s.by_status.items()))}"
+            )
+        paths = write_reports(
+            m, matrix_sha, plan, versions, cfgs, store, loaded, reports_dir=reports_dir,
+            runs_dir=runs_dir, notes=notes,
+        )  # fmt: skip
+        typer.echo(summary_line)
+        for path in paths:
+            typer.echo(f"wrote {path}")
+        return
     except (
         ContextsError,
         MatrixError,
@@ -1262,13 +1342,10 @@ def run_matrix_cmd(
         FileNotFoundError,
         SplitError,
         OfflineIncompleteError,
+        ExecuteError,
+        TrialConfigError,
     ) as exc:
         _fail(exc, "run")
-    for line in lines:
-        typer.echo(line)
-    for alias in m.models:
-        status = "local" if is_local(cfgs[alias]) and not is_paid(cfgs[alias]) else "PAID"
-        typer.echo(f"billing {alias}: {status}")
 
 
 codebook_app = typer.Typer(no_args_is_help=True, help="Annotation codebook checks.")

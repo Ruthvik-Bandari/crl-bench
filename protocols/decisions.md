@@ -1092,7 +1092,7 @@ only: D-017 item 8 already implements §3.7's definition.
    the writer and the scorer: τ, grid step, verifier version and config sha, the sha256 of the dev-set manifest, of the R1 sheet and of
    the R2 sheet or null, counts, BAcc and CIs, κ). **Release lock rule:** a test-split score or audit needs devset `v1`, at least 200
    units and a manifest sha and an R1 sheet sha equal to the files on disk, so a smoke lock cannot unlock a test run. `run` and `verify run` on a test
-   matrix need only C2; `score remediation` and `audit *` additionally need the release lock (the lock is the D-007 gate on test scores). Until a lock exists dev reports use
+   matrix need only C2; `score remediation` and `audit sample|export|report` additionally need the release lock (`audit import` needs C2 only) (the lock is the D-007 gate on test scores). Until a lock exists dev reports use
    τ = 0.5 under the PROVISIONAL banner.
 7. **The 60-plan audit (C-7, C-13; proposal §5.3).** `crl-bench audit sample|export|import|report`, all C2-gated, and refused unless the
    release lock exists (D-007 order: lock before audit) and every letter is a test sample letter. 60 plans from **test `#g`** records

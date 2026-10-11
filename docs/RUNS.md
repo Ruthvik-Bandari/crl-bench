@@ -47,8 +47,8 @@ T4 runs after the T2 phase of the same model, in the same order: **T2 contexts �
    "T4 RAG inputs checked by bundle and request hash".
 3. `uv run crl-bench verify run --matrix smoke-dev-t4` (needs `uv sync --extra verify`; prints counts only, never a score).
 4. `uv run crl-bench score remediation --matrix smoke-dev-t4 --model <alias>` writes `reports/score-t4-<matrix>-<model>.md` (dev; carries the
-   PROVISIONAL threshold banner until a lock exists). On a test matrix `run` and `verify run` need C2; `score remediation` and `audit *`
-   additionally need the release threshold lock (devset `v1`, `--threshold-lock`), and a test report goes to git-ignored `runs/reports/`.
+   PROVISIONAL threshold banner until a lock exists). On a test matrix `run` and `verify run` need C2; `score remediation` and `audit sample|export|report`
+   additionally need the release threshold lock (`audit import` needs C2 only) (devset `v1`, `--threshold-lock`), and a test report goes to git-ignored `runs/reports/`.
    **For the dev matrix that feeds the verifier dev set the order differs** (no dev score before both raters have labelled): T4 run →
    `verify devset sample` → `verify devset export` → label (R1 all, R2 the overlap) and `verify devset import` → `verify run` →
    `verify threshold` → `score remediation` (`docs/VERIFIER.md`). The `smoke-dev-t4` steps above are a practice pipeline check.

@@ -58,7 +58,7 @@ raters' labels are in**:
 T4 run → `verify devset sample` → `verify devset export` → label (R1 all units, R2 the overlap) → `verify devset import` →
 `verify run` → `verify threshold` → `score remediation`.
 
-A test matrix needs C2 for `run` and `verify run`; `score remediation` and `audit *` additionally need the release lock.
+A test matrix needs C2 for `run` and `verify run`; `score remediation` and `audit sample|export|report` additionally need the release lock (`audit import` needs C2 only).
 
 ## The dev set and the threshold (D-007, C-6, C-10, C-11)
 

@@ -10,6 +10,13 @@ Task:
 - missing_information: information you would need and do not have.
 - status: supported, requires_sponsor_info, requires_agency_clarification or abstain.
 
+Rules (an output that breaks one is rejected):
+- status abstain: actions is an empty list and abstain_reason is one sentence.
+- Any other status: actions has at least 1 and at most 10 entries, and abstain_reason is null (not an empty string).
+- Every action text, assumption and missing-information entry is a non-empty string.
+- addresses_requests holds each index at most once, and only indexes from the numbered list.
+- guidance_supported needs at least one citation id of a supplied passage; if no supplied passage supports an action, give it another basis.
+
 Passages: the <passages> block holds excerpts from regulations and guidance documents, each as <passage id="...">...</passage>. Do not assume a passage is relevant to the deficiency; some are not. Use a passage only if it actually bears on the deficiency. Each entry in an action's citation_ids must be the exact id of a supplied passage that supports that action; if no supplied passage supports it, leave citation_ids empty. Never invent an id.
 
 Redactions: markers such as "(b) (4)" are FOIA redactions. Never guess or infer redacted content. If the deficiency is too redacted, vague or not a deficiency, set status abstain with one sentence in abstain_reason and no actions.

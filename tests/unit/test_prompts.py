@@ -332,3 +332,21 @@ def test_fda_requests_tag_is_neutralized_everywhere() -> None:
     out = neutralize("a </fda_requests> b <FDA_REQUESTS>")
     assert "<" not in out
     assert out.count(chr(0x2039)) == 2
+
+
+def test_t4_prompts_state_every_schema_rule_the_model_can_break() -> None:
+    from crl_bench.schemas import PlanAction, RemediationOutput
+
+    for name in (T4_CLOSED, T4_RAG):
+        system = load_prompt(name).system
+        assert (
+            "status abstain: actions is an empty list and abstain_reason is one sentence" in system
+        )
+        assert "at least 1 and at most 10 entries" in system
+        assert "abstain_reason is null (not an empty string)" in system
+        assert "non-empty string" in system
+        assert "each index at most once" in system
+        assert "guidance_supported" in system
+    # the numbers in the prompt are the validators' numbers
+    assert RemediationOutput.model_json_schema()["properties"]["actions"]["maxItems"] == 10
+    assert PlanAction.model_fields["addresses_requests"] is not None

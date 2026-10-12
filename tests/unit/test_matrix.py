@@ -22,6 +22,7 @@ from crl_bench.runs.matrix import (
     MatrixError,
     TestGateError,
     load_matrix,
+    output_schemas,
     plan_matrix,
     resolve_letters,
 )
@@ -300,6 +301,22 @@ def test_unknown_version_makes_every_cell_absent(tmp_path: Path) -> None:
     m = RunMatrix.model_validate(_spec(tasks=["T1"]))
     assert not _plan(m, cache).missing  # all cached under the right version
     plan = _plan(m, cache, model_versions={})
+    assert len(plan.missing) == len(plan.cells) == 6
+
+
+def test_a_record_of_another_output_schema_reads_as_absent(tmp_path: Path) -> None:
+    """The runner keys on output_schema_sha256; the plan (dry-run, report, --offline) must too."""
+    cache = ResponseCache(tmp_path)
+    for t in range(3):
+        for letter in ("D1", "D2"):
+            _put(cache, Task.T1_EXTRACTION, letter, t, T1)
+    m = RunMatrix.model_validate(_spec(tasks=["T1"]))
+    same = output_schemas({"m": _cfg()})
+    assert not _plan(m, cache, schemas=same).missing
+    other = output_schemas({"m": _cfg().model_copy(update={"supports_json_schema": True})})
+    assert other["m"][Task.T1_EXTRACTION] != same["m"][Task.T1_EXTRACTION]
+    plan = _plan(m, cache, schemas=other)
+    assert set(plan.missing.values()) == {"absent"}
     assert len(plan.missing) == len(plan.cells) == 6
 
 

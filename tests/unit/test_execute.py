@@ -296,7 +296,7 @@ def test_report_is_deterministic_text_free_and_offline_equals_online(tmp_path: P
     online = _reports(m, store, result.plan, tmp_path / "a", result.versions)
     again = _reports(m, store, result.plan, tmp_path / "b", result.versions)
     calls = fake.calls
-    offline_plan = plan_from_cache(m, LETTERS, store, result.versions, {})
+    offline_plan = plan_from_cache(m, LETTERS, store, result.versions, {}, cfgs={"fake": _cfg()})
     offline = _reports(m, store, offline_plan, tmp_path / "c", result.versions)
     assert online == again == offline
     assert fake.calls == calls  # offline makes no call
@@ -395,7 +395,9 @@ def test_refrozen_bundle_makes_cells_absent_and_the_report_excludes_old_records(
     assert not result.plan.missing
     # the same item re-frozen with another passage block: another input hash
     new = bundle.model_copy(update={"input_sha256": "1" * 64})
-    plan = plan_from_cache(m, LETTERS, store, result.versions, _contexts(new), golds)
+    plan = plan_from_cache(
+        m, LETTERS, store, result.versions, _contexts(new), golds, cfgs={"fake": _cfg()}
+    )
     stale_cells = [c for c in plan.missing if c.condition is Condition.RETRIEVAL]
     assert len(stale_cells) == 1
     assert not [c for c in plan.missing if c.condition is Condition.CLOSED_BOOK]
@@ -432,8 +434,8 @@ def test_budget_note_is_not_in_the_report(tmp_path: Path) -> None:
     assert result.notes
     online = _reports(m, store, result.plan, tmp_path / "a", result.versions)
     again = _reports(
-        m, store, plan_from_cache(m, LETTERS, store, result.versions, {}), tmp_path / "b",
-        result.versions,
+        m, store, plan_from_cache(m, LETTERS, store, result.versions, {}, cfgs={"fake": _cfg()}),
+        tmp_path / "b", result.versions,
     )  # fmt: skip
     assert "budget" not in online
     assert online == again
@@ -445,12 +447,16 @@ def test_t1_cells_carry_the_letter_text_hash_and_a_changed_text_is_stale(
     m = _matrix(tasks=["T1"], trials=1)
     store = RunStore(tmp_path / "runs")
     result = _go(m, Fake(), store)
-    same = plan_from_cache(m, LETTERS, store, result.versions, {}, texts=TEXTS)
+    same = plan_from_cache(
+        m, LETTERS, store, result.versions, {}, texts=TEXTS, cfgs={"fake": _cfg()}
+    )
     assert not same.missing
     edited = {**TEXTS, "L1": "edited letter"}
-    plan = plan_from_cache(m, LETTERS, store, result.versions, {}, texts=edited)
+    plan = plan_from_cache(
+        m, LETTERS, store, result.versions, {}, texts=edited, cfgs={"fake": _cfg()}
+    )
     assert [c.item_id for c in plan.missing] == ["L1"]
-    plan_unchecked = plan_from_cache(m, LETTERS, store, result.versions, {})
+    plan_unchecked = plan_from_cache(m, LETTERS, store, result.versions, {}, cfgs={"fake": _cfg()})
     assert not plan_unchecked.missing  # no text: inputs unchecked
 
 
@@ -460,7 +466,9 @@ def test_attempts_do_not_count_calls_that_completed_under_another_version(tmp_pa
     result = _go(m, Fake(), store, golds=[_gold("L1", QUOTE)])
     assert not result.plan.missing  # one completed record, one ledger line
     other = {"fake": "other:1b@sha256:ffff"}
-    plan = plan_from_cache(m, LETTERS, store, other, {}, [_gold("L1", QUOTE)])
+    plan = plan_from_cache(
+        m, LETTERS, store, other, {}, [_gold("L1", QUOTE)], cfgs={"fake": _cfg()}
+    )
     assert len(plan.missing) == 1
     text = _reports(m, store, plan, tmp_path / "out", other)
     assert "attempted" not in text
@@ -498,7 +506,9 @@ def test_a_bundle_built_from_another_quote_is_no_bundle_and_never_cached(
     )
     assert not result.plan.missing
     edited = [_gold("L1", QUOTE + " (edited)")]  # the current quote is no longer the bundle's
-    plan = plan_from_cache(m, LETTERS, store, result.versions, _contexts(bundle), edited)
+    plan = plan_from_cache(
+        m, LETTERS, store, result.versions, _contexts(bundle), edited, cfgs={"fake": _cfg()}
+    )
     assert not [c for c in plan.cells if c.condition is Condition.RETRIEVAL]
     assert [s.reason for s in plan.skipped if s.condition is Condition.RETRIEVAL] == [
         "no bundle: quote changed since it was built: run `crl-bench retrieval contexts --matrix t`"
@@ -518,7 +528,7 @@ def test_a_test_split_report_must_be_git_ignored_and_nothing_is_written_otherwis
         }
     )  # fmt: skip
     store = RunStore(tmp_path / "runs")
-    plan = plan_from_cache(m, LETTERS, store, {"fake": VERSION}, {})
+    plan = plan_from_cache(m, LETTERS, store, {"fake": VERSION}, {}, cfgs={"fake": _cfg()})
     args: dict[str, Any] = {
         "reports_dir": tmp_path / "reports", "runs_dir": tmp_path / "runs",
     }  # fmt: skip

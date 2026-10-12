@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from crl_bench.annotation.freeze import GoldError, load_gold
 from crl_bench.annotation.sample import sample_path
@@ -45,9 +45,18 @@ from crl_bench.runs.runner import (
     effective_max_tokens,
     gold_items,
     model_items,
+    output_schema_sha256,
 )
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, GoldLetter, RunMatrix, RunRecord, Task
+from crl_bench.schemas import (
+    ClassificationMappingOutput,
+    Condition,
+    ExtractionOutput,
+    GoldLetter,
+    RunMatrix,
+    RunRecord,
+    Task,
+)
 
 if TYPE_CHECKING:
     from crl_bench.runs.contexts import LoadedContexts
@@ -264,6 +273,9 @@ class Cell:
     input_sha256: str | None = None
     # retrieval conditions: the key params a record must carry (from the frozen contexts meta)
     params: tuple[tuple[str, str], ...] = ()
+    # the output_schema_sha256 a record must carry (None: not checked), so a changed output
+    # schema or json mode reads as absent in the plan, as it already does for the runner's key
+    output_schema_sha256: str | None = None
 
     def expected(self) -> ExpectedRun:
         return ExpectedRun(
@@ -276,6 +288,7 @@ class Cell:
             self.prompt_sha256,
             self.input_sha256,
             self.params or None,
+            self.output_schema_sha256,
         )
 
     @property
@@ -338,6 +351,20 @@ def t1_trial0_records(
     return out
 
 
+_TASK_OUTPUTS: Final[dict[Task, type[BaseModel]]] = {
+    Task.T1_EXTRACTION: ExtractionOutput,
+    Task.T2_CLASSIFICATION: ClassificationMappingOutput,
+}
+
+
+def output_schemas(cfgs: Mapping[str, ModelConfig]) -> dict[str, dict[Task, str]]:
+    """Per model alias and task, the ``output_schema_sha256`` its records must carry."""
+    return {
+        alias: {task: output_schema_sha256(cfg, out) for task, out in _TASK_OUTPUTS.items()}
+        for alias, cfg in cfgs.items()
+    }
+
+
 def plan_matrix(
     m: RunMatrix,
     letters: Sequence[str],
@@ -351,6 +378,7 @@ def plan_matrix(
     bundle_params: Mapping[tuple[str, Condition], Mapping[str, tuple[tuple[str, str], ...]]]
     | None = None,
     bundle_queries: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
+    schemas: Mapping[str, Mapping[Task, str]] | None = None,
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
@@ -359,7 +387,8 @@ def plan_matrix(
     ``input_sha256``. A RETRIEVAL/ORACLE cell without a bundle is skipped. With ``texts`` (letter
     text) T1 cells carry the expected input hash too, so a record made from other inputs reads as
     absent (a new key, never an overwrite). A model with no entry in ``model_versions`` counts as
-    ``unknown``: every cell is absent.
+    ``unknown``: every cell is absent. ``schemas`` (``output_schemas(cfgs)``) makes a record of
+    another output schema read as absent; every command passes it.
     """
     t1 = load_prompt(m.prompts.T1, prompts_dir)
     closed = load_prompt(m.prompts.T2_closed, prompts_dir)
@@ -400,10 +429,11 @@ def plan_matrix(
             elif have is not None:
                 sha = None
             need = (bundle_params or {}).get((model, cond), {}).get(item_id, ())
+            osc = (schemas or {}).get(model, {}).get(task)
             for trial in range(m.trials):
                 cells.append(
                     Cell(item_id, task, cond, model, trial, inputs, versions[model],
-                         tpl.sha256, sha, need)
+                         tpl.sha256, sha, need, osc)
                 )  # fmt: skip
 
     gold_in = [(i.item_id, fields_sha256(i.fields)) for i in gold_items(golds)]
@@ -536,6 +566,7 @@ def dry_run(
         golds=resolved.golds,
         prompts_dir=prompts_dir,
         texts=texts,
+        schemas=output_schemas(cfgs),
         **(
             plan_bundle_args(contexts_loader(), versions, t1.sha256)
             if contexts_loader is not None

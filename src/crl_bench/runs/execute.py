@@ -29,7 +29,7 @@ from crl_bench.runs.contexts import (
     usable_views,
 )
 from crl_bench.runs.ledger import LedgerEntry
-from crl_bench.runs.matrix import Cell, MatrixPlan, plan_matrix, t1_trial0_records
+from crl_bench.runs.matrix import Cell, MatrixPlan, output_schemas, plan_matrix, t1_trial0_records
 from crl_bench.runs.report import (
     render_run_report,
     report_path,
@@ -232,7 +232,7 @@ def execute_matrix(
                 return plan_matrix(
                     mm, letters, store.cache, model_versions={model: version},
                     golds=golds, prompts_dir=prompts_dir,
-                    texts=texts if "T1" in m.tasks else None,
+                    texts=texts if "T1" in m.tasks else None, schemas=output_schemas(cfgs),
                     **plan_bundle_args(contexts, {model: version}, t1.sha256),
                 )  # fmt: skip
 
@@ -308,6 +308,7 @@ def execute_matrix(
     final = plan_matrix(
         m, letters, store.cache, model_versions=versions,
         golds=golds, prompts_dir=prompts_dir, texts=texts if "T1" in m.tasks else None,
+        schemas=output_schemas(cfgs),
         **plan_bundle_args(contexts, versions, t1.sha256),
     )  # fmt: skip
     notes = ["budget reached: the run stopped before the remaining items"] if stopped else []
@@ -323,12 +324,14 @@ def plan_from_cache(
     golds: Sequence[GoldLetter] = (),
     prompts_dir: Path | None = None,
     texts: Mapping[str, str] | None = None,
+    *,
+    cfgs: Mapping[str, ModelConfig],
 ) -> MatrixPlan:
     """The plan from the cache alone (no provider): what ``run --offline`` renders. ``texts``
     (letter text) lets T1 cells check their inputs; without it they are unchecked."""
     return plan_matrix(
         m, letters, store.cache, model_versions=versions, golds=golds, prompts_dir=prompts_dir,
-        texts=texts,
+        texts=texts, schemas=output_schemas(cfgs),
         **plan_bundle_args(contexts, versions, load_prompt(m.prompts.T1, prompts_dir).sha256),
     )  # fmt: skip
 

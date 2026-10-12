@@ -73,8 +73,8 @@ def _records_of(
     store: RunStore, cells: Sequence[Cell]
 ) -> tuple[dict[Cell, RunRecord], Counter[Cell]]:
     """The cached record of each cell, and per cell how many records of other inputs were
-    excluded as stale. A record counts only if it matches the cell's expected input hash (when
-    the cell has one); a completed record is preferred over an error one."""
+    excluded as stale. A record counts only if it matches the cell's expected input hash and
+    output schema (when the cell has them); a completed record is preferred over an error one."""
     want: dict[tuple[str, Task, Condition, str, int], list[Cell]] = defaultdict(list)
     for c in cells:
         want[(c.item_id, c.task, c.condition, c.model, c.trial)].append(c)
@@ -85,8 +85,13 @@ def _records_of(
         for c in want.get((k.item_id, k.task, k.condition, k.model, k.trial_id), ()):
             if k.model_version != c.model_version or k.prompt_sha256 != c.prompt_sha256:
                 continue
-            if (c.input_sha256 is not None and k.input_sha256 != c.input_sha256) or any(
-                k.params.get(name) != value for name, value in c.params
+            if (
+                (c.input_sha256 is not None and k.input_sha256 != c.input_sha256)
+                or (
+                    c.output_schema_sha256 is not None
+                    and k.output_schema_sha256 != c.output_schema_sha256
+                )
+                or any(k.params.get(name) != value for name, value in c.params)
             ):
                 stale[c] += 1
                 continue

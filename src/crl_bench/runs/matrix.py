@@ -326,9 +326,11 @@ def t1_trial0_records(
     versions: Mapping[str, str],
     t1_sha: str,
     texts: Mapping[str, str] | None = None,
+    schemas: Mapping[str, Mapping[Task, str]] | None = None,
 ) -> dict[str, dict[tuple[str, int], RunRecord]]:
     """Usable T1 trial-0 records per model; with ``texts``, only those made from the current
-    letter text (a record of an older text is stale and does not feed ``#d`` items)."""
+    letter text (a record of an older text is stale and does not feed ``#d`` items); with
+    ``schemas`` (``output_schemas(cfgs)``), only those of the model's current T1 output schema."""
     out: dict[str, dict[tuple[str, int], RunRecord]] = {a: {} for a in m.models}
     # Several records can share a slot (other letter text); the smallest cache key wins.
     for rec in sorted(cache.iter_records(), key=lambda r: r.cache_key):
@@ -341,6 +343,7 @@ def t1_trial0_records(
             and k.model in out
             and k.model_version == versions.get(k.model, UNKNOWN_VERSION)
             and k.prompt_sha256 == t1_sha
+            and (schemas is None or k.output_schema_sha256 == schemas[k.model][Task.T1_EXTRACTION])
             and (
                 texts is None
                 or k.item_id not in texts
@@ -378,7 +381,7 @@ def plan_matrix(
     bundle_params: Mapping[tuple[str, Condition], Mapping[str, tuple[tuple[str, str], ...]]]
     | None = None,
     bundle_queries: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
-    schemas: Mapping[str, Mapping[Task, str]] | None = None,
+    schemas: Mapping[str, Mapping[Task, str]],
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
@@ -388,7 +391,7 @@ def plan_matrix(
     text) T1 cells carry the expected input hash too, so a record made from other inputs reads as
     absent (a new key, never an overwrite). A model with no entry in ``model_versions`` counts as
     ``unknown``: every cell is absent. ``schemas`` (``output_schemas(cfgs)``) makes a record of
-    another output schema read as absent; every command passes it.
+    another output schema read as absent (required: every matrix model needs an entry).
     """
     t1 = load_prompt(m.prompts.T1, prompts_dir)
     closed = load_prompt(m.prompts.T2_closed, prompts_dir)
@@ -396,7 +399,10 @@ def plan_matrix(
     want_t2 = "T2" in m.tasks
     want_d = want_t2 and "model" in m.t23_inputs
     versions = {a: model_versions.get(a, UNKNOWN_VERSION) for a in m.models}
-    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256, texts) if want_d else {}
+    missing_schema = sorted(set(m.models) - set(schemas))
+    if missing_schema:
+        raise MatrixError(f"no output schemas for {missing_schema}")
+    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256, texts, schemas) if want_d else {}
     cells: list[Cell] = []
     skipped: list[Skipped] = []
     pending: dict[str, list[str]] = {}
@@ -429,7 +435,7 @@ def plan_matrix(
             elif have is not None:
                 sha = None
             need = (bundle_params or {}).get((model, cond), {}).get(item_id, ())
-            osc = (schemas or {}).get(model, {}).get(task)
+            osc = schemas[model][task]
             for trial in range(m.trials):
                 cells.append(
                     Cell(item_id, task, cond, model, trial, inputs, versions[model],

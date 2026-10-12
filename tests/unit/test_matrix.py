@@ -26,6 +26,7 @@ from crl_bench.runs.matrix import (
     plan_matrix,
     resolve_letters,
 )
+from crl_bench.runs.report import _records_of as records_of
 from crl_bench.runs.runner import build_key
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import (
@@ -231,9 +232,10 @@ def _put(
     version: str = VERSION,
     status: str = "ok",
     fields: dict[str, str] | None = None,
+    cfg: ModelConfig | None = None,
 ) -> None:
     key = build_key(
-        _cfg(),
+        cfg or _cfg(),
         load_prompt(prompt),
         task,
         Condition.CLOSED_BOOK,
@@ -266,6 +268,7 @@ T1 = "t1_extraction.v2"
 def _plan(m: RunMatrix, cache: ResponseCache, **kw: Any) -> matrix_mod.MatrixPlan:
     kw.setdefault("model_versions", {"m": VERSION})
     kw.setdefault("bundles", {})
+    kw.setdefault("schemas", output_schemas({"m": _cfg()}))
     return plan_matrix(m, ["D1", "D2"], cache, **kw)
 
 
@@ -318,6 +321,38 @@ def test_a_record_of_another_output_schema_reads_as_absent(tmp_path: Path) -> No
     plan = _plan(m, cache, schemas=other)
     assert set(plan.missing.values()) == {"absent"}
     assert len(plan.missing) == len(plan.cells) == 6
+
+
+def _json_cfg() -> ModelConfig:
+    return _cfg().model_copy(update={"supports_json_schema": True})
+
+
+def test_report_and_d_items_use_the_current_schema_record_of_a_slot(tmp_path: Path) -> None:
+    """Old- and new-schema records in one slot: the report and the #d items take the new one,
+    whichever sorts first by cache key."""
+    old_raw = ExtractionOutput.model_validate(
+        {"deficiencies": [{"quote": "old", "summary": "s"}]}
+    ).model_dump_json()
+    store = RunStore(tmp_path / "runs")
+    _put(store.cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=old_raw)
+    _put(store.cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=T1_RAW, cfg=_json_cfg())
+    m = RunMatrix.model_validate(_spec())
+    now = output_schemas({"m": _json_cfg()})
+    t1_sha = load_prompt(T1).sha256
+    recs = matrix_mod.t1_trial0_records(store.cache, m, {"m": VERSION}, t1_sha, schemas=now)
+    assert recs["m"][("D1", 0)].raw_response == T1_RAW
+    plan = _plan(m, store.cache, schemas=now)
+    assert sorted({c.item_id for c in plan.cells if c.inputs == "d"}) == ["D1#d1", "D1#d2"]
+    t1_cell = next(
+        c for c in plan.cells if c.task is Task.T1_EXTRACTION and (c.item_id, c.trial) == ("D1", 0)
+    )
+    found, stale = records_of(store, [t1_cell])
+    assert found[t1_cell].raw_response == T1_RAW
+    assert stale[t1_cell] == 1
+    # the old schema's view of the same cache: the old record, and the new one is stale
+    was = output_schemas({"m": _cfg()})
+    old_recs = matrix_mod.t1_trial0_records(store.cache, m, {"m": VERSION}, t1_sha, schemas=was)
+    assert old_recs["m"][("D1", 0)].raw_response == old_raw
 
 
 def test_d_cells_appear_only_after_t1_trial_0(tmp_path: Path) -> None:

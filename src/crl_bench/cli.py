@@ -170,6 +170,7 @@ from crl_bench.runs.matrix import (
     git_tag_exists,
     load_matrix,
     matrix_from_items,
+    output_schemas,
     require_default_inputs,
     require_default_split_inputs,
 )
@@ -889,6 +890,7 @@ def retrieval_contexts(
     ),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
     device: Annotated[str, typer.Option(help="auto, cpu, mps or cuda.")] = "auto",
+    models_path: Annotated[Path, typer.Option(help="Model aliases.")] = Path("configs/models.yaml"),
 ) -> None:
     """Build and freeze the condition contexts (text-free) with provenance.
 
@@ -914,6 +916,7 @@ def retrieval_contexts(
             gold_dir=gold_dir, interim_dir=interim_dir, export=export, config_path=config,
             contexts_root=contexts_dir,
             tag_exists=git_tag_exists, device=device, model_version=model_version,
+            schemas=output_schemas(load_models(models_path)),
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "retrieval contexts")
@@ -1784,6 +1787,7 @@ def score_gold_free(
     ),
     interim_dir: InterimDir = Path("data/interim"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+    models_path: Annotated[Path, typer.Option(help="Model aliases.")] = Path("configs/models.yaml"),
 ) -> None:
     """Gold-free citation validity of a model's `#d` records on the unannotated test letters.
 
@@ -1801,6 +1805,7 @@ def score_gold_free(
             gold_dir=gold_dir, manifest_dir=manifest_dir, catalog_dir=catalog_dir,
             runs_dir=runs_dir, contexts_dir=contexts_dir, interim_dir=interim_dir,
             tag_exists=git_tag_exists, export=export,
+            schemas=output_schemas(load_models(models_path)),
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "score gold-free")

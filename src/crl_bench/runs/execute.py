@@ -172,11 +172,12 @@ def _t2_items(
     store: RunStore,
     t1_sha: str,
     texts: Mapping[str, str] | None,
+    schemas: Mapping[str, Mapping[Task, str]],
 ) -> dict[str, BatchItem]:
     """The closed-book T2 items by id: gold ``#g`` and this model's ``#d``."""
     base = {i.item_id: i for i in gold_items(golds)}
     if "model" in m.t23_inputs:
-        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts)[model]
+        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas)[model]
         base.update({i.item_id: i for i in model_items(list(letters), recs)[0]})
     return base
 
@@ -257,6 +258,7 @@ def execute_matrix(
                 store,
                 t1.sha256,
                 texts if "T1" in m.tasks else None,
+                output_schemas(cfgs),
             )
             for cond in m.conditions:
                 if cond is Condition.CLOSED_BOOK:

@@ -57,6 +57,7 @@ from crl_bench.schemas import (
     GoldLetter,
     RetrievalConfig,
     RunMatrix,
+    Task,
 )
 
 _SAFE: Final = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -395,9 +396,12 @@ def generate_contexts(
     device: str = "auto",
     model_version: str | None = None,
     encoder_factory: Callable[[RetrievalConfig, str], Encoder] = SentenceTransformerEncoder,
+    schemas: Mapping[str, Mapping[Task, str]] | None = None,
 ) -> list[ContextsResult]:
     """Build and freeze the contexts the matrix needs for ``condition``: ``#g`` when it has gold
-    inputs, ``#d`` per model when it has model inputs (RETRIEVAL only, C13)."""
+    inputs, ``#d`` per model when it has model inputs (RETRIEVAL only, C13). ``schemas``
+    (``output_schemas(cfgs)``, the CLI passes it) keeps a T1 record of another output schema
+    from feeding ``#d`` items."""
     if condition is Condition.CLOSED_BOOK or m.corpus is None:
         raise ContextsError("contexts need a retrieval or oracle condition and a corpus version")
     if condition not in m.conditions:
@@ -473,7 +477,9 @@ def generate_contexts(
                 )
             except (OSError, ExecuteError):
                 texts = None
-            records = t1_trial0_records(cache, m, {alias: version}, t1.sha256, texts)[alias]
+            records = t1_trial0_records(cache, m, {alias: version}, t1.sha256, texts, schemas)[
+                alias
+            ]
             items, _, _ = model_items(resolved.letter_ids, records)
             source = d_items_source(alias, version, t1.sha256)
         if not items:

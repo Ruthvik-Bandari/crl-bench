@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -7,7 +8,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from crl_bench.corpus.config import load_retrieval_config
 from crl_bench.schemas import (
+    T4_MAX_CITATIONS,
+    T4_MAX_REQUEST_INDEXES,
     ActionBasis,
     Category,
     CharSpan,
@@ -128,3 +132,18 @@ def test_addresses_requests_are_non_negative_and_unique() -> None:
         _action(addresses_requests=[1, 1])
     with pytest.raises(ValidationError, match=">= 0"):
         _action(addresses_requests=[-1])
+
+
+def test_t4_index_arrays_are_capped_in_the_grammar_schema() -> None:
+    """maxItems reaches the server grammar, so a counting loop stops at the cap (D-019)."""
+    props = RemediationOutput.model_json_schema()["$defs"]["PlanAction"]["properties"]
+    assert props["addresses_requests"]["maxItems"] == T4_MAX_REQUEST_INDEXES
+    assert props["citation_ids"]["maxItems"] == T4_MAX_CITATIONS
+    _action(addresses_requests=list(range(T4_MAX_REQUEST_INDEXES)))
+    with pytest.raises(ValidationError, match="at most"):
+        _action(addresses_requests=list(range(T4_MAX_REQUEST_INDEXES + 1)))
+
+
+def test_t4_citation_cap_admits_every_passage_of_a_bundle() -> None:
+    cfg, _ = load_retrieval_config(Path(__file__).parents[2] / "configs" / "retrieval.yaml")
+    assert cfg.context.k <= T4_MAX_CITATIONS

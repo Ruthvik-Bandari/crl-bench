@@ -6,7 +6,7 @@
 
 ## Setup
 
-- matrix `golden-t4` (dev); gold 3 gold letters; model `recorded`, version `recorded@sha256:45fecf17436dc9f76e25a1371006b617dfb633554ac9a5a4574495b2e17fc40c`
+- matrix `golden-t4` (dev); gold 3 gold letters; model `recorded`, version `recorded@sha256:a2aea9e92e675a74b5ddae19db72581a543a189616ff41997dde1720ffcffe8f`
 - verifier fake/verifier@0000000000000000000000000000000000000000#000000000000; tau 0.5 (provisional)
 - expected cells 48; missing (absent or error) 0; stale records excluded 0; plans without complete scores 0; other-verifier scores excluded 0
 

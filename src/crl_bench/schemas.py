@@ -10,13 +10,20 @@ import re
 from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 GitSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]  # a pinned commit
+
+# T4 array caps. They are maxItems in the JSON schema, which the server's grammar enforces, so a
+# small model cannot loop inside an index array until max_tokens (D-019, smoke-dev-t4). A plan
+# action cites at most every passage of a bundle (retrieval k = 8) and covers at most
+# T4_MAX_REQUEST_INDEXES requests (the 16k smoke's T1 maximum is 8 requests per deficiency).
+T4_MAX_CITATIONS: Final = 8
+T4_MAX_REQUEST_INDEXES: Final = 16
 
 # Chunk IDs look like ``ich-q1a-r2#2.1.4#0``: document, section path, chunk index.
 _CITATION_RE = re.compile(r"^(?P<doc>[a-z0-9][a-z0-9._-]*)#(?P<section>[^#\s]+)#(?P<chunk>\d+)$")
@@ -433,10 +440,13 @@ class PlanAction(_Model):
     action: NonEmptyStr
     basis: ActionBasis
     citation_ids: list[CitationId] = Field(
-        default_factory=list, description="Passage IDs that support this action."
+        default_factory=list,
+        max_length=T4_MAX_CITATIONS,
+        description="Passage IDs that support this action.",
     )
     addresses_requests: list[int] = Field(
         default_factory=list,
+        max_length=T4_MAX_REQUEST_INDEXES,
         description="Zero-based indexes into the deficiency's fda_requests this action covers.",
     )
 

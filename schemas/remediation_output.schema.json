@@ -23,6 +23,7 @@
           "items": {
             "type": "integer"
           },
+          "maxItems": 16,
           "title": "Addresses Requests",
           "type": "array"
         },
@@ -34,6 +35,7 @@
           "items": {
             "type": "string"
           },
+          "maxItems": 8,
           "title": "Citation Ids",
           "type": "array"
         }

@@ -5,7 +5,7 @@
 ## Provenance
 
 - matrix `golden-t4` (dev), file sha256 `a8644862b69802b7dbc743f09bcd3138b4aa84f9357ea49510aff3777427dac6`; trials 2
-- model `recorded`, version `recorded@sha256:45fecf17436dc9f76e25a1371006b617dfb633554ac9a5a4574495b2e17fc40c`; temperature 0.7, seed 0
+- model `recorded`, version `recorded@sha256:a2aea9e92e675a74b5ddae19db72581a543a189616ff41997dde1720ffcffe8f`; temperature 0.7, seed 0
 - model digests: none recorded
 - server versions: none recorded
 - code shas: `golden`
@@ -16,7 +16,7 @@
 - corpus v1; retriever bm25
 - index view: index-2
 - retrieval config sha256: `b34fbb5644b42490d874923bf84c440cab845581bf78b363343a89bb1c7e21d7`
-- contexts retrieval/d: bundles sha256 `c83fa56150795964375885891f21c25dfebc94656b1a4e90b685db0b2a828b36`, 6 items, source t1-cache:recorded@recorded@sha256:45fecf17436dc9f76e25a1371006b617dfb633554ac9a5a4574495b2e17fc40c#t1prompt=72b698cf8d8d7173643012a5df4ff4f80d3f2e7b999160fd766bc52be36dd5f4
+- contexts retrieval/d: bundles sha256 `c83fa56150795964375885891f21c25dfebc94656b1a4e90b685db0b2a828b36`, 6 items, source t1-cache:recorded@recorded@sha256:a2aea9e92e675a74b5ddae19db72581a543a189616ff41997dde1720ffcffe8f#t1prompt=72b698cf8d8d7173643012a5df4ff4f80d3f2e7b999160fd766bc52be36dd5f4
 - contexts retrieval/g: bundles sha256 `4f47daaf9ac82372c6277452ac1a2dac4460f84160a165a90741229aafc43798`, 6 items, source dev-gold:gold.jsonl
 
 ## Outcomes per task, condition and input kind
@@ -39,11 +39,11 @@ none
 
 | task | condition | inputs | calls | input tokens | output tokens | latency p50 s | latency p95 s | cost USD |
 |---|---|---|---|---|---|---|---|---|
-| T1 | closed_book | letters | 6 | 3910 | 915 | 6.08 | 7.53 | 0.0000 |
-| T4 | closed_book | #d (model) | 12 | 6114 | 2064 | 6.26 | 12.94 | 0.0000 |
-| T4 | closed_book | #g (gold) | 13 | 6643 | 2264 | 7.06 | 11.15 | 0.0000 |
-| T4 | retrieval | #d (model) | 14 | 17491 | 3127 | 10.26 | 17.58 | 0.0000 |
-| T4 | retrieval | #g (gold) | 12 | 14418 | 4304 | 10.75 | 49.12 | 0.0000 |
+| T1 | closed_book | letters | 6 | 3910 | 915 | 6.16 | 9.73 | 0.0000 |
+| T4 | closed_book | #d (model) | 12 | 6114 | 2064 | 6.24 | 13.06 | 0.0000 |
+| T4 | closed_book | #g (gold) | 13 | 6643 | 2264 | 7.34 | 11.80 | 0.0000 |
+| T4 | retrieval | #d (model) | 14 | 17491 | 3127 | 10.32 | 17.74 | 0.0000 |
+| T4 | retrieval | #g (gold) | 13 | 16322 | 3366 | 10.84 | 24.83 | 0.0000 |
 
 ## Pending and skipped
 

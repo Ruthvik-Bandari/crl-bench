@@ -327,7 +327,7 @@ def t4_pairs(g: GoldenRun) -> list[tuple[str, str]]:
         verify_matrix(
             g.m, ResolvedLetters([r["letter_id"] for r in load_letters()], load_golds()),
             g.store, g.loaded, chunk_store(), fake, VerifierCache(Path(tmp)),
-            conditions=(Condition.RETRIEVAL,), versions=g.versions,
+            conditions=(Condition.RETRIEVAL,), versions=g.versions, cfgs={MODEL: golden_cfg()}
         )  # fmt: skip
     return list(dict.fromkeys(fake.calls))
 
@@ -343,7 +343,7 @@ def run_verify(g: GoldenRun, table: dict[tuple[str, str], float], cache_dir: Pat
     summary = verify_matrix(
         g.m, ResolvedLetters([r["letter_id"] for r in load_letters()], load_golds()), g.store,
         g.loaded, chunk_store(), fake, VerifierCache(cache_dir),
-        conditions=(Condition.RETRIEVAL,), versions=g.versions,
+        conditions=(Condition.RETRIEVAL,), versions=g.versions, cfgs={MODEL: golden_cfg()}
     )  # fmt: skip
     return fake, summary
 
@@ -360,7 +360,9 @@ def render_t4_score(g: GoldenRun, cache_dir: Path) -> str:
     letters = [r["letter_id"] for r in load_letters()]
     golds = load_golds()
     version = g.versions[MODEL]
-    plan = plan_from_cache(g.m, letters, g.store, {MODEL: version}, g.loaded, golds)
+    plan = plan_from_cache(
+        g.m, letters, g.store, {MODEL: version}, g.loaded, golds, cfgs={MODEL: golden_cfg()}
+    )
     t1 = load_prompt(g.m.prompts.T1)
     usable = usable_bundles(g.loaded, {MODEL: version}, t1.sha256)
     fake = FakeVerifier({})

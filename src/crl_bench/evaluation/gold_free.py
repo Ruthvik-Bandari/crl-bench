@@ -227,6 +227,7 @@ def run_gold_free(
     export: str = DEFAULT_EXPORT,
     catalogs: Catalogs | None = None,
     n_resamples: int = N_RESAMPLES,
+    schemas: Mapping[str, Mapping[Task, str]] | None = None,
 ) -> str:
     """Render the gold-free report for ``model`` on the unannotated test letters.
 
@@ -270,7 +271,7 @@ def run_gold_free(
         texts: dict[str, str] | None = load_run_texts(manifest_dir, interim_dir, export, letters)
     except (OSError, ExecuteError):
         texts = None
-    t1_recs = t1_trial0_records(cache, m, {model: version}, t1.sha256, texts)[model]
+    t1_recs = t1_trial0_records(cache, m, {model: version}, t1.sha256, texts, schemas)[model]
     d_items, _, _ = model_items(letters, t1_recs)
     expected_sha = {i.item_id: fields_sha256(i.fields) for i in d_items}
     params: dict[str, str] | None = None

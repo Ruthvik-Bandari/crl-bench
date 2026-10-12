@@ -14,6 +14,7 @@ from pathlib import Path
 
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.prompts import load_prompt
+from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import LoadedContexts, usable_bundles
 from crl_bench.runs.execute import plan_from_cache
@@ -56,6 +57,7 @@ def verify_matrix(
     cache: VerifierCache,
     *,
     conditions: tuple[Condition, ...],
+    cfgs: Mapping[str, ModelConfig],
     versions: Mapping[str, str] | None = None,
     prompts_dir: Path | None = None,
 ) -> VerifySummary:
@@ -73,7 +75,7 @@ def verify_matrix(
             vers[alias] = discover_model_version(store.cache, alias, t1, resolved.letter_ids)
         except NoCachedVersionError:
             vers[alias] = "unknown"
-    plan = plan_from_cache(m, resolved.letter_ids, store, vers, contexts, resolved.golds)
+    plan = plan_from_cache(m, resolved.letter_ids, store, vers, contexts, resolved.golds, cfgs=cfgs)
     cells = [
         c
         for c in plan.cells

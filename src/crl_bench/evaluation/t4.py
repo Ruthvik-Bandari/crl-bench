@@ -61,6 +61,7 @@ from crl_bench.evaluation.score import (
 from crl_bench.hashing import sha256_file
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.prompts import load_prompt
+from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import LoadedContexts, usable_bundles
 from crl_bench.runs.execute import plan_from_cache
@@ -68,6 +69,7 @@ from crl_bench.runs.matrix import (
     MatrixError,
     MatrixPlan,
     load_matrix,
+    output_schemas,
     require_default_inputs,
     resolve_letters,
     t1_trial0_records,
@@ -817,6 +819,7 @@ def run_score_remediation(
     retrieval_config: Path,
     export: str,
     tag_exists: Callable[[str], bool],
+    cfgs: Mapping[str, ModelConfig],
     annotation_dir: Path = Path("annotation"),
     verifier_path: Path = Path("configs/verifier.yaml"),
     contexts: LoadedContexts | None = None,
@@ -854,7 +857,9 @@ def run_score_remediation(
     loaded = contexts if contexts is not None else load_contexts(
         m, manifest_dir=manifest_dir, contexts_root=contexts_dir
     )  # fmt: skip
-    plan = plan_from_cache(m, resolved.letter_ids, store, {model: version}, loaded, resolved.golds)
+    plan = plan_from_cache(
+        m, resolved.letter_ids, store, {model: version}, loaded, resolved.golds, cfgs=cfgs
+    )
     usable = usable_bundles(loaded, {model: version}, t1.sha256)
     manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
     rows = [LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()]
@@ -866,7 +871,9 @@ def run_score_remediation(
     }
     requests = {k: len(v[1]) for k, v in gold_t4_inputs(resolved.golds).items()}
     if "model" in m.t23_inputs:
-        t1_recs = t1_trial0_records(store.cache, m, {model: version}, t1.sha256)[model]
+        t1_recs = t1_trial0_records(
+            store.cache, m, {model: version}, t1.sha256, schemas=output_schemas(cfgs)
+        )[model]
         requests.update(
             {k: len(v[1]) for k, v in model_t4_inputs(resolved.letter_ids, t1_recs).items()}
         )

@@ -103,7 +103,7 @@ def run_matrix(
         have = texts_or_none(manifest_dir, interim_dir, export, resolved.letter_ids)
         t1_unchecked = "T1" in m.tasks and have is None
         plan = plan_from_cache(
-            m, resolved.letter_ids, store, versions, loaded, resolved.golds, texts=have
+            m, resolved.letter_ids, store, versions, loaded, resolved.golds, texts=have, cfgs=cfgs
         )
         pending = sum(len(v) for v in plan.pending_d.values())
         if "unknown" in versions.values() or plan.missing or pending:

@@ -15,12 +15,14 @@ from crl_bench.cli import app
 from crl_bench.evaluation.retrieval_eval import RetrievalEvalError
 from crl_bench.retrieval import ChunkStore
 from crl_bench.runs.contexts import usable_bundles  # noqa: F401
+from crl_bench.runs.matrix import output_schemas
 from crl_bench.schemas import Condition, Task, ThresholdLock
 from crl_bench.verification import devset as ds
 from crl_bench.verification import devset_run as dr
 from crl_bench.verification.base import FakeVerifier, load_verifier_config
 from crl_bench.verification.run import verify_matrix
 from crl_bench.verification.support import VerifierCache
+from tests.unit.test_execute import _cfg
 from tests.unit.test_verify_run import VERSIONS, _setup, _t4_reply
 
 REPO = Path(__file__).resolve().parents[2]
@@ -216,6 +218,7 @@ def _source(m: Any, store: Any, resolved: Any, ctx: Any) -> dr.Source:
     return dr.Source(
         m.model_copy(update={"models": ["fake"]}), "fake", resolved, store, ctx,
         VERSIONS["fake"], load_prompt(m.prompts.T1).sha256, {"L1": "fam"}, rows,
+        output_schemas({"fake": _cfg()}),
     )  # fmt: skip
 
 
@@ -340,7 +343,7 @@ def _score(w: dict[str, Any], man: ds.DevsetManifest, table: dict[str, float]) -
     del cfg
     verify_matrix(
         w["src"].m, w["src"].resolved, w["src"].store, w["src"].contexts, w["cs"], fake, cache,
-        conditions=(Condition.RETRIEVAL,), versions=VERSIONS,
+        conditions=(Condition.RETRIEVAL,), versions=VERSIONS, cfgs={"fake": _cfg()}
     )  # fmt: skip
     return cache.root
 
@@ -355,7 +358,8 @@ def test_threshold_needs_complete_labels_and_scores_then_freezes_a_lock(
     cache = VerifierCache(world["tmp"] / "runs" / "verifier")
     verify_matrix(world["src"].m, world["src"].resolved, world["src"].store,
                   world["src"].contexts, world["cs"], fake, cache,
-                  conditions=(Condition.RETRIEVAL,), versions=VERSIONS)  # fmt: skip
+                  conditions=(Condition.RETRIEVAL,), versions=VERSIONS,
+                  cfgs={"fake": _cfg()})  # fmt: skip
     monkeypatch.setattr(dr, "verifier_version", lambda _c: fake.version)
     monkeypatch.setattr(dr, "verifier_config_sha256", lambda _c: fake.config_sha256)
     kw: dict[str, Any] = {
@@ -477,7 +481,8 @@ def test_the_lock_binds_the_r2_sheet_when_there_is_one(
     cache = VerifierCache(world["tmp"] / "runs" / "verifier")
     verify_matrix(world["src"].m, world["src"].resolved, world["src"].store,
                   world["src"].contexts, world["cs"], fake, cache,
-                  conditions=(Condition.RETRIEVAL,), versions=VERSIONS)  # fmt: skip
+                  conditions=(Condition.RETRIEVAL,), versions=VERSIONS,
+                  cfgs={"fake": _cfg()})  # fmt: skip
     monkeypatch.setattr(dr, "verifier_version", lambda _c: fake.version)
     monkeypatch.setattr(dr, "verifier_config_sha256", lambda _c: fake.config_sha256)
     _label_all(world, man, ["supported", "not_supported"])

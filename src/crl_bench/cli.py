@@ -161,7 +161,7 @@ from crl_bench.pilot_scored import (
 )
 from crl_bench.prompts import PromptError, load_prompt
 from crl_bench.providers.base import ProviderError
-from crl_bench.providers.config import load_models
+from crl_bench.providers.config import DEFAULT_MODELS_PATH, load_models
 from crl_bench.providers.guard import check_billing
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
@@ -194,6 +194,7 @@ from crl_bench.runs.matrix import (
     git_tag_exists,
     load_matrix,
     matrix_from_items,
+    output_schemas,
     require_default_inputs,
     require_default_split_inputs,
 )
@@ -926,6 +927,7 @@ def retrieval_contexts(
     ),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
     device: Annotated[str, typer.Option(help="auto, cpu, mps or cuda.")] = "auto",
+    models_path: Annotated[Path, typer.Option(help="Model aliases.")] = Path("configs/models.yaml"),
 ) -> None:
     """Build and freeze the condition contexts (text-free) with provenance.
 
@@ -951,6 +953,7 @@ def retrieval_contexts(
             gold_dir=gold_dir, interim_dir=interim_dir, export=export, config_path=config,
             contexts_root=contexts_dir,
             tag_exists=git_tag_exists, device=device, model_version=model_version,
+            schemas=output_schemas(load_models(models_path)),
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "retrieval contexts")
@@ -1392,7 +1395,7 @@ def _devset_source(
     return load_devset_source(
         matrix=matrix, model=model, matrix_path=matrix_path, runs_dir=runs_dir,
         manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir, export=export,
-        tag_exists=git_tag_exists,
+        tag_exists=git_tag_exists, cfgs=load_models(DEFAULT_MODELS_PATH),
     )  # fmt: skip
 
 
@@ -1535,6 +1538,7 @@ def _audit_source(
         matrix=matrix, lock=lock, matrix_path=matrix_path, runs_dir=runs_dir,
         manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir, export=export,
         tag_exists=git_tag_exists, annotation_dir=annotation_dir,
+        cfgs=load_models(DEFAULT_MODELS_PATH),
     )  # fmt: skip
 
 
@@ -2133,7 +2137,7 @@ def score_remediation(
             runs_dir=runs_dir, manifest_dir=manifest_dir, gold_dir=gold_dir,
             contexts_dir=contexts_dir, corpus_dir=corpus_dir, retrieval_config=retrieval_config,
             export=export, tag_exists=git_tag_exists, model_version=model_version,
-            annotation_dir=annotation_dir,
+            annotation_dir=annotation_dir, cfgs=load_models(DEFAULT_MODELS_PATH),
         )  # fmt: skip
         target = out or default
         write_t4_report(text, target, split)
@@ -2221,6 +2225,7 @@ def score_gold_free(
     ),
     interim_dir: InterimDir = Path("data/interim"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+    models_path: Annotated[Path, typer.Option(help="Model aliases.")] = Path("configs/models.yaml"),
 ) -> None:
     """Gold-free citation validity of a model's `#d` records on the unannotated test letters.
 
@@ -2238,6 +2243,7 @@ def score_gold_free(
             gold_dir=gold_dir, manifest_dir=manifest_dir, catalog_dir=catalog_dir,
             runs_dir=runs_dir, contexts_dir=contexts_dir, interim_dir=interim_dir,
             tag_exists=git_tag_exists, export=export,
+            schemas=output_schemas(load_models(models_path)),
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "score gold-free")

@@ -25,6 +25,7 @@ from crl_bench.verification.support import VerifierCache
 from tests.unit.test_execute import (
     LETTERS,
     Fake,
+    _cfg,
     _contexts,
     _go,
     _gold_with_requests,
@@ -62,7 +63,7 @@ def _verify(
 ) -> VerifySummary:
     return verify_matrix(
         m, resolved, store, ctx, cs, ver, cache, conditions=(Condition.RETRIEVAL,),
-        versions=VERSIONS, **kw,
+        versions=VERSIONS, cfgs={"fake": _cfg()}, **kw,
     )  # fmt: skip
 
 
@@ -116,7 +117,7 @@ def test_closed_book_is_refused(tmp_path: Path, store_and_bundle: tuple[ChunkSto
     with pytest.raises(MatrixError, match="C-1"):
         verify_matrix(
             m, resolved, store, ctx, cs, FakeVerifier({}), VerifierCache(tmp_path / "v"),
-            conditions=(Condition.CLOSED_BOOK,), versions=VERSIONS,
+            conditions=(Condition.CLOSED_BOOK,), versions=VERSIONS, cfgs={"fake": _cfg()}
         )  # fmt: skip
     res = CliRunner().invoke(app, ["verify", "run", "--matrix", "smoke-dev-t4",
                                    "--condition", "closed_book"])  # fmt: skip

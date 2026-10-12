@@ -7,7 +7,8 @@ missing.
 
 An expected run is matched on (item_id, task, condition, model, trial) AND the model_version and
 prompt_sha256 it names, so a re-pulled model or another prompt reads as missing; when it names an
-``input_sha256`` that must match too (an edited quote or letter reads as missing). A full
+``input_sha256`` that must match too (an edited quote or letter reads as missing), and likewise an
+``output_schema_sha256`` (a changed output schema or json mode reads as missing). A full
 ``RunKey`` is also accepted and then matches on its cache key exactly.
 """
 
@@ -36,6 +37,7 @@ class ExpectedRun:
     # key params the record must carry (retrieval conditions: corpus, config, index view); None:
     # not checked. Sorted (name, value) pairs, so the run is hashable.
     params: tuple[tuple[str, str], ...] | None = None
+    output_schema_sha256: str | None = None  # None: schema not checked
 
 
 @dataclass(frozen=True)
@@ -72,10 +74,11 @@ def missing_runs(
     for exp in wanted:
         if isinstance(exp, RunKey):
             slot = _slot(exp.item_id, exp.task, exp.condition, exp.model, exp.trial_id)
-            ck, ver, sha, inp = cache_key(exp), None, None, None
+            ck, ver, sha, inp, osc = cache_key(exp), None, None, None, None
         else:
             slot = _slot(exp.item_id, exp.task, exp.condition, exp.model, exp.trial)
             ck, ver, sha, inp = None, exp.model_version, exp.prompt_sha256, exp.input_sha256
+            osc = exp.output_schema_sha256
         need = () if isinstance(exp, RunKey) else (exp.params or ())
         found = [
             r
@@ -84,6 +87,7 @@ def missing_runs(
             and (ver is None or r.key.model_version == ver)
             and (sha is None or r.key.prompt_sha256 == sha)
             and (inp is None or r.key.input_sha256 == inp)
+            and (osc is None or r.key.output_schema_sha256 == osc)
             and all(r.key.params.get(k) == v for k, v in need)
         ]
         if any(r.status != "error" for r in found):

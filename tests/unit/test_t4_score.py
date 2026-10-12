@@ -32,7 +32,7 @@ from crl_bench.verification.support import (
     read_index,
     score_plan,
 )
-from tests.unit.test_execute import LETTERS, _gold_with_requests
+from tests.unit.test_execute import LETTERS, _cfg, _gold_with_requests
 from tests.unit.test_verify_run import VERSIONS, _setup, _t4_reply
 
 REPO = Path(__file__).resolve().parents[2]
@@ -302,7 +302,7 @@ def _collect(
     from crl_bench.runs.execute import plan_from_cache
 
     versions = {"fake": VERSIONS["fake"]}
-    plan = plan_from_cache(m, LETTERS, store, versions, ctx, golds)
+    plan = plan_from_cache(m, LETTERS, store, versions, ctx, golds, cfgs={"fake": _cfg()})
     usable = usable_bundles(ctx, versions, load_prompt(m.prompts.T1).sha256)
     gold_defs = {f"{g.letter_id}#g{i}": d for g in golds for i, d in enumerate(g.deficiencies, 1)}
     return t4.collect_samples(
@@ -321,7 +321,7 @@ def test_collect_reads_current_cells_scores_only_from_the_verifier_cache_and_exc
     fake = FakeVerifier({}, default=0.8)
     verify_matrix(
         m, resolved, store, ctx, cs, fake, cache,
-        conditions=(Condition.RETRIEVAL,), versions=VERSIONS,
+        conditions=(Condition.RETRIEVAL,), versions=VERSIONS, cfgs={"fake": _cfg()}
     )  # fmt: skip
     calls = len(fake.calls)
     index = read_index(cache, fake.version, fake.config_sha256)
@@ -403,7 +403,7 @@ def test_a_test_score_needs_the_lock_after_the_c2_gate(
             manifest_dir=Path("data/manifests"), gold_dir=Path("data/gold"),
             contexts_dir=tmp_path, corpus_dir=tmp_path,
             retrieval_config=REPO / "configs" / "retrieval.yaml", export="2026-10-05",
-            tag_exists=lambda _t: True,
+            tag_exists=lambda _t: True, cfgs={"fake": _cfg()}
         )  # fmt: skip
 
 

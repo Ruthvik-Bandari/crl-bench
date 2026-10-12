@@ -24,6 +24,7 @@ from crl_bench.schemas import Condition, Task, ThresholdLock
 from crl_bench.verification.base import FakeVerifier
 from crl_bench.verification.run import verify_matrix
 from crl_bench.verification.support import VerifierCache
+from tests.unit.test_execute import _cfg
 from tests.unit.test_verify_run import VERSIONS, _setup, _t4_reply
 
 REPO = Path(__file__).resolve().parents[2]
@@ -181,7 +182,8 @@ def world(tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]) -> dict[str,
     m, store, resolved, ctx = _setup(tmp_path, bundle, cs, _t4_reply(bundle.passage_ids[0]))
     fake = FakeVerifier({}, default=0.9)
     verify_matrix(m, resolved, store, ctx, cs, fake, VerifierCache(tmp_path / "runs" / "verifier"),
-                  conditions=(Condition.RETRIEVAL,), versions=VERSIONS)  # fmt: skip
+                  conditions=(Condition.RETRIEVAL,), versions=VERSIONS,
+                  cfgs={"fake": _cfg()})  # fmt: skip
     lock, lock_file = _lock(tmp_path, fake)
     from crl_bench.prompts import load_prompt
 
@@ -361,7 +363,7 @@ def _load(tmp: Path, lock: Path, monkeypatch: pytest.MonkeyPatch, matrix: str = 
     return ar.load_audit_source(
         matrix=matrix, lock=lock, matrix_path=REPO / "configs" / "runs.yaml", runs_dir=tmp,
         manifest_dir=man, gold_dir=tmp, contexts_dir=tmp,
-        export="2026-10-05", tag_exists=lambda _t: True,
+        export="2026-10-05", tag_exists=lambda _t: True, cfgs={"fake": _cfg()}
     )  # fmt: skip
 
 

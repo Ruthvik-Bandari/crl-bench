@@ -17,6 +17,7 @@ from crl_bench.io import atomic_write_text
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.pilot_scored import finalize
 from crl_bench.prompts import load_prompt
+from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import LoadedContexts, load_contexts, usable_bundles
 from crl_bench.runs.execute import _t4_inputs, plan_from_cache
@@ -24,6 +25,7 @@ from crl_bench.runs.matrix import (
     MatrixError,
     ResolvedLetters,
     load_matrix,
+    output_schemas,
     require_default_inputs,
     resolve_letters,
 )
@@ -90,6 +92,7 @@ class Source:
     t1_sha: str
     family_of: Mapping[str, str]
     records: list[tuple[str, str, str, RunRecord]]  # (cache_key, condition, item_id, record)
+    schemas: Mapping[str, Mapping[Task, str]]  # output_schemas(cfgs): the current T1/T4 schemas
 
 
 def load_source(
@@ -103,6 +106,7 @@ def load_source(
     contexts_dir: Path,
     export: str,
     tag_exists: Callable[[str], bool],
+    cfgs: Mapping[str, ModelConfig],
 ) -> Source:
     """The dev matrix's current T4 RAG records of trials 0 and 1 (stale ones are skipped)."""
     m, _ = load_matrix(matrix_path, matrix)
@@ -125,7 +129,7 @@ def load_source(
         raise DevsetError(f"no cached runs of {model} for this matrix") from None
     contexts = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
     plan = plan_from_cache(
-        m, resolved.letter_ids, store, {model: version}, contexts, resolved.golds
+        m, resolved.letter_ids, store, {model: version}, contexts, resolved.golds, cfgs=cfgs
     )
     cells = [
         c
@@ -145,7 +149,8 @@ def load_source(
     manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
     rows_ = [LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()]
     family_of = {r.letter_id: r.family_id for r in rows_}
-    return Source(m, model, resolved, store, contexts, version, t1.sha256, family_of, rows)
+    schemas = output_schemas(cfgs)
+    return Source(m, model, resolved, store, contexts, version, t1.sha256, family_of, rows, schemas)
 
 
 def _plan_of(rec: RunRecord) -> RemediationOutput | None:
@@ -301,7 +306,7 @@ def render_packet(
     order = [(o, uid) for o, uid in opaque.items() if uid in wanted]
     inputs = _t4_inputs(
         src.m, src.model, src.version, src.resolved.letter_ids, src.resolved.golds,
-        src.store, src.t1_sha, None,
+        src.store, src.t1_sha, None, src.schemas,
     )  # fmt: skip
     lines = [f"# Verifier labelling packet, rater {rater}", "", f"{len(order)} units.", ""]
     for shown, uid in order:

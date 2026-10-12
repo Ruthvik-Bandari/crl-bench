@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from crl_bench.providers.base import ProviderError
+
+DEFAULT_MODELS_PATH: Final = Path("configs/models.yaml")
 
 
 class ModelParams(BaseModel):

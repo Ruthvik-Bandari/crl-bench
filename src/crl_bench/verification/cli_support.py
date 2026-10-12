@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from crl_bench.corpus.config import load_retrieval_config
+from crl_bench.providers.config import DEFAULT_MODELS_PATH, load_models
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import load_contexts
 from crl_bench.runs.matrix import (
@@ -58,6 +59,7 @@ def run_verify(
     tag_exists: Callable[[str], bool],
     verifier_factory: Callable[[VerifierConfig], Verifier],
     is_ignored: Callable[[Path], bool] | None = None,
+    models_path: Path = DEFAULT_MODELS_PATH,
 ) -> list[str]:
     """Score the matrix's current T4 RAG records; the report lines are counts only."""
     if condition not in ("retrieval", "oracle"):
@@ -83,6 +85,6 @@ def run_verify(
     store = RunStore(runs_dir)
     summary = verify_matrix(
         m, resolved, store, contexts, chunk_store, verifier_factory(cfg), cache,
-        conditions=(cond,),
+        conditions=(cond,), cfgs=load_models(models_path),
     )  # fmt: skip
     return [f"matrix {m.name}, {condition}, verifier {verifier_version(cfg)}", *summary.lines()]

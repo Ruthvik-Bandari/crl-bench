@@ -17,6 +17,7 @@ from crl_bench.io import atomic_write_text
 from crl_bench.pilot import NoCachedVersionError, discover_model_version
 from crl_bench.pilot_scored import finalize
 from crl_bench.prompts import load_prompt
+from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import LoadedContexts, load_contexts, usable_bundles
 from crl_bench.runs.execute import plan_from_cache
@@ -82,6 +83,7 @@ def load_audit_source(
     contexts_dir: Path,
     export: str,
     tag_exists: Callable[[str], bool],
+    cfgs: Mapping[str, ModelConfig],
     annotation_dir: Path = Path("annotation"),
 ) -> AuditSource:
     """The test matrix's current ``#g`` RETRIEVAL/ORACLE records of trial 0 (ok, not abstained)."""
@@ -107,7 +109,9 @@ def load_audit_source(
         except NoCachedVersionError:
             versions[model] = "unknown"
     contexts = load_contexts(m, manifest_dir=manifest_dir, contexts_root=contexts_dir)
-    plan = plan_from_cache(m, resolved.letter_ids, store, versions, contexts, resolved.golds)
+    plan = plan_from_cache(
+        m, resolved.letter_ids, store, versions, contexts, resolved.golds, cfgs=cfgs
+    )
     cells = [
         c
         for c in plan.cells

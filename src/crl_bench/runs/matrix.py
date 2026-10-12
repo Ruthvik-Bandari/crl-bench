@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from crl_bench.annotation.freeze import GoldError, load_gold
 from crl_bench.annotation.sample import sample_path
@@ -49,11 +49,22 @@ from crl_bench.runs.runner import (
     model_items,
     model_remediation_items,
     model_t4_inputs,
+    output_schema_sha256,
     remediation_context_item,
     requests_sha256,
 )
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, ContextBundle, GoldLetter, RunMatrix, RunRecord, Task
+from crl_bench.schemas import (
+    ClassificationMappingOutput,
+    Condition,
+    ContextBundle,
+    ExtractionOutput,
+    GoldLetter,
+    RemediationOutput,
+    RunMatrix,
+    RunRecord,
+    Task,
+)
 
 if TYPE_CHECKING:
     from crl_bench.retrieval.base import ChunkStore
@@ -271,6 +282,9 @@ class Cell:
     input_sha256: str | None = None
     # retrieval conditions: the key params a record must carry (from the frozen contexts meta)
     params: tuple[tuple[str, str], ...] = ()
+    # the output_schema_sha256 a record must carry (None: not checked), so a changed output
+    # schema or json mode reads as absent in the plan, as it already does for the runner's key
+    output_schema_sha256: str | None = None
 
     def expected(self) -> ExpectedRun:
         return ExpectedRun(
@@ -283,6 +297,7 @@ class Cell:
             self.prompt_sha256,
             self.input_sha256,
             self.params or None,
+            self.output_schema_sha256,
         )
 
     @property
@@ -320,9 +335,11 @@ def t1_trial0_records(
     versions: Mapping[str, str],
     t1_sha: str,
     texts: Mapping[str, str] | None = None,
+    schemas: Mapping[str, Mapping[Task, str]] | None = None,
 ) -> dict[str, dict[tuple[str, int], RunRecord]]:
     """Usable T1 trial-0 records per model; with ``texts``, only those made from the current
-    letter text (a record of an older text is stale and does not feed ``#d`` items)."""
+    letter text (a record of an older text is stale and does not feed ``#d`` items); with
+    ``schemas`` (``output_schemas(cfgs)``), only those of the model's current T1 output schema."""
     out: dict[str, dict[tuple[str, int], RunRecord]] = {a: {} for a in m.models}
     # Several records can share a slot (other letter text); the smallest cache key wins.
     for rec in sorted(cache.iter_records(), key=lambda r: r.cache_key):
@@ -335,6 +352,7 @@ def t1_trial0_records(
             and k.model in out
             and k.model_version == versions.get(k.model, UNKNOWN_VERSION)
             and k.prompt_sha256 == t1_sha
+            and (schemas is None or k.output_schema_sha256 == schemas[k.model][Task.T1_EXTRACTION])
             and (
                 texts is None
                 or k.item_id not in texts
@@ -378,6 +396,21 @@ def _t4_rag_expectation(
     return None, tuple(sorted({*need, *extra}))
 
 
+_TASK_OUTPUTS: Final[dict[Task, type[BaseModel]]] = {
+    Task.T1_EXTRACTION: ExtractionOutput,
+    Task.T2_CLASSIFICATION: ClassificationMappingOutput,
+    Task.T4_REMEDIATION: RemediationOutput,
+}
+
+
+def output_schemas(cfgs: Mapping[str, ModelConfig]) -> dict[str, dict[Task, str]]:
+    """Per model alias and task, the ``output_schema_sha256`` its records must carry."""
+    return {
+        alias: {task: output_schema_sha256(cfg, out) for task, out in _TASK_OUTPUTS.items()}
+        for alias, cfg in cfgs.items()
+    }
+
+
 def plan_matrix(
     m: RunMatrix,
     letters: Sequence[str],
@@ -394,6 +427,7 @@ def plan_matrix(
     chunk_store: ChunkStore | None = None,
     bundle_objects: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]] | None = None,
     bundle_views: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
+    schemas: Mapping[str, Mapping[Task, str]],
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
@@ -402,7 +436,8 @@ def plan_matrix(
     ``input_sha256``. A RETRIEVAL/ORACLE cell without a bundle is skipped. With ``texts`` (letter
     text) T1 cells carry the expected input hash too, so a record made from other inputs reads as
     absent (a new key, never an overwrite). A model with no entry in ``model_versions`` counts as
-    ``unknown``: every cell is absent.
+    ``unknown``: every cell is absent. ``schemas`` (``output_schemas(cfgs)``) makes a record of
+    another output schema read as absent (required: every matrix model needs an entry).
 
     T4 cells reuse the T2 bundles (H3 matching). A T4 RAG cell's input hash is the rendered
     fields' when ``chunk_store`` and the bundle objects are given; otherwise it is None and the
@@ -418,7 +453,10 @@ def plan_matrix(
     want_t4 = "T4" in m.tasks
     want_d = (want_t2 or want_t4) and "model" in m.t23_inputs
     versions = {a: model_versions.get(a, UNKNOWN_VERSION) for a in m.models}
-    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256, texts) if want_d else {}
+    missing_schema = sorted(set(m.models) - set(schemas))
+    if missing_schema:
+        raise MatrixError(f"no output schemas for {missing_schema}")
+    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256, texts, schemas) if want_d else {}
     cells: list[Cell] = []
     skipped: list[Skipped] = []
     pending: dict[str, list[str]] = {}
@@ -459,10 +497,11 @@ def plan_matrix(
                     view=(bundle_views or {}).get((model, cond), {}).get(item_id),
                     chunk_store=chunk_store,
                 )  # fmt: skip
+            osc = schemas[model][task]
             for trial in range(m.trials):
                 cells.append(
                     Cell(item_id, task, cond, model, trial, inputs, versions[model],
-                         tpl.sha256, sha, need)
+                         tpl.sha256, sha, need, osc)
                 )  # fmt: skip
 
     gold_in = [(i.item_id, fields_sha256(i.fields)) for i in gold_items(golds)]
@@ -629,6 +668,7 @@ def dry_run(
         golds=resolved.golds,
         prompts_dir=prompts_dir,
         texts=texts,
+        schemas=output_schemas(cfgs),
         **(
             plan_bundle_args(contexts_loader(), versions, t1.sha256)
             if contexts_loader is not None

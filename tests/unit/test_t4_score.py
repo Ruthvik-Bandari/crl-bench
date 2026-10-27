@@ -369,7 +369,8 @@ def test_unscored_plans_are_counted_when_a_pair_is_missing(
         RemediationOutput(
             status=PlanStatus.SUPPORTED,
             actions=[PlanAction(action="Unrelated.", basis=ActionBasis.GUIDANCE_SUPPORTED,
-                                citation_ids=[bundle.passage_ids[0]])],
+                                citation_ids=[bundle.passage_ids[0]],
+                                addresses_requests=[])],
         ),
         bundle.passage_ids, lambda c: cs.texts[cs.position[c]], fake, cache,
     )  # fmt: skip

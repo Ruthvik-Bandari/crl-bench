@@ -350,7 +350,12 @@ def test_t4_prompts_state_every_schema_rule_the_model_can_break() -> None:
     # the numbers in the prompt are the validators' numbers
     assert RemediationOutput.model_json_schema()["properties"]["actions"]["maxItems"] == 10
     # the rules the prompt states are the validators' (the unstated >= 0 index rule is enforced too)
-    action = {"action": "x", "basis": "model_inference"}
+    action = {
+        "action": "x",
+        "basis": "model_inference",
+        "citation_ids": [],
+        "addresses_requests": [],
+    }
     with pytest.raises(ValidationError, match="unique"):
         PlanAction.model_validate({**action, "addresses_requests": [1, 1]})
     with pytest.raises(ValidationError, match="cite at least one"):

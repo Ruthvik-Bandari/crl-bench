@@ -49,7 +49,14 @@ T4_ACTION = "ZZ-ACTION-TEXT-ZZ"
 T4_OK = json.dumps(
     {
         "status": "supported",
-        "actions": [{"action": T4_ACTION, "basis": "model_inference", "addresses_requests": [0]}],
+        "actions": [
+            {
+                "action": T4_ACTION,
+                "basis": "model_inference",
+                "citation_ids": [],
+                "addresses_requests": [0],
+            }
+        ],
         "assumptions": [],
         "missing_information": [],
         "abstain_reason": None,

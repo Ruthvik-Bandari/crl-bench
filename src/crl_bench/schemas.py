@@ -10,7 +10,7 @@ import re
 from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -436,16 +436,67 @@ class ClassificationMappingOutput(_Model):
         return self
 
 
+def _plan_action_schema(schema: dict[str, Any]) -> None:
+    """Express "guidance_supported needs a citation" in the JSON schema itself.
+
+    The server compiles this schema into a decoding grammar, which cannot see a Pydantic
+    validator: with an optional ``citation_ids`` the decoder simply omitted it (31 of 34 T4 plan
+    failures in the retrieval condition, D-019). So the action is a plain ``anyOf`` of two
+    branches, each pinning ``basis`` with an ``enum`` (no ``const``, ``oneOf`` or discriminator,
+    which grammar compilers support unevenly) and both requiring every key.
+    """
+    props: dict[str, Any] = schema["properties"]
+
+    def branch(title: str, values: list[str], min_items: int) -> dict[str, Any]:
+        citations = (
+            {**props["citation_ids"], "minItems": min_items}
+            if min_items
+            else {**props["citation_ids"]}
+        )
+        return {
+            "type": "object",
+            "title": title,
+            "additionalProperties": False,
+            "properties": {
+                "action": props["action"],
+                "basis": {"type": "string", "enum": values},
+                "citation_ids": citations,
+                "addresses_requests": props["addresses_requests"],
+            },
+            "required": ["action", "basis", "citation_ids", "addresses_requests"],
+        }
+
+    schema.clear()
+    schema["title"] = "PlanAction"
+    schema["anyOf"] = [
+        branch("GuidanceAction", [ActionBasis.GUIDANCE_SUPPORTED.value], 1),
+        branch(
+            "OtherAction",
+            [ActionBasis.FDA_EXPLICIT.value, ActionBasis.MODEL_INFERENCE.value],
+            0,
+        ),
+    ]
+
+
 class PlanAction(_Model):
+    """One plan action. citation_ids and addresses_requests are required keys (an empty list is
+    allowed), so a grammar-constrained decoder always emits them; the exported schema is the
+    anyOf built by ``_plan_action_schema``."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        str_strip_whitespace=True,
+        json_schema_extra=_plan_action_schema,
+    )
+
     action: NonEmptyStr
     basis: ActionBasis
     citation_ids: list[CitationId] = Field(
-        default_factory=list,
         max_length=T4_MAX_CITATIONS,
-        description="Passage IDs that support this action.",
+        description="Passage IDs that support this action; at least one for guidance_supported.",
     )
     addresses_requests: list[int] = Field(
-        default_factory=list,
         max_length=T4_MAX_REQUEST_INDEXES,
         description="Zero-based indexes into the deficiency's fda_requests this action covers.",
     )

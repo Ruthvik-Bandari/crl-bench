@@ -15,6 +15,7 @@ Rules (an output that breaks one is rejected):
 - Any other status: actions has at least 1 and at most 10 entries, and abstain_reason is null (not an empty string).
 - Every action text, assumption and missing-information entry is a non-empty string.
 - addresses_requests holds each index at most once, and only indexes from the numbered list.
+- Every action always has both citation_ids and addresses_requests; write an empty list when there is nothing to list.
 - guidance_supported needs at least one citation id of a supplied passage; if no supplied passage supports an action, give it another basis.
 
 Passages: the <passages> block holds excerpts from regulations and guidance documents, each as <passage id="...">...</passage>. Do not assume a passage is relevant to the deficiency; some are not. Use a passage only if it actually bears on the deficiency. Each entry in an action's citation_ids must be the exact id of a supplied passage that supports that action; if no supplied passage supports it, leave citation_ids empty. Never invent an id.

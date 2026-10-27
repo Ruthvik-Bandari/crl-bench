@@ -42,7 +42,8 @@ def _t4_reply(passage_id: str, status: str = "supported") -> str:
     actions = [
         {"action": "Run it. Submit it.", "basis": "guidance_supported",
          "citation_ids": [passage_id], "addresses_requests": [0]},
-        {"action": "No citation here.", "basis": "model_inference"},
+        {"action": "No citation here.", "basis": "model_inference",
+         "citation_ids": [], "addresses_requests": []},
     ]  # fmt: skip
     return json.dumps({"status": status, "actions": actions})
 

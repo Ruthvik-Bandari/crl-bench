@@ -55,7 +55,12 @@ def _plan(*actions: PlanAction) -> RemediationOutput:
 
 
 def _act(text: str, *ids: str) -> PlanAction:
-    return PlanAction(action=text, basis=ActionBasis.MODEL_INFERENCE, citation_ids=list(ids))
+    return PlanAction(
+        action=text,
+        basis=ActionBasis.MODEL_INFERENCE,
+        citation_ids=list(ids),
+        addresses_requests=[],
+    )
 
 
 # --- the splitter ----------------------------------------------------------------------------

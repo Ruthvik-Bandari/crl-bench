@@ -15,6 +15,7 @@ Rules (an output that breaks one is rejected):
 - Any other status: actions has at least 1 and at most 10 entries, and abstain_reason is null (not an empty string).
 - Every action text, assumption and missing-information entry is a non-empty string.
 - addresses_requests holds each index at most once, and only indexes from the numbered list.
+- Every action always has both citation_ids and addresses_requests; write an empty list when there is nothing to list.
 - Do not use guidance_supported: it needs a citation id and none are available.
 
 This is a closed-book task. No passages are supplied: leave citation_ids empty and do not use guidance_supported.

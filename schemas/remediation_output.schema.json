@@ -1,51 +1,95 @@
 {
   "$defs": {
-    "ActionBasis": {
-      "description": "Where a proposed action comes from; keeps FDA's words apart from model inference.",
-      "enum": [
-        "fda_explicit",
-        "guidance_supported",
-        "model_inference"
-      ],
-      "title": "ActionBasis",
-      "type": "string"
-    },
     "PlanAction": {
-      "additionalProperties": false,
-      "properties": {
-        "action": {
-          "minLength": 1,
-          "title": "Action",
-          "type": "string"
-        },
-        "addresses_requests": {
-          "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
-          "items": {
-            "type": "integer"
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "minLength": 1,
+              "title": "Action",
+              "type": "string"
+            },
+            "addresses_requests": {
+              "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 16,
+              "title": "Addresses Requests",
+              "type": "array"
+            },
+            "basis": {
+              "enum": [
+                "guidance_supported"
+              ],
+              "type": "string"
+            },
+            "citation_ids": {
+              "description": "Passage IDs that support this action; at least one for guidance_supported.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "title": "Citation Ids",
+              "type": "array"
+            }
           },
-          "maxItems": 16,
-          "title": "Addresses Requests",
-          "type": "array"
+          "required": [
+            "action",
+            "basis",
+            "citation_ids",
+            "addresses_requests"
+          ],
+          "title": "GuidanceAction",
+          "type": "object"
         },
-        "basis": {
-          "$ref": "#/$defs/ActionBasis"
-        },
-        "citation_ids": {
-          "description": "Passage IDs that support this action.",
-          "items": {
-            "type": "string"
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "minLength": 1,
+              "title": "Action",
+              "type": "string"
+            },
+            "addresses_requests": {
+              "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 16,
+              "title": "Addresses Requests",
+              "type": "array"
+            },
+            "basis": {
+              "enum": [
+                "fda_explicit",
+                "model_inference"
+              ],
+              "type": "string"
+            },
+            "citation_ids": {
+              "description": "Passage IDs that support this action; at least one for guidance_supported.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "title": "Citation Ids",
+              "type": "array"
+            }
           },
-          "maxItems": 8,
-          "title": "Citation Ids",
-          "type": "array"
+          "required": [
+            "action",
+            "basis",
+            "citation_ids",
+            "addresses_requests"
+          ],
+          "title": "OtherAction",
+          "type": "object"
         }
-      },
-      "required": [
-        "action",
-        "basis"
       ],
-      "title": "PlanAction",
-      "type": "object"
+      "title": "PlanAction"
     },
     "PlanStatus": {
       "enum": [

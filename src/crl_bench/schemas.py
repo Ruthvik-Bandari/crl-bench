@@ -29,6 +29,11 @@ T4_MAX_REQUEST_INDEXES: Final = 16
 _CITATION_RE = re.compile(r"^(?P<doc>[a-z0-9][a-z0-9._-]*)#(?P<section>[^#\s]+)#(?P<chunk>\d+)$")
 
 
+# The same rule without named groups, for the T4 grammar (the shared CitationId type is left
+# alone: changing it would change the T2 schema sha).
+T4_CITATION_ID_PATTERN: Final = re.sub(r"\(\?P<\w+>(.*?)\)", r"\1", _CITATION_RE.pattern)
+
+
 def _check_citation_id(value: str) -> str:
     if not _CITATION_RE.fullmatch(value):
         raise ValueError(f"citation id must look like 'doc#section#chunk', got {value!r}")
@@ -446,24 +451,30 @@ def _plan_action_schema(schema: dict[str, Any]) -> None:
     which grammar compilers support unevenly) and both requiring every key.
     """
     props: dict[str, Any] = schema["properties"]
+    keys = ["action", "basis", "citation_ids", "addresses_requests"]
+    if sorted(props) != sorted(keys):
+        raise RuntimeError(
+            f"PlanAction fields changed: update _plan_action_schema ({sorted(props)})"
+        )
 
     def branch(title: str, values: list[str], min_items: int) -> dict[str, Any]:
-        citations = (
-            {**props["citation_ids"], "minItems": min_items}
-            if min_items
-            else {**props["citation_ids"]}
-        )
+        branch_props: dict[str, Any] = {k: dict(v) for k, v in props.items()}
+        branch_props["basis"] = {"type": "string", "enum": values}
+        branch_props["action"]["pattern"] = r"\S"  # whitespace-only text fails the grammar too
+        citations = branch_props["citation_ids"]
+        citations["items"] = {**citations["items"], "pattern": T4_CITATION_ID_PATTERN}
+        if min_items:
+            citations["minItems"] = min_items
+        branch_props["addresses_requests"]["items"] = {
+            **branch_props["addresses_requests"]["items"],
+            "minimum": 0,
+        }
         return {
             "type": "object",
             "title": title,
             "additionalProperties": False,
-            "properties": {
-                "action": props["action"],
-                "basis": {"type": "string", "enum": values},
-                "citation_ids": citations,
-                "addresses_requests": props["addresses_requests"],
-            },
-            "required": ["action", "basis", "citation_ids", "addresses_requests"],
+            "properties": branch_props,
+            "required": keys,
         }
 
     schema.clear()

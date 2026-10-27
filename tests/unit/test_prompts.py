@@ -364,3 +364,9 @@ def test_t4_prompts_state_every_schema_rule_the_model_can_break() -> None:
         RemediationOutput.model_validate(
             {"status": "supported", "actions": [action], "abstain_reason": "why"}
         )
+
+
+def test_t4_prompts_state_the_always_present_list_keys_rule() -> None:
+    rule = "Every action always has both citation_ids and addresses_requests"
+    for name in (T4_CLOSED, T4_RAG):
+        assert rule in load_prompt(name).system

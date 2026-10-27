@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ from pydantic import ValidationError
 
 from crl_bench.corpus.config import load_retrieval_config
 from crl_bench.schemas import (
+    _CITATION_RE,
+    T4_CITATION_ID_PATTERN,
     T4_MAX_CITATIONS,
     T4_MAX_REQUEST_INDEXES,
     ActionBasis,
@@ -184,6 +187,37 @@ def test_plan_action_schema_is_a_plain_anyof_that_requires_citations_for_guidanc
         "enum": ["fda_explicit", "model_inference"],
     }
     assert "minItems" not in other["properties"]["citation_ids"]
+    for branch in (guidance, other):
+        assert branch["properties"]["citation_ids"]["items"] == {
+            "type": "string",
+            "pattern": T4_CITATION_ID_PATTERN,
+        }
+        assert branch["properties"]["addresses_requests"]["items"] == {
+            "type": "integer",
+            "minimum": 0,
+        }
+        assert branch["properties"]["action"]["pattern"] == r"\S"
+
+
+def test_grammar_citation_pattern_is_the_citation_regex_without_groups() -> None:
+    assert T4_CITATION_ID_PATTERN == r"^[a-z0-9][a-z0-9._-]*#[^#\s]+#\d+$"
+    for good in ("ich-q1a-r2#2.1.4#0", "a#b#12"):
+        assert re.fullmatch(T4_CITATION_ID_PATTERN, good)
+        assert _CITATION_RE.fullmatch(good)
+    for bad in ("a#b", "A#b#1", "a#b c#1", "a#b#x"):
+        assert not re.fullmatch(T4_CITATION_ID_PATTERN, bad)
+        assert not _CITATION_RE.fullmatch(bad)
+
+
+def test_plan_action_branch_properties_equal_the_model_fields() -> None:
+    for branch in RemediationOutput.model_json_schema()["$defs"]["PlanAction"]["anyOf"]:
+        assert set(branch["properties"]) == set(PlanAction.model_fields)
+        assert set(branch["required"]) == set(PlanAction.model_fields)
+
+
+def test_whitespace_only_action_is_rejected_like_the_grammar_pattern() -> None:
+    with pytest.raises(ValidationError):
+        _action(action="   ")
 
 
 def test_plan_action_requires_both_list_keys() -> None:

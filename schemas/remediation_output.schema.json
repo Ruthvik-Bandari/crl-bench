@@ -7,12 +7,14 @@
           "properties": {
             "action": {
               "minLength": 1,
+              "pattern": "\\S",
               "title": "Action",
               "type": "string"
             },
             "addresses_requests": {
               "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
               "items": {
+                "minimum": 0,
                 "type": "integer"
               },
               "maxItems": 16,
@@ -28,6 +30,7 @@
             "citation_ids": {
               "description": "Passage IDs that support this action; at least one for guidance_supported.",
               "items": {
+                "pattern": "^[a-z0-9][a-z0-9._-]*#[^#\\s]+#\\d+$",
                 "type": "string"
               },
               "maxItems": 8,
@@ -50,12 +53,14 @@
           "properties": {
             "action": {
               "minLength": 1,
+              "pattern": "\\S",
               "title": "Action",
               "type": "string"
             },
             "addresses_requests": {
               "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
               "items": {
+                "minimum": 0,
                 "type": "integer"
               },
               "maxItems": 16,
@@ -72,6 +77,7 @@
             "citation_ids": {
               "description": "Passage IDs that support this action; at least one for guidance_supported.",
               "items": {
+                "pattern": "^[a-z0-9][a-z0-9._-]*#[^#\\s]+#\\d+$",
                 "type": "string"
               },
               "maxItems": 8,

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Serve a model with vLLM (inside Apptainer) and run a CRL-Bench command against it.
+# Serve a model with vLLM (inside Apptainer, or from a venv) and run a CRL-Bench command against it.
 #
 # Submit (from the repository root):
 #   sbatch --export=ALL,MODEL=Qwen/Qwen3-8B,REVISION=<HF_COMMIT_SHA>,MODEL_ALIAS=vllm-qwen3-8b,\
@@ -8,6 +8,9 @@
 #
 # SECURITY: CMD is trusted shell code. It is run with `bash -c` as you; never build it from
 # untrusted input. VLLM_ARGS is split on whitespace into words (no globbing, no quoting).
+# Venv alternative: when VLLM_BIN is set (e.g. /scratch/$USER/venvs/vllm-0.31.0/bin/vllm), that
+# executable serves directly with HF_HOME exported, and no Apptainer image is needed (use this
+# where Apptainer exists only on login nodes). Keep UV_CACHE_DIR and HF_HOME on scratch, not $HOME.
 # MODEL and REVISION are optional: when unset they are taken from configs/models.yaml
 # (`model`, `revision` of MODEL_ALIAS); when set they must equal those values, so the served
 # weights and the cache key's pinned version can never disagree. A null/empty `revision` fails.
@@ -40,10 +43,19 @@ WORKDIR="${WORKDIR:-$SCRATCH/work/${SLURM_JOB_ID:-local}}"
 SERVER_LOG="${SERVER_LOG:-$SCRATCH/vllm-${SLURM_JOB_ID:-local}.log}"
 PYTHON="${PYTHON:-python3}"
 
-case "$SCRATCH$APPTAINER_IMAGE" in
-  *"<"*) echo "replace the <PLACEHOLDER> site values first (see docs/HPC.md)" >&2; exit 2 ;;
-esac
-[ -f "$APPTAINER_IMAGE" ] || { echo "image not found: $APPTAINER_IMAGE" >&2; exit 2; }
+VLLM_BIN="${VLLM_BIN:-}"  # optional: a vLLM executable (venv) used instead of Apptainer
+if [ -n "$VLLM_BIN" ]; then
+  case "$SCRATCH" in
+    *"<"*) echo "replace the <PLACEHOLDER> site values first (see docs/HPC.md)" >&2; exit 2 ;;
+  esac
+  [ -f "$VLLM_BIN" ] && [ -x "$VLLM_BIN" ] || {
+    echo "VLLM_BIN is not an executable file: $VLLM_BIN" >&2; exit 2; }
+else
+  case "$SCRATCH$APPTAINER_IMAGE" in
+    *"<"*) echo "replace the <PLACEHOLDER> site values first (see docs/HPC.md)" >&2; exit 2 ;;
+  esac
+  [ -f "$APPTAINER_IMAGE" ] || { echo "image not found: $APPTAINER_IMAGE" >&2; exit 2; }
+fi
 
 # The yaml entry of MODEL_ALIAS is the source of truth: the port CMD talks to, and the model and
 # the pinned revision that vLLM must serve (the runner builds the cache key from the same entry).
@@ -109,10 +121,17 @@ trap 'cleanup; exit 143' TERM INT
 
 mkdir -p "$HF_HOME"
 echo "starting vLLM: $MODEL@$REVISION on port $PORT (log: $SERVER_LOG)"
-apptainer exec --nv --bind "$HF_HOME:$HF_HOME" --env HF_HOME="$HF_HOME" "$APPTAINER_IMAGE" \
-  vllm serve "$MODEL" --revision "$REVISION" --port "$PORT" --host 127.0.0.1 \
-  ${VLLM_ARGV[@]+"${VLLM_ARGV[@]}"} \
-  >"$SERVER_LOG" 2>&1 &
+if [ -n "$VLLM_BIN" ]; then
+  export HF_HOME
+  "$VLLM_BIN" serve "$MODEL" --revision "$REVISION" --port "$PORT" --host 127.0.0.1 \
+    ${VLLM_ARGV[@]+"${VLLM_ARGV[@]}"} \
+    >"$SERVER_LOG" 2>&1 &
+else
+  apptainer exec --nv --bind "$HF_HOME:$HF_HOME" --env HF_HOME="$HF_HOME" "$APPTAINER_IMAGE" \
+    vllm serve "$MODEL" --revision "$REVISION" --port "$PORT" --host 127.0.0.1 \
+    ${VLLM_ARGV[@]+"${VLLM_ARGV[@]}"} \
+    >"$SERVER_LOG" 2>&1 &
+fi
 SERVER_PID=$!
 
 echo "waiting up to ${READY_TIMEOUT_S}s for http://127.0.0.1:$PORT/v1/models"

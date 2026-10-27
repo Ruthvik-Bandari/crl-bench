@@ -388,6 +388,7 @@ def test_shipped_models_yaml_loads() -> None:
         "ollama-llama3.1-8b",
         "ollama-crl-qwen2.5-14b-16k",
         "ollama-crl-qwen2.5-14b-32k",
+        "vllm-qwen2.5-14b",
     }
     pilot = models["ollama-crl-qwen2.5-14b-16k"]
     assert (pilot.context_window, pilot.params.temperature, pilot.params.seed) == (16384, 0.7, 0)
@@ -399,11 +400,17 @@ def test_shipped_models_yaml_loads() -> None:
     )
     assert full.version_probe == "ollama_digest"
     assert full.params.seed == 0
-    for cfg in models.values():
-        assert cfg.base_url == "http://localhost:11434/v1"
+    for name, cfg in models.items():
         assert cfg.api_key_env is None
         assert cfg.price_in_per_mtok is None
-        assert cfg.version_probe == "ollama_digest"
+        if name.startswith("ollama-"):
+            assert cfg.base_url == "http://localhost:11434/v1"
+            assert cfg.version_probe == "ollama_digest"
+    hpc = models["vllm-qwen2.5-14b"]  # served on the cluster by vLLM, pinned by HF commit
+    assert hpc.base_url == "http://localhost:8000/v1"
+    assert hpc.version_probe is None
+    assert hpc.revision == "cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8"
+    assert (hpc.context_window, hpc.task_max_tokens["T1"]) == (32768, 8192)
 
 
 def test_load_models_rejects_unknown_field(tmp_path: Path) -> None:

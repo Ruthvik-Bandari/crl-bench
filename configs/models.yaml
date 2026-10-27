@@ -69,3 +69,19 @@ ollama-crl-qwen2.5-14b-32k:
 #   max_retries: 2
 #   supports_json_schema: false  # verify json_schema support live per server before enabling
 #   revision: null  # pin the HF revision/commit here
+
+# vLLM on Northeastern Explorer (docs/HPC.md, "Northeastern Explorer"): bf16 weights pinned by
+# Hugging Face commit; served with VLLM_ARGS='--max-model-len 32768' so context_window matches.
+# supports_json_schema is verified by the Week 2 smoke job before any matrix run relies on it.
+vllm-qwen2.5-14b:
+  provider: openai_compatible
+  base_url: http://localhost:8000/v1
+  model: Qwen/Qwen2.5-14B-Instruct
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  revision: cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}

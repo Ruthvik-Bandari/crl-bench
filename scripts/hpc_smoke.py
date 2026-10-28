@@ -71,7 +71,8 @@ def _call(
         out["ok"] = True
     except ValidationError as exc:
         out["ok"] = False
-        out["error"] = str(exc).splitlines()[0][:200]
+        out["error"] = "; ".join(f"{e['loc']}: {e['msg']}" for e in exc.errors())[:400]
+        out["text"] = resp.text[:600]  # synthetic fixture only, safe to print
     return out
 
 

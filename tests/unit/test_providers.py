@@ -407,7 +407,7 @@ def test_shipped_models_yaml_loads() -> None:
             assert cfg.base_url == "http://localhost:11434/v1"
             assert cfg.version_probe == "ollama_digest"
     hpc = models["vllm-qwen2.5-14b"]  # served on the cluster by vLLM, pinned by HF commit
-    assert hpc.base_url == "http://localhost:8000/v1"
+    assert hpc.base_url == "http://localhost:18917/v1"
     assert hpc.version_probe is None
     assert hpc.revision == "cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8"
     assert (hpc.context_window, hpc.task_max_tokens["T1"]) == (32768, 8192)

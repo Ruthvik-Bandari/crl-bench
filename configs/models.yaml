@@ -75,7 +75,7 @@ ollama-crl-qwen2.5-14b-32k:
 # supports_json_schema is verified by the Week 2 smoke job before any matrix run relies on it.
 vllm-qwen2.5-14b:
   provider: openai_compatible
-  base_url: http://localhost:8000/v1
+  base_url: http://localhost:18917/v1  # not vLLM's default 8000: shared GPU nodes run other users' servers
   model: Qwen/Qwen2.5-14B-Instruct
   api_key_env: null
   params: {temperature: 0.7, max_tokens: 4096, seed: 0}

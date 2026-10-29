@@ -142,6 +142,10 @@ until curl -sf --max-time 5 "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
     tail -n 30 "$SERVER_LOG" >&2
     exit 1
   fi
+  if [ $((SECONDS % 60)) -lt "$READY_POLL_S" ]; then  # once a minute: what does the probe see?
+    echo "readiness probe at ${SECONDS}s: http=$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' \
+      "http://127.0.0.1:$PORT/v1/models" 2>&1 || true)" >&2
+  fi
   if [ "$SECONDS" -ge "$deadline" ]; then
     echo "timed out after ${READY_TIMEOUT_S}s waiting for vLLM" >&2
     tail -n 30 "$SERVER_LOG" >&2

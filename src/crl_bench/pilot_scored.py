@@ -43,6 +43,12 @@ PARAGRAPH_NOT_CHECKED: Final = "paragraph not checked"
 MAX_REASON_CHARS: Final = 120
 
 
+def paragraph_not_checked(status: str, reason: str) -> bool:
+    """A resolved CFR cite whose paragraph was not verified. A letter dated before the part's
+    eCFR history prefixes the clamped wording, so the marker ends the reason, not equals it."""
+    return status == "resolved" and reason.endswith(PARAGRAPH_NOT_CHECKED)
+
+
 class FixtureError(ValueError):
     """The fixture file is missing rows, malformed, or of an unknown version."""
 
@@ -479,7 +485,7 @@ def render_scored(fx: ScoredFixture) -> str:
     w("|---|---|---|---|---|---|---|---|")
     for kind in ("cfr", "ich", "fda_guidance", "statute"):
         k = [r for r in rows if r.kind == kind]
-        pnc = sum(r.status == "resolved" and r.reason == PARAGRAPH_NOT_CHECKED for r in k)
+        pnc = sum(paragraph_not_checked(r.status, r.reason) for r in k)
         res = sum(r.status == "resolved" for r in k) - pnc
         cells = [
             sum(r.status == st for r in k)

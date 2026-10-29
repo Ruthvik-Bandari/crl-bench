@@ -28,7 +28,7 @@ from crl_bench.runs.execute import (
     write_reports,
 )
 from crl_bench.runs.matrix import dry_run, resolve_letters
-from crl_bench.runs.report import error_bucket
+from crl_bench.runs.report import error_bucket, require_ignored_output
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import Condition, RunMatrix
 
@@ -66,7 +66,13 @@ def run_matrix(
     provider_factory: Callable[[str], AbstractContextManager[Provider]],
     echo: Callable[[str], None],
     echo_err: Callable[[str], None],
+    is_ignored: Callable[[Path], bool] | None = None,
 ) -> None:
+    if m.split == "test" and not dry:
+        # C1, fail closed: the cache, ledger and reports of a test run must be git-ignored, and
+        # that is checked before any provider call, not after the whole run has been paid for.
+        for sub in ("cache", "ledger", "reports"):
+            require_ignored_output(runs_dir / sub, is_ignored)
     if not dry and not offline:
         for alias in m.models:
             check_billing(cfgs[alias], allow_paid=allow_paid, budget_usd=budget_usd)
@@ -143,7 +149,7 @@ def run_matrix(
         )
     paths = write_reports(
         m, matrix_sha, plan, versions, cfgs, store, loaded, reports_dir=reports_dir,
-        runs_dir=runs_dir, t1_unchecked=t1_unchecked,
+        runs_dir=runs_dir, t1_unchecked=t1_unchecked, is_ignored=is_ignored,
     )  # fmt: skip
     echo(summary_line)
     for path in paths:

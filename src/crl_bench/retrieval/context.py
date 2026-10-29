@@ -59,6 +59,16 @@ def build_query(quote: str) -> str:
     return " ".join(_REFERENCE_ID.sub(" ", " ".join(pieces)).split())
 
 
+def _query_of(item_id: str, quote: str) -> str:
+    """``build_query`` or a refusal: a quote that is only furniture and redactions has no query, and
+    searching an empty one would return arbitrary passages. Refused like any other item that
+    cannot get a real context (too few eligible hits, an undated letter), never a silent bundle."""
+    query = build_query(quote)
+    if not query:
+        raise ContextError(f"{item_id}: the quote is empty after removing furniture and redactions")
+    return query
+
+
 _CONTEXT_SECTIONS: Final = ("chunking", "pit", "bm25", "dense", "hybrid", "rerank", "context")
 
 
@@ -203,7 +213,7 @@ def retrieval_context(
 ) -> ContextBundle:
     """The retriever's top-K eligible chunks in the seeded permutation."""
     _check_inputs(store, cfg, corpus_version)
-    query = build_query(quote)
+    query = _query_of(item_id, quote)
     ctx = PitContext.from_corpus(store.docs, store.pit, on)
     hits = _deep_search(retriever, query, on, cfg, item_id)[: cfg.context.k]
     ordered = [_ref(store, ctx, h.chunk_id, h.rank, None) for h in hits]
@@ -226,7 +236,7 @@ def oracle_context(
     in place of the lowest-ranked non-gold passage. A gold-matching passage is never displaced."""
     _check_inputs(store, cfg, corpus_version)
     k = cfg.context.k
-    query = build_query(quote)
+    query = _query_of(item_id, quote)
     ctx = PitContext.from_corpus(store.docs, store.pit, on)
     deep = _deep_search(retriever, query, on, cfg, item_id)
     all_targets = ordered_gold_targets(gold)

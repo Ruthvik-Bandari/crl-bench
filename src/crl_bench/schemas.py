@@ -1155,6 +1155,10 @@ class MatrixPrompts(_Model):
     T4_rag: NonEmptyStr = "t4_remediation_rag.v1"
 
 
+def _duplicates(items: list[str]) -> set[str]:
+    return {x for x in items if items.count(x) > 1}
+
+
 class RunMatrix(_Model):
     """One named experiment matrix (``configs/runs.yaml``).
 
@@ -1200,6 +1204,8 @@ class RunMatrix(_Model):
             raise ValueError("oracle runs on gold inputs only (C13): add gold to t23_inputs")
         if len(set(self.conditions)) != len(self.conditions):
             raise ValueError("duplicate conditions")
+        if len(set(self.models)) != len(self.models):
+            raise ValueError(f"duplicate model aliases: {sorted(_duplicates(self.models))}")
         return self
 
 

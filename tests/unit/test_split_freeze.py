@@ -946,3 +946,26 @@ def test_no_gold_sample_letter_id_appears_in_docs() -> None:
     ]
     found = [(p.name, i) for p in files for i in ids if i in p.read_text("utf-8")]
     assert not found, found  # Anish annotates the double list blind: no real sample id in docs
+
+
+def test_abstain_note_final_label_is_checked_against_the_adjudicated_note(repo: Repo) -> None:
+    lid = repo.double[0]
+    note = "ABSTAIN: not a complete response letter."
+
+    def abstain(g: GoldLetter) -> GoldLetter:
+        return g.model_copy(update={"deficiencies": [], "abstain_note": note})
+
+    a1 = [abstain(g) if g.letter_id == lid else g for g in repo.g(repo.sample_ids)]
+    adj = [abstain(g) if g.letter_id == lid else g for g in repo.g(repo.sample_ids)]
+    rows = (
+        _row(f"{lid}#A2:d1", "item", "", "", "removed"),
+        _row(lid, "abstain_note", note, "", "anything the log says"),
+    )
+    _write_log(repo, *rows)
+    with pytest.raises(FreezeError, match="abstain_note: final_label 'anything the log says' != "):
+        repo.run(a1=a1, adj=adj)
+    _write_log(repo, rows[0], _row(lid, "abstain_note", note, "", note))
+    repo.run(a1=a1, adj=adj)
+    _write_log(repo, rows[0], _row(lid, "note", note, "", note))
+    with pytest.raises(FreezeError, match="letter-level row can only carry"):
+        repo.run(a1=a1, adj=adj, version="v2")

@@ -148,3 +148,14 @@ def test_only_exemption_7_takes_a_subpart_and_not_across_a_newline() -> None:
 
 def test_marker_regex_is_exported() -> None:
     assert MARKER_RE.search("a (b)(4) b")
+
+
+@pytest.mark.parametrize("text", ["(6)\n\n(7)", "(6)\n(7)", "(b)\n(4)", "(b) (\n4)"])
+def test_marker_does_not_span_line_breaks(text: str) -> None:
+    assert find_redactions(text) == []
+    assert MARKER_RE.search(text) is None
+
+
+def test_marker_keeps_ocr_tolerant_spacing_within_a_line() -> None:
+    got = find_redactions("x ( b ) ( 4 ) y")
+    assert [r.exemption for r in got] == ["b4"]

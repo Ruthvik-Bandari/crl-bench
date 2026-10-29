@@ -333,6 +333,15 @@ def _check_adjudication(
             )
         if key in required:
             expected = required[key]
+        elif (
+            item in double
+        ):  # a letter-level row (abstain disagreement): its only field is the note
+            if field != "abstain_note":
+                raise FreezeError(
+                    f"adjudication log row {item}/{field}: a letter-level row can only carry "
+                    "field 'abstain_note'"
+                )
+            expected = adj[item].abstain_note or ""
         elif field == ITEM:
             expected = state[item][1] if item in state else final
         elif (cur := state[item][0] if item in state else None) is not None:

@@ -683,3 +683,49 @@ def test_t4_cells_per_condition_oracle_gold_only(tmp_path: Path) -> None:
         (Condition.ORACLE, "g"),
     }
     assert len({(c.item_id, c.condition, c.trial) for c in t4}) == len(t4)
+
+
+def test_duplicate_model_aliases_are_rejected() -> None:
+    with pytest.raises(ValidationError, match=r"duplicate model aliases: .*'m'"):
+        RunMatrix.model_validate(_spec(models=["m", "m"]))
+    RunMatrix.model_validate(_spec(models=["m", "n"]))
+
+
+def test_duplicate_models_cli_override_is_refused(tmp_path: Path) -> None:
+    res = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "smoke-dev", "--dry-run", "--models",
+         "ollama-crl-qwen2.5-14b-16k, ollama-crl-qwen2.5-14b-16k",
+         "--manifest-dir", str(_manifests(tmp_path)), "--export", EXPORT,
+         "--runs-dir", str(tmp_path / "runs")],
+    )  # fmt: skip
+    assert res.exit_code == 1
+    assert "more than once" in res.output
+    assert "Traceback" not in res.output
+
+
+def test_test_run_checks_the_ignore_rule_before_any_call(tmp_path: Path) -> None:
+    from crl_bench.runs.cli_support import run_matrix
+    from crl_bench.runs.report import UnignoredOutputError
+
+    def no_provider(alias: str) -> Any:
+        raise AssertionError("a provider was constructed before the ignore check")
+
+    runs = tmp_path / "runs"
+    calls: list[Path] = []
+
+    def not_ignored(p: Path) -> bool:
+        calls.append(p)
+        return False
+
+    with pytest.raises(UnignoredOutputError, match="not git-ignored"):
+        run_matrix(
+            _test_matrix(), "0" * 64, {"m": _cfg()}, dry=False, offline=False, allow_paid=False,
+            budget_usd=None, model_version=None, runs_dir=runs, manifest_dir=tmp_path,
+            gold_dir=tmp_path, contexts_dir=tmp_path, interim_dir=tmp_path, corpus_dir=tmp_path,
+            retrieval_config=tmp_path, reports_dir=tmp_path, export=EXPORT,
+            tag_exists=lambda t: True, provider_factory=no_provider, echo=print,
+            echo_err=print, is_ignored=not_ignored,
+        )  # fmt: skip
+    assert calls == [runs / "cache"]  # refused at the first path
+    assert not runs.exists()

@@ -983,3 +983,7 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    - `ASSUMED_MAX_DEFICIENCIES = 25` is an assumption to measure on the full dev set (the pilot maximum is 12).
    - Multi-target documents: corpus v1 has none, so a baseline's document-level Hit@k equals its citation-level one; revisit if corpus v2 adds any.
    - The test split has no real run, score, baseline or gold-free report yet (nothing runs before C2 holds).
+- Remediation (PR 7 review). A test-split `run` (not `--dry-run`) checks that `<runs-dir>/cache`,
+  `/ledger` and `/reports` are git-ignored before any provider is built or any call made, instead
+  of failing at the report write after the run. A `RunMatrix` and a `--models` override reject a
+  duplicate model alias (a repeated alias doubled every cell, call bound and report row).

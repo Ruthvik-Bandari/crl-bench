@@ -1269,7 +1269,10 @@ def run_matrix_cmd(
             matrix_path, matrix, allow_unannotated_dev=allow_unannotated_dev
         )
         if models is not None:
-            m = m.model_copy(update={"models": [a.strip() for a in models.split(",") if a.strip()]})
+            aliases = [a.strip() for a in models.split(",") if a.strip()]
+            if dupes := sorted({a for a in aliases if aliases.count(a) > 1}):
+                raise MatrixError(f"--models lists {dupes} more than once")
+            m = m.model_copy(update={"models": aliases})
         require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
         cfgs = load_models(models_path)
         unknown = sorted(set(m.models) - cfgs.keys())

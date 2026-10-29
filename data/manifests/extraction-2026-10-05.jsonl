@@ -65,7 +65,7 @@
 {"letter_id":"crl-bla761271-20241205","text_source":"pdf","chars":7697,"openfda_chars":7403,"pdf_chars":7697,"redactions":6,"openfda_redactions":2,"ocr_pages":2,"pages":5,"fully_redacted_pages":0,"usable":true}
 {"letter_id":"crl-bla761271-20251209","text_source":"pdf","chars":7780,"openfda_chars":7322,"pdf_chars":7780,"redactions":15,"openfda_redactions":1,"ocr_pages":0,"pages":7,"fully_redacted_pages":0,"usable":true}
 {"letter_id":"crl-bla761275-20230531","text_source":"pdf","chars":7937,"openfda_chars":7604,"pdf_chars":7937,"redactions":2,"openfda_redactions":0,"ocr_pages":0,"pages":6,"fully_redacted_pages":0,"usable":true}
-{"letter_id":"crl-bla761279-20230330","text_source":"pdf","chars":9375,"openfda_chars":8966,"pdf_chars":9375,"redactions":1,"openfda_redactions":1,"ocr_pages":2,"pages":8,"fully_redacted_pages":0,"usable":true}
+{"letter_id":"crl-bla761279-20230330","text_source":"pdf","chars":9375,"openfda_chars":8966,"pdf_chars":9375,"redactions":1,"openfda_redactions":0,"ocr_pages":2,"pages":8,"fully_redacted_pages":0,"usable":true}
 {"letter_id":"crl-bla761290-20250131","text_source":"pdf","chars":7918,"openfda_chars":7485,"pdf_chars":7918,"redactions":15,"openfda_redactions":1,"ocr_pages":3,"pages":14,"fully_redacted_pages":0,"usable":true}
 {"letter_id":"crl-bla761297-20231215","text_source":"pdf","chars":8843,"openfda_chars":8427,"pdf_chars":8843,"redactions":2,"openfda_redactions":0,"ocr_pages":0,"pages":7,"fully_redacted_pages":0,"usable":true}
 {"letter_id":"crl-bla761299-20221220","text_source":"openfda","chars":7201,"openfda_chars":7201,"pdf_chars":null,"redactions":0,"openfda_redactions":0,"ocr_pages":0,"pages":null,"fully_redacted_pages":null,"usable":true}

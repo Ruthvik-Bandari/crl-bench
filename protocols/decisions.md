@@ -153,12 +153,16 @@ citations) index into.
 - `usable` = at least 500 characters, and (for pdf letters) not every page fully redacted.
 - Real counts, export 2026-10-05: 448 included letters; 301 pdf, 147 openfda; 448 usable
   (100.0%); 2361 pdf pages, 364 (15.4%) using OCR text; 40 fully redacted pages across 4
-  letters; 2504 redactions in canonical text (b4: 2458, b6: 46) against 631 in the openFDA
+  letters; 2504 redactions in canonical text (b4: 2458, b6: 46) against 630 in the openFDA
   text of the same letters; 266 statute-style matches suppressed (see D-012). Fully redacted
   pages are counted over pdf letters only; for openfda-text letters they are unknown (`None`).
-  Note: `MARKER_RE` no longer spans line breaks (a numbered list "(6)\n\n(7)" was read as b7); the
-  independent review expects the openFDA-text baseline of 631 to become 630. Not recomputable from
-  committed manifests (needs letter text), so the 631 stays until the next `make` extraction run.
+  Remediation: `MARKER_RE` no longer spans a blank line, and an OCR variant (D 6 h) no longer
+  wraps to the next line, so a numbered list "(6)\n\n(7)" is not read as b7. A literal "(b)"
+  may still wrap once ("(b) \n(4)", a PDF stamp broken by layout): a first cut that refused every
+  line break dropped 39 such real b4 markers from the canonical text (2504 to 2465) and one
+  wrapped "(b)\n(4)" from the openFDA text. Recomputed with `crl-bench extract letters` on the
+  real data: canonical text unchanged (2504); openFDA text 631 to 630 (one letter,
+  crl-bla761279-20230330, 1 to 0); no other manifest row changed.
 - **Milestone M0** (usable >= 80% of included letters): **PASS** (448/448).
 - Normalization (`normalize_text`, extractor `letters-2`), applied per page before joining and
   to openFDA fallback text; raw page text in the page JSONL is untouched: CRLF then lone CR to

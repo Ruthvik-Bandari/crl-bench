@@ -161,8 +161,9 @@ citations) index into.
   may still wrap once ("(b) \n(4)", a PDF stamp broken by layout): a first cut that refused every
   line break dropped 39 such real b4 markers from the canonical text (2504 to 2465) and one
   wrapped "(b)\n(4)" from the openFDA text. Recomputed with `crl-bench extract letters` on the
-  real data: canonical text unchanged (2504); openFDA text 631 to 630 (one letter,
-  crl-bla761279-20230330, 1 to 0); no other manifest row changed.
+  real data: canonical text unchanged (2504); openFDA text 631 to 630 (one letter's
+  `openfda_redactions` 1 to 0; the id is left out, the docs never name a gold-sample letter); no
+  other manifest row changed.
 - **Milestone M0** (usable >= 80% of included letters): **PASS** (448/448).
 - Normalization (`normalize_text`, extractor `letters-2`), applied per page before joining and
   to openFDA fallback text; raw page text in the page JSONL is untouched: CRLF then lone CR to

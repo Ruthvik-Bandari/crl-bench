@@ -832,3 +832,8 @@ The runbook is `docs/RETRIEVAL.md`.
 - `INDEX_VIEW_VERSION` (R7) is not yet part of a context bundle's `config_sha256` or the report headers; dense is pinned by `index_texts_sha256` and run caching keys on the rendered passages, so this is a provenance gap only. The full-runs PR adds it when bundles are written.
 - The reranker (disabled until after M1) scores the plain view, not the index view; decide when rerank is enabled.
 - The not-evaluated M1 report prints a vacuous strict-PIT line; it disappears once dev gold exists.
+- Empty query (remediation, PR 6 review): a quote that is only page furniture and redaction markers
+  has an empty `build_query`; `retrieval_context` and `oracle_context` now raise `ContextError`
+  ("the quote is empty after removing furniture and redactions") instead of searching an empty
+  query. This matches the other refusals (too few eligible hits, an undated letter): no bundle is
+  produced and the item has to be excluded upstream, not silently given arbitrary passages.

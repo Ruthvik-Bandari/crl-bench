@@ -225,6 +225,26 @@ def test_retrieval_and_oracle_are_matched(store: ChunkStore, retriever: HybridRe
     assert [p.retriever_rank for p in r.passages if p.retriever_rank] != []
 
 
+@pytest.mark.parametrize("quote", ["(b) (4)", "  (b)(4)\n(b) (6)  ", "Reference ID: 5359825", ""])
+def test_empty_query_is_refused_not_answered_with_arbitrary_passages(
+    store: ChunkStore, retriever: HybridRetriever, quote: str
+) -> None:
+    assert build_query(quote) == ""
+    with pytest.raises(ContextError, match="crl-x#g1: the quote is empty"):
+        retrieval_context("crl-x#g1", quote, D, retriever, store, CFG, corpus_version=VERSION)
+    with pytest.raises(ContextError, match="the quote is empty"):
+        oracle_context(
+            "crl-x#g1",
+            quote,
+            D,
+            _gold("21 CFR 314.50"),
+            retriever,
+            store,
+            CFG,
+            corpus_version=VERSION,
+        )
+
+
 def test_oracle_gold_chunk_is_best_within_target(
     store: ChunkStore, retriever: HybridRetriever
 ) -> None:

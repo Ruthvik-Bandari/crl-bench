@@ -589,7 +589,7 @@ def test_t1_trial0_tie_break_is_the_smallest_cache_key_in_any_order(tmp_path: Pa
 
 
 def test_duplicate_model_aliases_are_rejected() -> None:
-    with pytest.raises(ValidationError, match="duplicate model aliases: .*'m'"):
+    with pytest.raises(ValidationError, match=r"duplicate model aliases: .*'m'"):
         RunMatrix.model_validate(_spec(models=["m", "m"]))
     RunMatrix.model_validate(_spec(models=["m", "n"]))
 

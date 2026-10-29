@@ -12,12 +12,14 @@ import re
 
 from crl_bench.schemas import CharSpan, RedactionSpan
 
-# `b` plus its OCR variants (B D 6 h); spaces/tabs allowed inside and between parentheses, never a
-# newline, so a numbered list "(6)\n\n(7)" is not read as b7.
+# `b` plus its OCR variants (B D 6 h); spaces/tabs allowed inside and between parentheses. A
+# literal b/B may wrap onto the next line ("(b) \n(4)", a PDF stamp broken by layout); an OCR
+# variant may not, and no marker spans a blank line, so a numbered list "(6)\n\n(7)" or
+# "(6)\n(7)" is not read as b7.
 # Only exemption 7 takes a subpart, and only on the same line, so "(b) (4)\n(A) Provide" never
 # swallows the "(A)" that starts the next paragraph.
 MARKER_RE = re.compile(
-    r"\([ \t]*[bBD6h][ \t]*\)[ \t]*\([ \t]*"
+    r"\([ \t]*(?:[bB][ \t]*\)[ \t]*(?:\n[ \t]*)?|[D6h][ \t]*\)[ \t]*)\([ \t]*"
     r"(?:(?P<seven>7)[ \t]*\)(?:[ \t]*\([ \t]*(?P<sub>[A-F])[ \t]*\))?|(?P<num>[1-9])[ \t]*\))"
 )
 _WINDOW = 40

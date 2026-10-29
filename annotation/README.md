@@ -54,6 +54,9 @@ uv run crl-bench annotate import path/to/ls-export.json --annotator-alias A1 \
     --out annotation/gold/A1.jsonl
 ```
 
+An existing `--out` is never replaced silently: re-importing your own file needs `--force`, and a
+file that holds the other annotator's gold is refused even with `--force`.
+
 The import checks every span against the canonical letter (`text[start:end] == quote`, task
 `text_sha256` equals the letter's) and the codebook (at most 3 references, secondary differs from
 primary, each FDA_REQUEST linked and inside its deficiency, no span starting or ending on a page

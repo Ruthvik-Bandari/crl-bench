@@ -236,6 +236,13 @@ def test_milestone_thresholds() -> None:
     assert milestone(None, 0.6) == "FAIL (kappa undefined)"
 
 
+def test_milestone_exactly_at_threshold_passes_despite_float_noise() -> None:
+    assert milestone(0.5999999999999999, 0.6) == "PASS"
+    assert milestone(0.6, 0.6) == "PASS"
+    assert milestone(0.4999999999999999, 0.5) == "PASS"
+    assert milestone(0.5996, 0.6) == "FAIL"
+
+
 # --- bootstrap -----------------------------------------------------------------------------
 
 

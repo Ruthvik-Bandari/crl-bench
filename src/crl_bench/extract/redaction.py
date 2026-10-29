@@ -12,12 +12,13 @@ import re
 
 from crl_bench.schemas import CharSpan, RedactionSpan
 
-# `b` plus its OCR variants (B D 6 h); whitespace allowed inside and between parentheses.
+# `b` plus its OCR variants (B D 6 h); spaces/tabs allowed inside and between parentheses, never a
+# newline, so a numbered list "(6)\n\n(7)" is not read as b7.
 # Only exemption 7 takes a subpart, and only on the same line, so "(b) (4)\n(A) Provide" never
 # swallows the "(A)" that starts the next paragraph.
 MARKER_RE = re.compile(
-    r"\(\s*[bBD6h]\s*\)\s*\(\s*"
-    r"(?:(?P<seven>7)\s*\)(?:[ \t]*\(\s*(?P<sub>[A-F])\s*\))?|(?P<num>[1-9])\s*\))"
+    r"\([ \t]*[bBD6h][ \t]*\)[ \t]*\([ \t]*"
+    r"(?:(?P<seven>7)[ \t]*\)(?:[ \t]*\([ \t]*(?P<sub>[A-F])[ \t]*\))?|(?P<num>[1-9])[ \t]*\))"
 )
 _WINDOW = 40
 _SUBPARTS = r"(?:\([A-Za-z0-9]{1,3}\))*\Z"

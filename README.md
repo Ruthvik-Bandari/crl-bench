@@ -119,7 +119,9 @@ uv run crl-bench pilot export-template     # annotation/pilot-gold-template.csv 
 
 Closed-book references are scored with `resolve_all` (with a `resolve_text` fallback for bare
 titles); guidance titles absent from the current-only catalog are reported as `unverifiable`, and
-`annotation/pilot-reference-audit.csv` is the sheet for classifying them by hand. The T1 prompt is
+`annotation/pilot-reference-audit.csv` is the sheet for classifying them by hand (that name is
+the default model's; any other `--model` writes `annotation/pilot-reference-audit-<model>.csv`, so
+it never overwrites another model's labels, and a re-run that cannot match a labelled row refuses). The T1 prompt is
 selectable (`--t1-prompt t1_extraction.v1`; default v2); v1 and v2 reports sit side by side.
 
 Re-running with a warm cache makes no model calls and rewrites a byte-identical report. Score

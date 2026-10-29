@@ -156,6 +156,9 @@ citations) index into.
   letters; 2504 redactions in canonical text (b4: 2458, b6: 46) against 631 in the openFDA
   text of the same letters; 266 statute-style matches suppressed (see D-012). Fully redacted
   pages are counted over pdf letters only; for openfda-text letters they are unknown (`None`).
+  Note: `MARKER_RE` no longer spans line breaks (a numbered list "(6)\n\n(7)" was read as b7); the
+  independent review expects the openFDA-text baseline of 631 to become 630. Not recomputable from
+  committed manifests (needs letter text), so the 631 stays until the next `make` extraction run.
 - **Milestone M0** (usable >= 80% of included letters): **PASS** (448/448).
 - Normalization (`normalize_text`, extractor `letters-2`), applied per page before joining and
   to openFDA fallback text; raw page text in the page JSONL is untouched: CRLF then lone CR to

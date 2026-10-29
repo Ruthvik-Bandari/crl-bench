@@ -134,16 +134,18 @@ else
 fi
 SERVER_PID=$!
 
+# GPU nodes may set an HTTP proxy that answers 403 for 127.0.0.1: never proxy the local server.
+export NO_PROXY="localhost,127.0.0.1${NO_PROXY:+,$NO_PROXY}" no_proxy="localhost,127.0.0.1${no_proxy:+,$no_proxy}"
 echo "waiting up to ${READY_TIMEOUT_S}s for http://127.0.0.1:$PORT/v1/models"
 deadline=$((SECONDS + READY_TIMEOUT_S))
-until curl -sf --max-time 5 "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
+until curl --noproxy "*" -sf --max-time 5 "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     echo "vLLM exited before becoming ready; tail of $SERVER_LOG:" >&2
     tail -n 30 "$SERVER_LOG" >&2
     exit 1
   fi
   if [ $((SECONDS % 60)) -lt "$READY_POLL_S" ]; then  # once a minute: what does the probe see?
-    echo "readiness probe at ${SECONDS}s: http=$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' \
+    echo "readiness probe at ${SECONDS}s: http=$(curl --noproxy "*" -s -o /dev/null --max-time 5 -w '%{http_code}' \
       "http://127.0.0.1:$PORT/v1/models" 2>&1 || true)" >&2
   fi
   if [ "$SECONDS" -ge "$deadline" ]; then

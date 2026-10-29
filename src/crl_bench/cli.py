@@ -682,6 +682,26 @@ def annotate_export_tasks(
     typer.echo(f"wrote {n} tasks to {out}")
 
 
+def _guard_gold_overwrite(out: Path, alias: str, force: bool) -> None:
+    """Refuse to replace an existing gold file: another annotator's never, the same one's only
+    with ``--force``. An unreadable file counts as foreign (its owner cannot be established)."""
+    if not out.exists():
+        return
+    try:
+        owners = {json.loads(x)["annotator"] for x in out.read_text("utf-8").splitlines() if x}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise FileExistsError(
+            f"{out} exists and its annotator cannot be read; move it aside, nothing was written"
+        ) from None
+    if owners - {alias}:
+        raise FileExistsError(
+            f"{out} holds gold from annotator {', '.join(sorted(owners - {alias}))}, not {alias}; "
+            "refusing to overwrite (even with --force), nothing was written"
+        )
+    if not force:
+        raise FileExistsError(f"{out} already exists; pass --force to replace it")
+
+
 @annotate_app.command("import")
 def annotate_import(
     export_json: Annotated[Path, typer.Argument(help="Label Studio JSON export.")],
@@ -693,6 +713,12 @@ def annotate_import(
         "data/interim"
     ),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force", help="Overwrite an existing --out of the same annotator (never another's)."
+        ),
+    ] = False,
 ) -> None:
     """Validate a Label Studio export against the codebook and write typed gold letters."""
     if annotator_alias not in ("A1", "A2"):
@@ -720,6 +746,10 @@ def annotate_import(
         ValueError,  # includes json.JSONDecodeError and pydantic ValidationError
         UnicodeDecodeError,
     ) as exc:
+        _fail(exc, "annotate import")
+    try:
+        _guard_gold_overwrite(out, alias, force)
+    except FileExistsError as exc:
         _fail(exc, "annotate import")
     write_jsonl(out, gold)
     typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")

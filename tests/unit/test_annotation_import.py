@@ -596,6 +596,25 @@ def test_cli_import_end_to_end(
     assert "@" not in out.read_text()
     bad = runner.invoke(cli.app, ["annotate", "import", str(src), "--annotator-alias", "B7", *args])
     assert bad.exit_code == 1
+    again = runner.invoke(
+        cli.app, ["annotate", "import", str(src), "--annotator-alias", "A1", *args]
+    )
+    assert again.exit_code == 1  # an existing --out is never replaced silently
+    assert "--force" in again.output
+    forced = runner.invoke(
+        cli.app, ["annotate", "import", str(src), "--annotator-alias", "A1", *args, "--force"]
+    )
+    assert forced.exit_code == 0, forced.output
+    theirs = out.read_text().replace('"annotator":"A1"', '"annotator":"A2"')
+    assert theirs != out.read_text()
+    out.write_text(theirs)
+    clash = runner.invoke(
+        cli.app, ["annotate", "import", str(src), "--annotator-alias", "A1", *args, "--force"]
+    )
+    assert clash.exit_code == 1
+    assert "annotator A2, not A1" in clash.output
+    assert out.read_text() == theirs  # the other annotator's file is untouched
+    out.write_text(theirs.replace('"annotator":"A2"', '"annotator":"A1"'))
     src.write_text("{not json")
     res = runner.invoke(cli.app, ["annotate", "import", str(src), "--annotator-alias", "A1", *args])
     assert res.exit_code == 1

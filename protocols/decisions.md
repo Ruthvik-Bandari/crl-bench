@@ -310,3 +310,11 @@ sections), which seeds the retrieval corpus in the next PR.
   314.125, 314.999" is `verified_invalid` like "21 CFR 314.999"). A part-only continuation is
   unaffected (a covered part resolves, an uncovered one is `unresolved`). No committed manifest row
   changes: the 12 real continuations contain no absent section.
+- Remediation (clamped reason, PR 3 review). A CFR section resolved for a letter dated before its
+  part's eCFR history now says so ("section exists in the earliest available eCFR version
+  (<date>); the date precedes eCFR history", plus "; paragraph not checked" for a paragraph cite).
+  The inventory was regenerated (`crl-bench references letters`, references meta deleted and
+  rebuilt): 279 rows changed only their reason (all clamped: 264 against the 2016-12-23 start, 15
+  against 2016-11-29); no status, target or span changed and the totals are as before (2,895
+  references: 2,587 resolved, 27 ambiguous, 281 unresolved, 0 `verified_invalid`). The meta's
+  `extraction_meta_sha256` follows the recomputed D-013 extraction manifest.

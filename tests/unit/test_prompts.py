@@ -347,8 +347,11 @@ def test_t4_prompts_state_every_schema_rule_the_model_can_break() -> None:
         assert "non-empty string" in system
         assert "each index at most once" in system
         assert "guidance_supported" in system
+        assert "always includes all five keys" in system
     # the numbers in the prompt are the validators' numbers
-    assert RemediationOutput.model_json_schema()["properties"]["actions"]["maxItems"] == 10
+    assert (
+        RemediationOutput.model_json_schema()["anyOf"][1]["properties"]["actions"]["maxItems"] == 10
+    )
     # the rules the prompt states are the validators' (the unstated >= 0 index rule is enforced too)
     action = {
         "action": "x",

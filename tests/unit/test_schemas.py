@@ -167,7 +167,8 @@ def test_t4_citation_cap_admits_every_passage_of_a_bundle() -> None:
 def test_plan_action_schema_is_a_plain_anyof_that_requires_citations_for_guidance() -> None:
     """The decoding grammar cannot see validators: the rule must be in the schema (D-019)."""
     schema = RemediationOutput.model_json_schema()
-    assert schema["properties"]["actions"]["items"] == {"$ref": "#/$defs/PlanAction"}
+    for plan in schema["anyOf"]:
+        assert plan["properties"]["actions"]["items"] == {"$ref": "#/$defs/PlanAction"}
     node = schema["$defs"]["PlanAction"]
     assert set(node) == {"title", "anyOf"}  # no oneOf, discriminator or const
     guidance, other = node["anyOf"]
@@ -231,3 +232,119 @@ def test_plan_action_requires_both_list_keys() -> None:
         del data[missing]
         with pytest.raises(ValidationError, match=missing):
             PlanAction.model_validate(data)
+
+
+# --- RemediationOutput grammar schema (status / abstain rules) -----------------------------
+
+_PLAN_KEYS = ["status", "actions", "assumptions", "missing_information", "abstain_reason"]
+
+
+def test_remediation_schema_is_a_plain_anyof_of_abstain_and_active_plans() -> None:
+    """The decoding grammar cannot see _status_consistent: the rule must be in the schema."""
+    schema = RemediationOutput.model_json_schema()
+    assert set(schema) == {"$defs", "title", "description", "anyOf"}  # no oneOf, discriminator
+    abstain, active = schema["anyOf"]
+    for branch in (abstain, active):
+        assert branch["type"] == "object"
+        assert branch["additionalProperties"] is False
+        assert branch["required"] == _PLAN_KEYS
+        assert "const" not in str(branch)
+        assert branch["properties"]["actions"]["items"] == {"$ref": "#/$defs/PlanAction"}
+        assert branch["properties"]["actions"]["type"] == "array"
+        assert branch["properties"]["assumptions"] == {
+            "title": "Assumptions",
+            "type": "array",
+            "items": {"minLength": 1, "type": "string"},
+        }
+    assert abstain["title"] == "AbstainPlan"
+    assert abstain["properties"]["status"] == {"type": "string", "enum": ["abstain"]}
+    assert abstain["properties"]["actions"]["maxItems"] == 0
+    assert "minItems" not in abstain["properties"]["actions"]
+    assert abstain["properties"]["abstain_reason"] == {
+        "type": "string",
+        "minLength": 1,
+        "pattern": r"\S",
+    }
+    assert active["title"] == "ActivePlan"
+    assert active["properties"]["status"] == {
+        "type": "string",
+        "enum": ["supported", "requires_sponsor_info", "requires_agency_clarification"],
+    }
+    assert active["properties"]["actions"]["minItems"] == 1
+    assert active["properties"]["actions"]["maxItems"] == 10
+    assert active["properties"]["abstain_reason"] == {"type": "null"}
+    plan_action = schema["$defs"]["PlanAction"]
+    assert set(plan_action) == {"title", "anyOf"}
+    assert [b["title"] for b in plan_action["anyOf"]] == ["GuidanceAction", "OtherAction"]
+
+
+def test_remediation_branch_properties_equal_the_model_fields() -> None:
+    for branch in RemediationOutput.model_json_schema()["anyOf"]:
+        assert set(branch["properties"]) == set(RemediationOutput.model_fields)
+        assert set(branch["required"]) == set(RemediationOutput.model_fields)
+
+
+def _grammar_accepts(doc: dict[str, Any]) -> bool:
+    """The two branches of the exported schema, checked by hand (jsonschema is not installed)."""
+    for branch in RemediationOutput.model_json_schema()["anyOf"]:
+        props = branch["properties"]
+        if set(doc) != set(branch["required"]):
+            continue
+        if doc["status"] not in props["status"]["enum"]:
+            continue
+        n = len(doc["actions"])
+        if n < props["actions"].get("minItems", 0) or n > props["actions"]["maxItems"]:
+            continue
+        reason = doc["abstain_reason"]
+        rule = props["abstain_reason"]
+        if rule["type"] == "null":
+            ok = reason is None
+        else:
+            ok = isinstance(reason, str) and bool(re.search(rule["pattern"], reason))
+        if ok:
+            return True
+    return False
+
+
+_ACTION = {
+    "action": "Submit the stability data.",
+    "basis": "model_inference",
+    "citation_ids": [],
+    "addresses_requests": [0],
+}
+
+
+def _plan(status: str, actions: list[dict[str, Any]], reason: str | None) -> dict[str, Any]:
+    return {
+        "status": status,
+        "actions": actions,
+        "assumptions": [],
+        "missing_information": [],
+        "abstain_reason": reason,
+    }
+
+
+@pytest.mark.parametrize(
+    ("doc", "valid"),
+    [
+        (_plan("abstain", [], "Too redacted to plan."), True),
+        (_plan("supported", [_ACTION], None), True),
+        (_plan("requires_sponsor_info", [_ACTION] * 10, None), True),
+        (_plan("abstain", [], None), False),
+        (_plan("abstain", [], "   "), False),
+        (_plan("abstain", [_ACTION], "why"), False),
+        (_plan("supported", [], None), False),
+        (_plan("requires_agency_clarification", [_ACTION], "why"), False),
+        (_plan("supported", [_ACTION] * 11, None), False),
+    ],
+)
+def test_remediation_pydantic_verdict_matches_the_grammar_schema(
+    doc: dict[str, Any], valid: bool
+) -> None:
+    try:
+        RemediationOutput.model_validate(doc)
+        pydantic_ok = True
+    except ValidationError:
+        pydantic_ok = False
+    assert pydantic_ok is valid
+    assert bool(_grammar_accepts(doc)) is valid

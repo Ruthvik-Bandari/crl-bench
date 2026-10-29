@@ -93,9 +93,9 @@ class Fake:
     def complete(self, req: ChatRequest) -> ChatResponse:
         if self.interrupt_at is not None and self.calls == self.interrupt_at:
             raise Interrupted
-        props = (req.json_schema or {}).get("properties", {})
-        is_t1 = "deficiencies" in props
-        is_t4 = "actions" in props
+        schema = req.json_schema or {}
+        is_t1 = "deficiencies" in schema.get("properties", {})
+        is_t4 = "anyOf" in schema  # RemediationOutput exports a top-level anyOf
         if not is_t1 and self.fail_t2:
             raise ProviderError("down")
         self.calls += 1

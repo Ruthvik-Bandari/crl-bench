@@ -530,8 +530,72 @@ class PlanAction(_Model):
         return self
 
 
+def _remediation_schema(schema: dict[str, Any]) -> None:
+    """Express the status/abstain rules of ``RemediationOutput`` in the JSON schema itself.
+
+    Like ``_plan_action_schema``: the decoding grammar cannot see ``_status_consistent``, so the
+    schema is a plain ``anyOf`` of an abstain branch (no actions, a non-blank reason) and an
+    active branch (1..10 actions, null reason). ``status`` is an ``enum`` in each (no ``const``,
+    ``oneOf`` or discriminator) and every branch requires all keys so the decoder always emits
+    them. ``$defs`` stays at the top level, so ``#/$defs/PlanAction`` still resolves.
+    """
+    props: dict[str, Any] = schema["properties"]
+    keys = ["status", "actions", "assumptions", "missing_information", "abstain_reason"]
+    if sorted(props) != sorted(keys):
+        raise RuntimeError(
+            f"RemediationOutput fields changed: update _remediation_schema ({sorted(props)})"
+        )
+    actions = props["actions"]
+
+    def branch(
+        title: str, statuses: list[str], reason: dict[str, Any], min_items: int, max_items: int
+    ) -> dict[str, Any]:
+        branch_props: dict[str, Any] = {k: dict(v) for k, v in props.items()}
+        branch_props["status"] = {"type": "string", "enum": statuses}
+        branch_props["actions"] = {
+            "type": "array",
+            "items": actions["items"],
+            "maxItems": max_items,
+            **({"minItems": min_items} if min_items else {}),
+        }
+        branch_props["abstain_reason"] = reason
+        return {
+            "type": "object",
+            "title": title,
+            "additionalProperties": False,
+            "properties": branch_props,
+            "required": keys,
+        }
+
+    title, description = schema["title"], schema["description"]
+    schema.clear()  # pydantic attaches the top-level $defs after this hook runs
+    schema["title"] = title
+    schema["description"] = description
+    schema["anyOf"] = [
+        branch(
+            "AbstainPlan",
+            [PlanStatus.ABSTAIN.value],
+            {"type": "string", "minLength": 1, "pattern": r"\S"},
+            0,
+            0,
+        ),
+        branch(
+            "ActivePlan",
+            [s.value for s in PlanStatus if s is not PlanStatus.ABSTAIN],
+            {"type": "null"},
+            1,
+            10,
+        ),
+    ]
+
+
 class RemediationOutput(_Model):
-    """T4: remediation plan. No fixed step count; abstention is a valid answer."""
+    """T4: remediation plan. No fixed step count; abstention is a valid answer.
+
+    The exported schema is the anyOf built by ``_remediation_schema``; every key is required in
+    it (an empty list or null when nothing applies), while Python keeps the defaults."""
+
+    model_config = ConfigDict(json_schema_extra=_remediation_schema)
 
     status: PlanStatus
     actions: list[PlanAction] = Field(default_factory=list, max_length=10)

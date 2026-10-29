@@ -96,64 +96,107 @@
         }
       ],
       "title": "PlanAction"
-    },
-    "PlanStatus": {
-      "enum": [
-        "supported",
-        "requires_sponsor_info",
-        "requires_agency_clarification",
-        "abstain"
-      ],
-      "title": "PlanStatus",
-      "type": "string"
     }
   },
-  "additionalProperties": false,
-  "description": "T4: remediation plan. No fixed step count; abstention is a valid answer.",
-  "properties": {
-    "abstain_reason": {
-      "anyOf": [
-        {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "abstain_reason": {
+          "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         },
-        {
-          "type": "null"
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/PlanAction"
+          },
+          "maxItems": 0,
+          "type": "array"
+        },
+        "assumptions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "missing_information": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Missing Information",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "abstain"
+          ],
+          "type": "string"
         }
+      },
+      "required": [
+        "status",
+        "actions",
+        "assumptions",
+        "missing_information",
+        "abstain_reason"
       ],
-      "default": null,
-      "title": "Abstain Reason"
+      "title": "AbstainPlan",
+      "type": "object"
     },
-    "actions": {
-      "items": {
-        "$ref": "#/$defs/PlanAction"
+    {
+      "additionalProperties": false,
+      "properties": {
+        "abstain_reason": {
+          "type": "null"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/PlanAction"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "assumptions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "missing_information": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Missing Information",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "requires_sponsor_info",
+            "requires_agency_clarification"
+          ],
+          "type": "string"
+        }
       },
-      "maxItems": 10,
-      "title": "Actions",
-      "type": "array"
-    },
-    "assumptions": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "title": "Assumptions",
-      "type": "array"
-    },
-    "missing_information": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "title": "Missing Information",
-      "type": "array"
-    },
-    "status": {
-      "$ref": "#/$defs/PlanStatus"
+      "required": [
+        "status",
+        "actions",
+        "assumptions",
+        "missing_information",
+        "abstain_reason"
+      ],
+      "title": "ActivePlan",
+      "type": "object"
     }
-  },
-  "required": [
-    "status"
   ],
-  "title": "RemediationOutput",
-  "type": "object"
+  "description": "T4: remediation plan. No fixed step count; abstention is a valid answer.\n\nThe exported schema is the anyOf built by ``_remediation_schema``; every key is required in\nit (an empty list or null when nothing applies), while Python keeps the defaults.",
+  "title": "RemediationOutput"
 }

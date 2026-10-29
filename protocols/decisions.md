@@ -156,6 +156,9 @@ citations) index into.
   letters; 2504 redactions in canonical text (b4: 2458, b6: 46) against 631 in the openFDA
   text of the same letters; 266 statute-style matches suppressed (see D-012). Fully redacted
   pages are counted over pdf letters only; for openfda-text letters they are unknown (`None`).
+  Note: `MARKER_RE` no longer spans line breaks (a numbered list "(6)\n\n(7)" was read as b7); the
+  independent review expects the openFDA-text baseline of 631 to become 630. Not recomputable from
+  committed manifests (needs letter text), so the 631 stays until the next `make` extraction run.
 - **Milestone M0** (usable >= 80% of included letters): **PASS** (448/448).
 - Normalization (`normalize_text`, extractor `letters-2`), applied per page before joining and
   to openFDA fallback text; raw page text in the page JSONL is untouched: CRLF then lone CR to
@@ -302,6 +305,12 @@ sections), which seeds the retrieval corpus in the next PR.
   the review had estimated 6 and 3): bare M7 gained M7(R1) in 5 rows and bare Q3C gained Q3C(R8) in
   4 rows. The 2 unresolved-to-resolved ICH rows are M7(R1) and S1B(R1). The ICH catalog code does
   not count its fetch attempts; the Task 0 run used about 23 live fetches (not recorded in the meta).
+- Remediation (continuations, PR 3 review). The "never `verified_invalid`" rule above is dropped:
+  the quantity and year guards already keep measurements out, so a section-shaped continuation
+  that survives them is a citation and gets the status of the same section cited in full ("21 CFR
+  314.125, 314.999" is `verified_invalid` like "21 CFR 314.999"). A part-only continuation is
+  unaffected (a covered part resolves, an uncovered one is `unresolved`). No committed manifest row
+  changes: the 12 real continuations contain no absent section.
 
 ### D-015 · 2026-10-10 · adopted: Model layer, local open-weight dev and pilot, run semantics
 Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's review.
@@ -392,7 +401,7 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    every completed provider call, primary or repair, written immediately and carrying an
    `attempt_id`. A ledger write failure (`OSError`) makes that item an `error`; the batch
    continues. `runs/` is git-ignored. The reports are text-free (aggregates and letter ids); the audit CSVs
-   (`annotation/pilot-reference-audit*.csv`) commit the model-emitted reference strings (at most
+   (`annotation/pilot-reference-audit*.csv`; the unsuffixed names belong to `ollama-crl-qwen2.5-14b-16k`, any other model adds its alias to the file name) commit the model-emitted reference strings (at most
    120 characters each, with the resolver's reason) for the manual audit.
 6. **Strict version pinning.** A model version must contain `@` (an Ollama digest from the
    version probe, or an explicit `revision`; hosted models will need `revision`) before any call, and it is resolved before the cache lookup.

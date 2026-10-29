@@ -79,7 +79,12 @@ from crl_bench.pilot import (
     write_report,
     write_selection,
 )
-from crl_bench.pilot_refs import load_cfr_headings, write_reference_audit
+from crl_bench.pilot_refs import (
+    AuditMergeError,
+    audit_name,
+    load_cfr_headings,
+    write_reference_audit,
+)
 from crl_bench.pilot_scored import (
     FIXTURE_DIR,
     FixtureError,
@@ -458,10 +463,8 @@ def pilot(
         write_report(report, render_scored(scored))
         fixture = fixtures_dir / fixture_name(model, t1_prompt)
         write_fixture(fixture, scored)
-        audit = annotation_dir / (
-            "pilot-reference-audit.csv"
-            if t1_prompt == T1_PROMPT
-            else f"pilot-reference-audit-{t1_prompt.rsplit('.', 1)[-1]}.csv"
+        audit = annotation_dir / audit_name(
+            model, t1_prompt.rsplit(".", 1)[-1], t1_default=t1_prompt == T1_PROMPT
         )
         write_reference_audit(audit, reference_rows(result, catalogs, headings)[0])
     except (
@@ -470,6 +473,7 @@ def pilot(
         TrialConfigError,
         CatalogsMissingError,
         SnapshotError,
+        AuditMergeError,
         FileNotFoundError,
         OfflineIncompleteError,
         CacheError,

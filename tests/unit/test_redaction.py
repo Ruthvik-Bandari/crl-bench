@@ -150,10 +150,19 @@ def test_marker_regex_is_exported() -> None:
     assert MARKER_RE.search("a (b)(4) b")
 
 
-@pytest.mark.parametrize("text", ["(6)\n\n(7)", "(6)\n(7)", "(b)\n(4)", "(b) (\n4)"])
-def test_marker_does_not_span_line_breaks(text: str) -> None:
+@pytest.mark.parametrize(
+    "text", ["(6)\n\n(7)", "(6)\n(7)", "(D)\n(4)", "(b)\n\n(4)", "(b) (\n4)", "(b\n) (4)"]
+)
+def test_marker_does_not_span_a_blank_line_or_wrap_an_ocr_variant(text: str) -> None:
     assert find_redactions(text) == []
     assert MARKER_RE.search(text) is None
+
+
+@pytest.mark.parametrize("text", ["(b) \n(4)", "(b)\n(4)", "(B)\n  (4)"])
+def test_a_literal_b_marker_wrapped_onto_the_next_line_is_kept(text: str) -> None:
+    """A PDF stamp broken by layout ("(b) \n(4)", 39 in the real canonical text) is a redaction."""
+    got = find_redactions(f"Reference ID: 4241941\n{text}\n\nBLA 1")
+    assert [(r.exemption, r.raw) for r in got] == [("b4", text)]
 
 
 def test_marker_keeps_ocr_tolerant_spacing_within_a_line() -> None:

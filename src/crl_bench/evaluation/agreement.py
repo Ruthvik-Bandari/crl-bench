@@ -20,6 +20,7 @@ Conventions, fixed so the numbers in the paper are reproducible:
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 import statistics
 from collections import Counter
@@ -518,7 +519,10 @@ def compute_agreement(
 def milestone(kappa: float | None, threshold: float) -> str:
     if kappa is None:
         return "FAIL (kappa undefined)"
-    return "PASS" if kappa >= threshold else "FAIL"
+    # Float noise must not fail a bar that is met exactly: 0.5999999999999999 against 0.6 passes.
+    # A genuine shortfall (0.5996, printed as 0.600) still fails.
+    met = kappa >= threshold or math.isclose(kappa, threshold, rel_tol=0.0, abs_tol=1e-9)
+    return "PASS" if met else "FAIL"
 
 
 def fmt_metric(x: float | None, digits: int = 3) -> str:

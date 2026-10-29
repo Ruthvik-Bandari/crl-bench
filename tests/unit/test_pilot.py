@@ -12,6 +12,7 @@ from crl_bench.pilot import (
     Candidate,
     SelectionError,
     gold_letters,
+    paragraph_not_checked,
     percentile,
     reference_rows,
     render_report,
@@ -28,7 +29,7 @@ from crl_bench.pilot_refs import (
 )
 from crl_bench.providers.base import ChatRequest, ChatResponse
 from crl_bench.providers.config import ModelConfig
-from crl_bench.references.resolve import Catalogs
+from crl_bench.references.resolve import Catalogs, resolve_all
 from crl_bench.runs.runner import SCHEMA_HEADING
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import SourceArchive
@@ -332,3 +333,16 @@ def test_pilot_sends_per_task_max_tokens_and_keys_record_them(tmp_path: Path) ->
     assert set(seen[1:]) == {1024}
     assert {r.key.params["max_tokens"] for r in run.t1_records.values()} == {4096}
     assert {r.key.params["max_tokens"] for r in run.t23_records.values()} == {1024}
+
+
+def test_clamped_paragraph_cite_still_counts_as_paragraph_not_checked(
+    real_catalogs: Catalogs,
+) -> None:
+    """A pre-history letter date appends to the reason; the column must not lose the row."""
+    (old,) = resolve_all("21 CFR 314.50(d)(1)", date(2005, 1, 1), real_catalogs)
+    assert "earliest available" in old.reason
+    assert paragraph_not_checked(old.status.value, old.reason)
+    (new,) = resolve_all("21 CFR 314.50(d)(1)", date(2024, 1, 1), real_catalogs)
+    assert paragraph_not_checked(new.status.value, new.reason)
+    (plain,) = resolve_all("21 CFR 314.50", date(2005, 1, 1), real_catalogs)
+    assert not paragraph_not_checked(plain.status.value, plain.reason)

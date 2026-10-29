@@ -18,7 +18,7 @@ Milestone M0 (usable >= 80% of included letters): **PASS** (448/448 = 100.0%).
 
 ## Redactions
 - In canonical text: 2504
-- In openFDA text of the same letters: 631
+- In openFDA text of the same letters: 630
 - Statute-style matches suppressed in canonical text: 266
 - By exemption (canonical text): b4: 2458, b6: 46
 

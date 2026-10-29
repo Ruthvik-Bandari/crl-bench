@@ -254,6 +254,22 @@ def test_cfr_before_history_and_uncovered_part_never_invalid(cat: Catalogs) -> N
     assert resolve(ref("cfr", "21 CFR 314.50"), None, cat).status is S.UNRESOLVED
 
 
+def test_clamped_pre_history_resolution_says_so(cat: Catalogs) -> None:
+    """A date before the part's eCFR history is clamped, and the reason must not claim otherwise."""
+    on = date(2005, 1, 1)
+    r = resolve(ref("cfr", "21 CFR 314.50"), on, cat)
+    assert r.status is S.RESOLVED
+    assert "earliest available eCFR version" in r.reason
+    assert "precedes eCFR history" in r.reason
+    assert "as of the given date" not in r.reason
+    assert r.reason.endswith("paragraph not checked") is False
+    p = resolve(ref("cfr", "21 CFR 314.50(d)(1)"), on, cat)
+    assert p.reason.endswith("paragraph not checked")
+    assert "earliest available" in p.reason
+    # an unclamped date keeps the plain wording
+    assert resolve(ref("cfr", "21 CFR 314.50"), D, cat).reason.endswith("as of the given date")
+
+
 def test_resolve_is_pure_no_disk_io(cat: Catalogs, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*a: object, **k: object) -> None:
         raise AssertionError("resolve() touched the disk")

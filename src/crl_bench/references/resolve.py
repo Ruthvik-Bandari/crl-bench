@@ -426,11 +426,7 @@ def resolve(ref: RawReference, letter_date: date | None, catalogs: Catalogs) -> 
             ref, CitationStatus.UNRESOLVED, [], "title may be clipped; full text unavailable"
         )
     if ref.kind == "cfr":
-        out = _resolve_cfr(ref, text, letter_date, catalogs)
-        if ref.continuation and out.status is CitationStatus.VERIFIED_INVALID:
-            # An inherited bare number may be a quantity, not a citation: never call it invalid.
-            return _result(ref, CitationStatus.UNRESOLVED, [], "continuation not verifiable")
-        return out
+        return _resolve_cfr(ref, text, letter_date, catalogs)
     if ref.kind == "ich":
         return _resolve_ich(ref, text, catalogs)
     if ref.kind == "fda_guidance":

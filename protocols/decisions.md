@@ -300,3 +300,9 @@ sections), which seeds the retrieval corpus in the next PR.
   the review had estimated 6 and 3): bare M7 gained M7(R1) in 5 rows and bare Q3C gained Q3C(R8) in
   4 rows. The 2 unresolved-to-resolved ICH rows are M7(R1) and S1B(R1). The ICH catalog code does
   not count its fetch attempts; the Task 0 run used about 23 live fetches (not recorded in the meta).
+- Remediation (continuations, PR 3 review). The "never `verified_invalid`" rule above is dropped:
+  the quantity and year guards already keep measurements out, so a section-shaped continuation
+  that survives them is a citation and gets the status of the same section cited in full ("21 CFR
+  314.125, 314.999" is `verified_invalid` like "21 CFR 314.999"). A part-only continuation is
+  unaffected (a covered part resolves, an uncovered one is `unresolved`). No committed manifest row
+  changes: the 12 real continuations contain no absent section.

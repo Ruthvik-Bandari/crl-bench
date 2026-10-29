@@ -777,13 +777,21 @@ def test_part_continuation_year_dash_quantity_is_not_emitted(
     assert not any(r.ref.continuation for r in got)
 
 
-def test_continuation_never_verified_invalid(cat: Catalogs) -> None:
-    got = resolve_all("21 CFR 314.50 and 314.999", date(2024, 1, 1), cat)
+def test_continuation_follows_full_citation_status(cat: Catalogs) -> None:
+    """A section-shaped continuation is judged like the same section cited in full (D-003)."""
+    got = resolve_all("21 CFR 314.125, 314.999", date(2024, 1, 1), cat)
+    assert [r.ref.raw for r in got] == ["21 CFR 314.125", "314.999"]
     assert [r.ref.continuation for r in got] == [False, True]
-    assert got[1].status is S.UNRESOLVED
-    assert got[1].reason == "continuation not verifiable"
-    # the same section cited in full keeps its D-003 status
-    assert resolve_all("21 CFR 314.999", date(2024, 1, 1), cat)[0].status is S.VERIFIED_INVALID
+    assert got[1].status is S.VERIFIED_INVALID
+    assert got[1].reason == "section absent from eCFR as of the given date"
+    full = resolve_all("21 CFR 314.999", date(2024, 1, 1), cat)[0]
+    assert (full.status, full.reason) == (got[1].status, got[1].reason)
+    # a bare section after a full citation is kept, not dropped
+    kept = resolve_all("21 CFR 314.50, 314.110", date(2024, 1, 1), cat)
+    assert [(r.ref.raw, r.status) for r in kept] == [
+        ("21 CFR 314.50", S.RESOLVED),
+        ("314.110", S.RESOLVED),
+    ]
 
 
 def test_continuation_other_title_and_real_shape(cat: Catalogs) -> None:

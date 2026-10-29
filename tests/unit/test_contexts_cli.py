@@ -17,11 +17,13 @@ from crl_bench.corpus.chunk import INDEX_VIEW_VERSION, ChunkWithText
 from crl_bench.evaluation.retrieval_eval import LetterMeta, RetrievalEvalError
 from crl_bench.hashing import canonical_json, sha256_file, sha256_text
 from crl_bench.retrieval import BM25Retriever, ChunkStore
-from crl_bench.retrieval.context import config_sha256
+from crl_bench.retrieval.context import ContextError, config_sha256
 from crl_bench.runs.contexts import (
+    EMPTY_QUERY,
     ContextsError,
     ContextsFrozenError,
     build_bundles,
+    bundle_skips,
     contexts_path,
     generate_contexts,
     git_ignored,
@@ -291,3 +293,41 @@ def test_cli_without_a_source_fails_in_one_line() -> None:
     result = CliRunner().invoke(app, ["retrieval", "contexts"])
     assert result.exit_code != 0
     assert "exactly one of --matrix and --items" in result.output
+
+
+def test_a_fully_redacted_quote_is_skipped_with_its_reason_not_the_whole_file(env: Env) -> None:
+    """One quote that is only redaction markers must not refuse every other item's context."""
+    env.dev_gold.write_text(
+        _gold("D1", QUOTE, "(b) (4)\n(b) (6)").model_dump_json() + "\n"
+        + _gold("D2", QUOTE).model_dump_json() + "\n"
+    )  # fmt: skip
+    (res,) = env.run(env.items(), Condition.RETRIEVAL)
+    assert res.meta.skipped == {"D1#g2": EMPTY_QUERY}
+    assert res.n_items == res.meta.n_items == 2
+    bundles, meta = read_bundles(res.path, res.meta_path)
+    assert {b.item_id for b in bundles} == {"D1#g1", "D2#g1"}
+    assert meta == res.meta
+    (again,) = env.run(env.items(), Condition.RETRIEVAL)
+    assert again.status == "unchanged"
+    m = env.items()
+    loaded = load_contexts(m, manifest_dir=env.man, contexts_root=env.root)
+    assert bundle_skips(loaded, {"items": "v"}, "t" * 64) == {
+        ("items", Condition.RETRIEVAL): {"D1#g2": EMPTY_QUERY}
+    }
+
+
+def test_a_meta_with_nothing_skipped_keeps_its_bytes(env: Env) -> None:
+    """Frozen metas written before the field existed must still read as unchanged."""
+    (res,) = env.run(env.items(), Condition.RETRIEVAL)
+    assert res.meta.skipped == {}
+    assert '"skipped"' not in res.meta_path.read_text("utf-8")
+
+
+def test_build_bundles_without_a_skip_sink_still_refuses_an_empty_quote(store: ChunkStore) -> None:
+    cfg = RetrievalConfig()
+    with pytest.raises(ContextError, match="the quote is empty"):
+        build_bundles(
+            gold_items([_gold("D1", "(b) (4)")]), Condition.RETRIEVAL, golds=[], cfg=cfg,
+            store=store, retriever=BM25Retriever(store, cfg), corpus_version="v1",
+            letter_meta={"D1": LetterMeta(on=D, family_id="D1")},
+        )  # fmt: skip

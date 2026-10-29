@@ -161,7 +161,8 @@ def render_run_report(
     w(f"- retrieval config sha256: {', '.join(f'`{s}`' for s in cfg_shas) or 'n/a'}")
     for x in sorted(contexts, key=lambda y: (y.condition.value, y.inputs, y.bundles_sha256)):
         w(f"- contexts {x.condition.value}/{x.inputs}: bundles sha256 `{x.bundles_sha256}`, "
-          f"{x.n_items} items, source {x.items_source}")  # fmt: skip
+          f"{x.n_items} items, source {x.items_source}"
+          + (f", {len(x.skipped)} items without a bundle" if x.skipped else ""))  # fmt: skip
     w("")
 
     groups: dict[tuple[str, str, str], list[Cell]] = defaultdict(list)

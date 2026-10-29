@@ -927,6 +927,8 @@ def retrieval_contexts(
         _fail(exc, "retrieval contexts")
     for r in results:
         typer.echo(f"{r.status}: {r.path} ({r.n_items} items, {r.meta.retriever}, {r.meta.inputs})")
+        for item_id, why in sorted(r.meta.skipped.items()):
+            typer.echo(f"  skipped {item_id}: {why}")
     typer.echo(f"wall time {time.monotonic() - started:.1f}s")
 
 

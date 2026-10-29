@@ -1078,3 +1078,6 @@ class ContextsMeta(_Model):
     items_source: NonEmptyStr  # e.g. "dev-gold:<file>", "gold:v1:test", "t1-cache:<model>@<ver>"
     n_items: int = Field(ge=0)
     bundles_sha256: Sha256  # sha256 of the bundles file bytes
+    # item id -> why it has no bundle (text-free, e.g. a quote that is only redactions); the run
+    # shows these items as skipped with this reason. Omitted from the file when empty.
+    skipped: dict[str, NonEmptyStr] = Field(default_factory=dict)

@@ -1003,3 +1003,9 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
   `/ledger` and `/reports` are git-ignored before any provider is built or any call made, instead
   of failing at the report write after the run. A `RunMatrix` and a `--models` override reject a
   duplicate model alias (a repeated alias doubled every cell, call bound and report row).
+- Remediation (empty query, PR 6/7 review). `retrieval contexts` no longer aborts the whole file
+  when one quote is only page furniture and redaction markers (the D-017 `ContextError`): that
+  item gets no bundle and is recorded in the contexts meta's `skipped` (item id -> "the quote is
+  empty after removing furniture and redactions"; text-free, omitted when empty so frozen metas
+  keep their bytes). The run plan, dry run and report show it as skipped with that reason. Other
+  per-item refusals (fewer than K eligible hits, an undated letter) still refuse the file.

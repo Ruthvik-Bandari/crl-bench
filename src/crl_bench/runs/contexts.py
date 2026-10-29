@@ -32,7 +32,12 @@ from crl_bench.io import atomic_write_text
 from crl_bench.pilot import discover_model_version
 from crl_bench.prompts import load_prompt
 from crl_bench.retrieval.base import ChunkStore, Encoder, Retriever
-from crl_bench.retrieval.context import config_sha256, oracle_context, retrieval_context
+from crl_bench.retrieval.context import (
+    build_query,
+    config_sha256,
+    oracle_context,
+    retrieval_context,
+)
 from crl_bench.retrieval.dense import SentenceTransformerEncoder, index_meta_path
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.runs.matrix import (
@@ -61,6 +66,7 @@ from crl_bench.schemas import (
 )
 
 _SAFE: Final = re.compile(r"^[A-Za-z0-9._-]+$")
+EMPTY_QUERY: Final = "the quote is empty after removing furniture and redactions"
 Inputs = Literal["g", "d"]
 
 
@@ -139,9 +145,13 @@ def build_bundles(
     cfg: RetrievalConfig,
     corpus_version: str,
     letter_meta: Mapping[str, object],
+    skipped: dict[str, str] | None = None,
 ) -> list[ContextBundle]:
     """One bundle per item, with ``input_sha256`` = the hash of the run item's rendered fields.
-    ``letter_meta`` maps letter id to an object with ``.on`` (the letter date)."""
+    ``letter_meta`` maps letter id to an object with ``.on`` (the letter date). With ``skipped``,
+    an item whose quote has no query (only page furniture and redaction markers) gets no bundle
+    and is recorded there (item id -> reason) instead of refusing the whole file; without it,
+    the context builder refuses such an item (``ContextError``)."""
     if condition is Condition.CLOSED_BOOK:
         raise ContextsError("closed-book runs have no contexts")
     gold_of: dict[str, GoldDeficiency] = {
@@ -155,6 +165,9 @@ def build_bundles(
         if on is None:
             raise ContextsError(f"{item.item_id}: letter {letter_id} is undated; no PIT date")
         quote = item.fields["deficiency_text"]
+        if skipped is not None and not build_query(quote):
+            skipped[item.item_id] = EMPTY_QUERY
+            continue
         if condition is Condition.ORACLE:
             gold = gold_of.get(item.item_id)
             if gold is None:
@@ -186,7 +199,7 @@ def write_bundles(
     data = render_bundles(bundles)
     if meta.bundles_sha256 != sha256_bytes(data):
         raise ContextsError("the meta's bundles_sha256 is not the sha of these bundles")
-    meta_text = meta.model_dump_json(indent=2) + "\n"
+    meta_text = meta.model_dump_json(indent=2, exclude=None if meta.skipped else {"skipped"}) + "\n"
     if meta_path.exists():
         same = (
             path.is_file()
@@ -314,6 +327,21 @@ def bundle_params(
     return out
 
 
+def bundle_skips(
+    loaded: LoadedContexts, versions: Mapping[str, str], t1_sha: str
+) -> dict[tuple[str, Condition], dict[str, str]]:
+    """item id -> why its usable contexts file has no bundle for it, per (model, condition)."""
+    out: dict[tuple[str, Condition], dict[str, str]] = {}
+    for (model, cond), files in loaded.items():
+        out[(model, cond)] = {
+            item_id: why
+            for info, _ in files
+            if _usable(info, model, versions, t1_sha)
+            for item_id, why in info.skipped.items()
+        }
+    return out
+
+
 def bundle_queries(
     usable: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]],
 ) -> dict[tuple[str, Condition], dict[str, str]]:
@@ -330,6 +358,7 @@ def plan_bundle_args(
         "bundles": bundle_shas(usable),
         "bundle_params": bundle_params(loaded, versions, t1_sha),
         "bundle_queries": bundle_queries(usable),
+        "bundle_skips": bundle_skips(loaded, versions, t1_sha),
     }
 
 
@@ -484,9 +513,10 @@ def generate_contexts(
             source = d_items_source(alias, version, t1.sha256)
         if not items:
             raise ContextsError(f"no {inputs} items for {alias or 'gold'}: nothing to build")
+        skipped: dict[str, str] = {}
         bundles = build_bundles(
             items, condition, golds=resolved.golds, retriever=retriever, store=store, cfg=cfg,
-            corpus_version=m.corpus, letter_meta=letter_meta,
+            corpus_version=m.corpus, letter_meta=letter_meta, skipped=skipped,
         )  # fmt: skip
         meta = ContextsMeta(
             corpus_version=m.corpus,
@@ -505,6 +535,7 @@ def generate_contexts(
             items_source=source,
             n_items=len(bundles),
             bundles_sha256=sha256_bytes(render_bundles(bundles)),
+            skipped=dict(sorted(skipped.items())),
         )
         status = write_bundles(path, meta_path, bundles, meta)
         results.append(ContextsResult(path, meta_path, status, len(bundles), meta))

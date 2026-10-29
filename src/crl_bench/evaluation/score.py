@@ -102,6 +102,7 @@ from crl_bench.evaluation.agreement import (
 from crl_bench.evaluation.t1 import T1Match, t1_match
 from crl_bench.hashing import sha256_text
 from crl_bench.pilot_refs import resolve_reference_string, shown_status
+from crl_bench.pilot_scored import paragraph_not_checked
 from crl_bench.prompts import load_prompt
 from crl_bench.references.resolve import Catalogs, load_catalogs
 from crl_bench.retrieval.base import ChunkStore
@@ -1165,7 +1166,7 @@ def status_table_lines(rows: Sequence[RefRowLite]) -> list[str]:
     ]
     for kind in KINDS:
         of_kind = [row for row in rows if row.kind == kind]
-        pnc = sum(r.status == "resolved" and r.reason == PARAGRAPH_NOT_CHECKED for r in of_kind)
+        pnc = sum(paragraph_not_checked(r.status, r.reason) for r in of_kind)
         res = sum(r.status == "resolved" for r in of_kind) - pnc
         cells = [
             sum(r.status == st for r in of_kind)

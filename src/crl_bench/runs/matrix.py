@@ -427,6 +427,7 @@ def plan_matrix(
     chunk_store: ChunkStore | None = None,
     bundle_objects: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]] | None = None,
     bundle_views: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
+    bundle_skips: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
     schemas: Mapping[str, Mapping[Task, str]],
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
@@ -474,7 +475,9 @@ def plan_matrix(
         have = bundles.get((model, cond), {}) if cond is not Condition.CLOSED_BOOK else None
         for item_id, sha in items:
             if have is not None and item_id not in have:
-                skipped.append(Skipped(item_id, cond, model, NO_BUNDLE.format(matrix=m.name)))
+                why = (bundle_skips or {}).get((model, cond), {}).get(item_id)
+                reason = f"no bundle: {why}" if why else NO_BUNDLE.format(matrix=m.name)
+                skipped.append(Skipped(item_id, cond, model, reason))
                 continue
             built_from = (bundle_queries or {}).get((model, cond), {}).get(item_id)
             if (
@@ -582,9 +585,9 @@ def dry_run_lines(
     groups: dict[tuple[str, str, str], list[Cell]] = defaultdict(list)
     for c in plan.cells:
         groups[c.group].append(c)
-    skipped: dict[tuple[str, str], int] = defaultdict(int)
+    skipped: dict[tuple[str, str, str], int] = defaultdict(int)
     for s in plan.skipped:
-        skipped[(s.condition.value, s.model)] += 1
+        skipped[(s.condition.value, s.model, s.reason)] += 1
     out = [f"matrix {m.name} ({m.split}, trials {m.trials}); model versions:"]
     out += [f"  {a}: {versions.get(a, UNKNOWN_VERSION)}" for a in m.models]
     out.append("task  condition     model  cells cached missing max_calls max_cost_usd")
@@ -622,8 +625,8 @@ def dry_run_lines(
                 f"T4 #d cells await T1 trial 0 for {len(waiting)} letters: run "
                 f"`crl-bench run --matrix {m.name.removesuffix('-t4')}` first"
             )
-    for (cond, model), n in sorted(skipped.items()):
-        out.append(f"skipped {n} items: {cond} {model}: {NO_BUNDLE.format(matrix=m.name)}")
+    for (cond, model, why), n in sorted(skipped.items()):
+        out.append(f"skipped {n} items: {cond} {model}: {why}")
     return out
 
 

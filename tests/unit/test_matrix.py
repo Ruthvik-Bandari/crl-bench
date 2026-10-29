@@ -409,6 +409,15 @@ def test_g_cells_come_from_gold_and_oracle_is_gold_only(tmp_path: Path) -> None:
         "no bundle: run `crl-bench retrieval contexts --matrix t`"
     }
     assert Condition.RETRIEVAL in {s.condition for s in plan.skipped}
+    # an item the contexts file skipped carries that file's reason, not "run contexts"
+    why = {("m", Condition.RETRIEVAL): {"D1#g2": "the quote is empty"}}
+    plan = _plan(m, cache, golds=golds, bundles=bundles, bundle_skips=why)
+    reasons = {
+        s.reason for s in plan.skipped if (s.item_id, s.condition) == ("D1#g2", Condition.RETRIEVAL)
+    }
+    assert reasons == {"no bundle: the quote is empty"}
+    oracle = {s.reason for s in plan.skipped if s.condition is Condition.ORACLE}
+    assert oracle == {"no bundle: run `crl-bench retrieval contexts --matrix t`"}
 
 
 # --- the CLI --------------------------------------------------------------------------------

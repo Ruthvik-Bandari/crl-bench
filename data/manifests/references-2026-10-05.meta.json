@@ -1,7 +1,7 @@
 {
   "letters_export_date": "2026-10-05",
   "letters_manifest_sha256": "cd787c43b0557d22782d3dfc0f2aae40a697abdba5d137b9826c4e2303c00304",
-  "extraction_meta_sha256": "58503d914b65524b0f3cb0e4d24bf97820337e315c159c3a9148c6da948e3aae",
+  "extraction_meta_sha256": "762c7c1aec4debd07302bd19888d9b1032f4d40467fe95ce7ea5305c186458c1",
   "guidance_manifest_sha256": "bc6926ffcad755582164315f2d34d7b04712cb5031ac6612462b809095ef652f",
   "cfr_manifest_sha256": "0d920f18024b843089c31a90ebb4f14d9245e650a5bb637d54d63868bfb80af9",
   "ecfr_versions_sha256": {
@@ -19,5 +19,5 @@
   "ich_manifest_sha256": "9a32c968ccce66373ae83ce64194686b40b3dc1ce463ed95141269b8fe4a2f96",
   "letter_count": 448,
   "record_count": 2895,
-  "manifest_sha256": "1a193e780a02eeddf41e8ce123dbd1348b894320fa60c49c3727169e5d4f5ad0"
+  "manifest_sha256": "0edbe37956989ae884764bd8cae001c8d1b7237c80d04d0cfc5fc91e333169d2"
 }

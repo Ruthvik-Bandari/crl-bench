@@ -194,7 +194,7 @@
  ],
  "inputs_sha256": {
   "dev_families": "33f3c02be7832a09c1bc3f34ed5a9adce11cdfa547d0ebffd38bfe4f50fca715",
-  "extraction_manifest": "9b611ad55089d7e64fdc4fa3757cdbb0445649f263c117a4a7a252902f12566a",
+  "extraction_manifest": "3a9c69bc438e343a2feec3c7efa0788c68fb7010acfb948fdc165de4635b3d05",
   "letters_manifest": "cd787c43b0557d22782d3dfc0f2aae40a697abdba5d137b9826c4e2303c00304"
  },
  "letter_ids": {

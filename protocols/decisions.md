@@ -401,7 +401,7 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    every completed provider call, primary or repair, written immediately and carrying an
    `attempt_id`. A ledger write failure (`OSError`) makes that item an `error`; the batch
    continues. `runs/` is git-ignored. The reports are text-free (aggregates and letter ids); the audit CSVs
-   (`annotation/pilot-reference-audit*.csv`) commit the model-emitted reference strings (at most
+   (`annotation/pilot-reference-audit*.csv`; the unsuffixed names belong to `ollama-crl-qwen2.5-14b-16k`, any other model adds its alias to the file name) commit the model-emitted reference strings (at most
    120 characters each, with the resolver's reason) for the manual audit.
 6. **Strict version pinning.** A model version must contain `@` (an Ollama digest from the
    version probe, or an explicit `revision`; hosted models will need `revision`) before any call, and it is resolved before the cache lookup.

@@ -44,7 +44,12 @@ from crl_bench.pilot import (
     write_report,
     write_selection,
 )
-from crl_bench.pilot_refs import load_cfr_headings, write_reference_audit
+from crl_bench.pilot_refs import (
+    AuditMergeError,
+    audit_name,
+    load_cfr_headings,
+    write_reference_audit,
+)
 from crl_bench.providers.base import ProviderError
 from crl_bench.providers.config import load_models
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
@@ -371,10 +376,8 @@ def pilot(
         report = reports_dir / report_name(model, t1_prompt)
         headings = load_cfr_headings(manifest_dir)
         write_report(report, render_report(result, catalogs, export, seed, headings))
-        audit = annotation_dir / (
-            "pilot-reference-audit.csv"
-            if t1_prompt == T1_PROMPT
-            else f"pilot-reference-audit-{t1_prompt.rsplit('.', 1)[-1]}.csv"
+        audit = annotation_dir / audit_name(
+            model, t1_prompt.rsplit(".", 1)[-1], t1_default=t1_prompt == T1_PROMPT
         )
         write_reference_audit(audit, reference_rows(result, catalogs, headings)[0])
     except (
@@ -383,6 +386,7 @@ def pilot(
         TrialConfigError,
         CatalogsMissingError,
         SnapshotError,
+        AuditMergeError,
         FileNotFoundError,
     ) as exc:
         _fail(exc, "pilot")

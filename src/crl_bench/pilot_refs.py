@@ -35,6 +35,7 @@ from crl_bench.schemas import ResolvedReference
 
 TITLE_SIMILARITY_MIN = 0.5
 RAW_MAX = 120
+LEGACY_AUDIT_MODEL = "ollama-crl-qwen2.5-14b-16k"  # owns the unsuffixed committed sheets
 AUDIT_COLUMNS = ("letter_id", "item_id", "raw", "kind", "status", "reason", "flags", "audit_class")
 AUDIT_CLASSES = (
     "invented",
@@ -156,19 +157,53 @@ def load_cfr_headings(manifest_dir: Path) -> dict[str, str]:
     return out
 
 
+class AuditMergeError(ValueError):
+    """A re-run cannot be matched to the human labels already in the audit sheet."""
+
+
+def audit_name(model: str, t1_prompt_version: str, *, t1_default: bool) -> str:
+    """Audit-sheet file name. The model alias is part of the name, so a second model never
+    overwrites the first one's labels; the committed legacy names stay for the original model."""
+    suffix = "" if t1_default else f"-{t1_prompt_version}"
+    if model == LEGACY_AUDIT_MODEL:
+        return f"pilot-reference-audit{suffix}.csv"
+    return f"pilot-reference-audit-{model}{suffix}.csv"
+
+
+def _audit_sort_key(r: RefRow) -> tuple[str, str, str, str, str, str]:
+    return (r.item_id, r.raw, r.kind, r.status, r.reason, ";".join(r.flags))
+
+
 def write_reference_audit(path: Path, rows: Sequence[RefRow]) -> None:
     """The human-audit sheet. ``audit_class`` stays blank (never pre-filled); a value already
-    typed into an existing file for the same (item_id, raw, kind) is kept."""
-    kept: dict[tuple[str, str, str], str] = {}
+    typed into an existing file is kept. Rows are keyed by (item_id, raw, kind, occurrence), the
+    occurrence being the position among rows sharing the first three. A labelled group whose size
+    changed cannot be matched to a row and raises ``AuditMergeError`` (the file is left as is)."""
+    old: dict[tuple[str, str, str], list[str]] = {}
     if path.exists():
         with path.open(encoding="utf-8", newline="") as fh:
             for prev in csv.DictReader(fh):
-                if prev.get("audit_class"):
-                    kept[(prev["item_id"], prev["raw"], prev["kind"])] = prev["audit_class"]
+                key = (prev["item_id"], prev["raw"], prev["kind"])
+                old.setdefault(key, []).append(prev.get("audit_class") or "")
+    ordered = sorted(rows, key=_audit_sort_key)
+    sizes: dict[tuple[str, str, str], int] = {}
+    for r in ordered:
+        k = (r.item_id, r.raw, r.kind)
+        sizes[k] = sizes.get(k, 0) + 1
+    for k, labels in old.items():
+        if any(labels) and sizes.get(k, 0) != len(labels):
+            raise AuditMergeError(
+                f"{path}: {k[0]} / {k[2]} / {k[1]!r} has {len(labels)} row(s) with a human label "
+                f"but the re-run has {sizes.get(k, 0)}; fix the sheet by hand or move it aside"
+            )
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(AUDIT_COLUMNS)
-    for r in sorted(rows, key=lambda r: (r.item_id, r.raw, r.kind)):
+    seen: dict[tuple[str, str, str], int] = {}
+    for r in ordered:
+        k = (r.item_id, r.raw, r.kind)
+        n = seen.get(k, 0)
+        seen[k] = n + 1
         w.writerow(
             [
                 r.letter_id,
@@ -178,7 +213,7 @@ def write_reference_audit(path: Path, rows: Sequence[RefRow]) -> None:
                 r.status,
                 r.reason,
                 ";".join(r.flags),
-                kept.get((r.item_id, r.raw, r.kind), ""),
+                old[k][n] if n < len(old.get(k, ())) else "",
             ]
         )
     atomic_write_text(path, buf.getvalue())

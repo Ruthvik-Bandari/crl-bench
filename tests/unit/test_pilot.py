@@ -19,7 +19,13 @@ from crl_bench.pilot import (
     select_letters,
     selection_payload,
 )
-from crl_bench.pilot_refs import AUDIT_COLUMNS, write_reference_audit
+from crl_bench.pilot_refs import (
+    AUDIT_COLUMNS,
+    AuditMergeError,
+    RefRow,
+    audit_name,
+    write_reference_audit,
+)
 from crl_bench.providers.base import ChatRequest, ChatResponse
 from crl_bench.providers.config import ModelConfig
 from crl_bench.references.resolve import Catalogs
@@ -241,6 +247,61 @@ def test_reference_audit_csv_is_blank_and_keeps_human_labels(
         again = list(csv.DictReader(fh))
     assert again[0]["audit_class"] == "invented"
     assert sum(bool(r["audit_class"]) for r in again) == 1
+
+
+def test_audit_path_includes_the_model_alias() -> None:
+    legacy = "ollama-crl-qwen2.5-14b-16k"
+    assert audit_name(legacy, "v2", t1_default=True) == "pilot-reference-audit.csv"
+    assert audit_name(legacy, "v1", t1_default=False) == "pilot-reference-audit-v1.csv"
+    other = audit_name("vllm-x", "v2", t1_default=True)
+    assert other == "pilot-reference-audit-vllm-x.csv"
+    assert audit_name("vllm-x", "v1", t1_default=False) == "pilot-reference-audit-vllm-x-v1.csv"
+
+
+def _ref(raw: str, status: str = "resolved", reason: str = "r") -> RefRow:
+    return RefRow("crl-a", "crl-a#d1", raw, "cfr", status, reason, (), False)
+
+
+def _read(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def _label(path: Path, labels: list[str]) -> None:
+    got = _read(path)
+    for row, lab in zip(got, labels, strict=True):
+        row["audit_class"] = lab
+    with path.open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=AUDIT_COLUMNS)
+        w.writeheader()
+        w.writerows(got)
+
+
+def test_audit_merge_key_is_unique_per_occurrence(tmp_path: Path) -> None:
+    path = tmp_path / "a.csv"
+    rows = [_ref("21 CFR 211"), _ref("21 CFR 211"), _ref("21 CFR 314.50")]
+    write_reference_audit(path, rows)
+    _label(path, ["correct", "", "invented"])
+    write_reference_audit(path, rows)
+    # one human label is never copied onto its twin row
+    assert [r["audit_class"] for r in _read(path)] == ["correct", "", "invented"]
+
+
+def test_audit_merge_refuses_a_changed_labelled_group(tmp_path: Path) -> None:
+    path = tmp_path / "a.csv"
+    write_reference_audit(path, [_ref("21 CFR 211")])
+    _label(path, ["correct"])
+    before = path.read_text()
+    with pytest.raises(AuditMergeError, match="1 row"):
+        write_reference_audit(path, [_ref("21 CFR 211"), _ref("21 CFR 211", "verified_invalid")])
+    with pytest.raises(AuditMergeError):
+        write_reference_audit(path, [_ref("21 CFR 314.50")])  # the labelled row vanished
+    assert path.read_text() == before
+    # an unlabelled group may change freely
+    path2 = tmp_path / "b.csv"
+    write_reference_audit(path2, [_ref("21 CFR 211")])
+    write_reference_audit(path2, [_ref("21 CFR 211"), _ref("21 CFR 211", "x")])
+    assert len(_read(path2)) == 2
 
 
 def test_gold_letters_are_stratified_and_seeded() -> None:

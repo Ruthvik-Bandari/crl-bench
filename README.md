@@ -173,7 +173,9 @@ uv run crl-bench score gold-free --gold v1 --model <alias> --out runs/reports/go
 
 A billed model is refused unless `--allow-paid` and `--budget-usd` are given and its key and prices
 are set. The smoke on the 10 dev pilot letters (3 trials, the 16k Ollama model, $0) is recorded in
-D-018; its text-free report is `reports/run-smoke-dev-ollama-crl-qwen2.5-14b-16k.md`. The golden-file
+D-018; its text-free report is `reports/run-smoke-dev-ollama-crl-qwen2.5-14b-16k.md`. The same smoke and the
+T4 smoke on Explorer H200 with vLLM (`--models vllm-qwen2.5-14b`, see [`docs/HPC.md`](docs/HPC.md)) are recorded in
+D-019 item 8: `reports/run-smoke-dev-vllm-qwen2.5-14b.md` and `reports/run-smoke-dev-t4-vllm-qwen2.5-14b.md`. The golden-file
 regression (`tests/fixtures/golden/`, synthetic letters, recorded responses) runs in `make verify`.
 
 ### T4 remediation plans, the verifier and the audit (PR 8, D-019, [`docs/VERIFIER.md`](docs/VERIFIER.md))

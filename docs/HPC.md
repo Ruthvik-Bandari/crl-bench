@@ -141,6 +141,20 @@ there, so the cache, ledger and reports land on scratch, not in your home direct
 is stopped on every exit path: success, `CMD` failure (its exit status is the job's), readiness
 timeout, `scancel` and time limit (SIGTERM, exit 143).
 
+### Retrieval contexts on Explorer (CPU job, same working copy)
+
+`retrieval contexts` encodes queries with bge-m3 on CPU, so build the `#d` bundles in a CPU job on
+`short` between the T1 job and the retrieval job, not inside a GPU job, where the GPU sits idle. Keep one
+`WORKDIR` for all three jobs so they share the T1 cache. The smoke matrices name the Mac Ollama alias:
+pass `--models vllm-qwen2.5-14b` to both `run` and `retrieval contexts` rather than editing
+`configs/runs.yaml`. The encoder loads from the pinned snapshot in `HF_HOME` with `HF_HUB_OFFLINE=1`; it
+must be downloaded once on `explorer-xfer`. Submit the retrieval job with `--dependency=afterok:<cpu job>`.
+
+Copy the code with `rsync` and check its exit status (`rsync ...; echo $?`): a broken transfer that is
+piped into `grep` or `tail` looks like a success and leaves a mixed old and new tree on scratch. Expect the
+vLLM start (imports, then weights from scratch) to take about 13 minutes on H200, and the cluster may
+warn that the GPU is idle during it.
+
 ## 6. Monitor
 
 ```bash

@@ -260,6 +260,21 @@ def resolve_device(requested: str = "auto") -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
+def _cached_snapshot(
+    snapshot_download: Any, model: str, revision: str, patterns: Sequence[str]
+) -> Path | None:
+    """The pinned snapshot from the local cache when it holds every file in ``patterns``.
+
+    Offline (HF_HUB_OFFLINE, compute nodes without internet) a download with ``allow_patterns``
+    still asks the Hub for the file list and fails, even when the snapshot is cached.
+    """
+    try:
+        root = Path(snapshot_download(model, revision=revision, local_files_only=True))
+    except Exception:  # not cached; huggingface_hub raises several types for that
+        return None
+    return root if all((root / p).is_file() for p in patterns) else None
+
+
 def fetch_verified(
     model: str,
     revision: str | None,
@@ -279,7 +294,9 @@ def fetch_verified(
         from huggingface_hub import snapshot_download
     except ImportError:
         raise DenseUnavailableError(extra) from None
-    root = Path(snapshot_download(model, revision=revision, allow_patterns=list(patterns)))
+    root = _cached_snapshot(snapshot_download, model, revision, patterns)
+    if root is None:
+        root = Path(snapshot_download(model, revision=revision, allow_patterns=list(patterns)))
     weights = (root / weights_file).resolve()
     actual = sha256_file(weights)
     if actual != weights_sha256:

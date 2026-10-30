@@ -466,6 +466,64 @@ def test_unpinned_weights_are_refused() -> None:
         fetch_verified("BAAI/bge-m3", None, None, "pytorch_model.bin", ())
 
 
+def _fake_hub(tmp_path: Path, cached: dict[str, bytes] | None) -> tuple[Any, list[dict[str, Any]]]:
+    """A ``snapshot_download`` stand-in: ``cached`` files (or no cache at all) and a call log."""
+    calls: list[dict[str, Any]] = []
+    snap = tmp_path / "snap"
+
+    def snapshot_download(model: str, **kw: Any) -> str:
+        calls.append(kw)
+        if kw.get("local_files_only"):
+            if cached is None:
+                raise OSError("offline: not in the cache")
+            for name, data in cached.items():
+                (snap / name).parent.mkdir(parents=True, exist_ok=True)
+                (snap / name).write_bytes(data)
+            return str(snap)
+        for name in kw["allow_patterns"]:
+            (snap / name).parent.mkdir(parents=True, exist_ok=True)
+            (snap / name).write_bytes(b"w")
+        return str(snap)
+
+    return snapshot_download, calls
+
+
+def test_a_complete_cached_snapshot_is_used_without_asking_the_hub(tmp_path: Path) -> None:
+    from crl_bench.retrieval.dense import _cached_snapshot
+
+    hub, calls = _fake_hub(tmp_path, {"w.bin": b"w", "sub/config.json": b"{}"})
+    root = _cached_snapshot(hub, "m", "r" * 40, ["w.bin", "sub/config.json"])
+    assert root == tmp_path / "snap"
+    assert calls == [{"revision": "r" * 40, "local_files_only": True}]
+
+
+def test_a_missing_or_partial_cache_falls_back_to_a_download(tmp_path: Path) -> None:
+    from crl_bench.retrieval.dense import _cached_snapshot
+
+    hub, _ = _fake_hub(tmp_path / "none", None)
+    assert _cached_snapshot(hub, "m", "r" * 40, ["w.bin"]) is None
+    hub, _ = _fake_hub(tmp_path / "partial", {"w.bin": b"w"})
+    assert _cached_snapshot(hub, "m", "r" * 40, ["w.bin", "sub/config.json"]) is None
+
+
+def test_fetch_verified_checks_the_cached_weights_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    from crl_bench.hashing import sha256_text
+    from crl_bench.retrieval.dense import WeightsError, fetch_verified
+
+    hub, calls = _fake_hub(tmp_path, {"w.bin": b"w"})
+    fake = types.ModuleType("huggingface_hub")
+    fake.snapshot_download = hub  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake)  # the dense extra may be absent
+    assert fetch_verified("m", "r" * 40, sha256_text("w"), "w.bin", ["w.bin"]) == tmp_path / "snap"
+    assert len(calls) == 1  # the cache sufficed
+    with pytest.raises(WeightsError, match="sha256 mismatch"):
+        fetch_verified("m", "r" * 40, "0" * 64, "w.bin", ["w.bin"])
+
+
 # --- ChunkStore.load verifies against the committed manifests ------------------------------------
 
 

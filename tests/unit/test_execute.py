@@ -495,6 +495,44 @@ def test_a_d_bundle_made_under_another_t1_prompt_is_unusable(store_and_bundle: A
     assert usable_bundles(loaded, versions, "b" * 64)[("fake", Condition.RETRIEVAL)] == {}
 
 
+def _d_contexts(bundle: Any, t1_sha: str, built: list[str], skipped: dict[str, str]) -> Any:
+    from crl_bench.runs.contexts import d_items_source
+    from crl_bench.schemas import ContextsMeta
+
+    meta = ContextsMeta(
+        corpus_version=bundle.corpus_version, corpus_meta_sha256="a" * 64,
+        chunk_manifest_sha256="a" * 64, docs_manifest_sha256="a" * 64, index_meta_sha256=None,
+        index_view_version="index-2", retriever="bm25",
+        retrieval_config_sha256=bundle.retrieval_config_sha256,
+        retrieval_config_file_sha256="c" * 64, condition=Condition.RETRIEVAL, split="dev",
+        inputs="d", model="fake", items_source=d_items_source("fake", VERSION, t1_sha),
+        n_items=len(built), bundles_sha256="d" * 64, skipped=skipped,
+    )  # fmt: skip
+    bundles = [bundle.model_copy(update={"item_id": i}) for i in built]
+    return {("fake", Condition.RETRIEVAL): [(meta, bundles)]}
+
+
+def test_a_d_item_the_contexts_file_skipped_does_not_read_as_stale_bundles(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    from crl_bench.runs.contexts import EMPTY_QUERY
+
+    cs, bundle = store_and_bundle
+    m = _matrix(conditions=["closed_book", "retrieval"], corpus="v1", trials=1)
+    store = RunStore(tmp_path / "runs")
+    _go(m, Fake(), store)  # T1 trial 0 now names L1#d1, L1#d2, L2#d1, L2#d2
+    t1_sha = load_prompt(m.prompts.T1).sha256
+    built = ["L1#d1", "L1#d2", "L2#d1"]
+    stale = _d_contexts(bundle, t1_sha, built, {})
+    with pytest.raises(ExecuteError, match="do not match the current T1 trial-0 deficiencies"):
+        _go(m, Fake(), store, chunk_store=cs, contexts=stale)
+    ctx = _d_contexts(bundle, t1_sha, built, {"L2#d2": EMPTY_QUERY})
+    result = _go(m, Fake(), store, chunk_store=cs, contexts=ctx)
+    why = [s.reason for s in result.plan.skipped if s.item_id == "L2#d2"]
+    assert why
+    assert all(EMPTY_QUERY in r for r in why)
+
+
 def test_a_bundle_built_from_another_quote_is_no_bundle_and_never_cached(
     tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
 ) -> None:

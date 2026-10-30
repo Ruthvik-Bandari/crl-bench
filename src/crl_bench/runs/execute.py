@@ -23,6 +23,7 @@ from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import (
     LoadedContexts,
+    bundle_skips,
     plan_bundle_args,
     usable_bundles,
     usable_metas,
@@ -290,10 +291,13 @@ def execute_matrix(
                 texts if "T1" in m.tasks else None,
                 output_schemas(cfgs),
             )
+            skips = bundle_skips(contexts, {model: version}, t1.sha256)
             for cond in m.conditions:
                 if cond is Condition.CLOSED_BOOK:
                     continue
-                have_d = {i for i in usable.get((model, cond), {}) if "#d" in i}
+                # A deficiency the contexts file skipped with a reason (an empty quote) is covered.
+                covered = {*usable.get((model, cond), {}), *skips.get((model, cond), {})}
+                have_d = {i for i in covered if "#d" in i}
                 now_d = {i for i in base if "#d" in i}
                 if have_d and have_d != now_d:
                     raise ExecuteError(

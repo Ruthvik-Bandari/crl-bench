@@ -208,7 +208,7 @@ from crl_bench.runs.report import UnignoredOutputError, require_ignored_output
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
-from crl_bench.schemas import Condition, GoldLetter, LetterRecord, VerifierConfig
+from crl_bench.schemas import Condition, GoldLetter, LetterRecord, RunMatrix, VerifierConfig
 from crl_bench.verification.base import Verifier, VerifierConfigError
 from crl_bench.verification.cli_support import pin_lines, run_verify
 from crl_bench.verification.devset import DEFAULT_SEED as DEVSET_SEED
@@ -895,6 +895,16 @@ def retrieval_eval(
     typer.echo(f"wrote {target}")
 
 
+def _override_models(m: RunMatrix, models: str | None) -> RunMatrix:
+    """``--models``: the matrix with its model list replaced by a comma list of aliases."""
+    if models is None:
+        return m
+    aliases = [a.strip() for a in models.split(",") if a.strip()]
+    if dupes := sorted({a for a in aliases if aliases.count(a) > 1}):
+        raise MatrixError(f"--models lists {dupes} more than once")
+    return m.model_copy(update={"models": aliases})
+
+
 @retrieval_app.command("contexts")
 def retrieval_contexts(
     matrix: Annotated[str | None, typer.Option(help="Matrix name in configs/runs.yaml.")] = None,
@@ -905,6 +915,9 @@ def retrieval_contexts(
     condition: Annotated[str, typer.Option(help="retrieval or oracle.")] = "retrieval",
     model: Annotated[
         str | None, typer.Option(help="Only the #d contexts of this model (RETRIEVAL).")
+    ] = None,
+    models: Annotated[
+        str | None, typer.Option(help="Comma list of aliases (default: matrix), as in `run`.")
     ] = None,
     corpus: Annotated[str, typer.Option(help="Corpus version (with --items).")] = "v1",
     retriever: Annotated[str, typer.Option(help="bm25, dense or hybrid (with --items).")] = (
@@ -951,14 +964,18 @@ def retrieval_contexts(
             m, _ = load_matrix(matrix_path, matrix)
         else:
             m = matrix_from_items(str(items), cond, corpus, retriever)
+        m = _override_models(m, models)
         require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
+        cfgs = load_models(models_path)
+        if unknown := sorted(set(m.models) - cfgs.keys()):
+            raise MatrixError(f"unknown model aliases {unknown} (see {models_path})")
         results = generate_contexts(
             m, cond, models=[model] if model else None, runs_dir=runs_dir,
             manifest_dir=manifest_dir, corpus_dir=corpus_dir, indexes_dir=indexes_dir,
             gold_dir=gold_dir, interim_dir=interim_dir, export=export, config_path=config,
             contexts_root=contexts_dir,
             tag_exists=git_tag_exists, device=device, model_version=model_version,
-            schemas=output_schemas(load_models(models_path)),
+            schemas=output_schemas(cfgs),
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "retrieval contexts")
@@ -1307,11 +1324,7 @@ def run_matrix_cmd(
         m, matrix_sha = load_matrix(
             matrix_path, matrix, allow_unannotated_dev=allow_unannotated_dev
         )
-        if models is not None:
-            aliases = [a.strip() for a in models.split(",") if a.strip()]
-            if dupes := sorted({a for a in aliases if aliases.count(a) > 1}):
-                raise MatrixError(f"--models lists {dupes} more than once")
-            m = m.model_copy(update={"models": aliases})
+        m = _override_models(m, models)
         require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
         cfgs = load_models(models_path)
         unknown = sorted(set(m.models) - cfgs.keys())

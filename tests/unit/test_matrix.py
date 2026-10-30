@@ -738,3 +738,35 @@ def test_test_run_checks_the_ignore_rule_before_any_call(tmp_path: Path) -> None
         )  # fmt: skip
     assert calls == [runs / "cache"]  # refused at the first path
     assert not runs.exists()
+
+
+def _contexts(tmp_path: Path, *extra: str) -> Any:
+    tmp_path.mkdir(exist_ok=True)
+    return CliRunner().invoke(
+        app,
+        ["retrieval", "contexts", "--matrix", "smoke-dev", "--condition", "retrieval",
+         "--manifest-dir", str(_manifests(tmp_path)), "--export", EXPORT,
+         "--runs-dir", str(tmp_path / "runs"), "--corpus-dir", str(tmp_path / "corpus"), *extra],
+    )  # fmt: skip
+
+
+def test_contexts_model_outside_the_matrix_is_refused_without_models(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--model", "vllm-qwen2.5-14b")
+    assert res.exit_code == 1
+    assert "are not in matrix 'smoke-dev'" in res.output
+
+
+def test_contexts_models_override_admits_another_alias(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--models", "vllm-qwen2.5-14b", "--model", "vllm-qwen2.5-14b")
+    assert res.exit_code == 1
+    assert "not in matrix" not in res.output
+    assert "corpus v1: manifests or local text missing" in res.output  # past the model check
+
+
+def test_contexts_models_override_refuses_duplicates_and_unknown_aliases(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--models", "vllm-qwen2.5-14b,vllm-qwen2.5-14b")
+    assert res.exit_code == 1
+    assert "more than once" in res.output
+    res = _contexts(tmp_path / "unknown", "--models", "no-such-alias")
+    assert res.exit_code == 1
+    assert "unknown model aliases ['no-such-alias']" in res.output

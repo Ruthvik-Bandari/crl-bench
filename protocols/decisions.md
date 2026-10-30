@@ -1153,7 +1153,15 @@ only: D-017 item 8 already implements §3.7's definition.
    and κ); τ never changes (X1). Nothing in this PR runs a real audit (X5); a synthetic end-to-end test covers it.
 8. **Dev smoke numbers (Task 8).** Matrix `smoke-dev-t4`: 10 dev pilot letters, T4 on the model-segmented `#d` items, closed-book and
    retrieval, `ollama-crl-qwen2.5-14b-16k`, 3 trials, the fixed T4 prompts of item 1.
-   <!-- SMOKE-T4: controller fills -->
+   *2026-10-30, Explorer H200 (Slurm 11504174, 11505090 CPU contexts, 11505643):* the same Qwen2.5-14B-Instruct pinned at
+   `cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8`, served by vLLM 0.31.0 (`vllm-qwen2.5-14b`, `--enforce-eager`, 32k context) under the
+   grammar schemas of the amendment below; 3 trials, $0. T1 30/30 ok; T2 closed-book 123/123 and retrieval 120/120 ok; T4 closed-book
+   123/123 and retrieval 120/120 ok, 0 format failures (the first retrieval smoke had 30.6%), 2 repaired, first-attempt pass 100.0% and
+   98.3%; 518 calls over 516 cells. One `#d` item (`crl-nda214581-20210212#d1`) has no retrieval bundle: its quote is empty after
+   furniture and redaction removal, so both retrieval rows have 120 cells, not 123. Reports `reports/run-smoke-dev-vllm-qwen2.5-14b.md`
+   (sha256 `84cfd6f0…`) and `reports/run-smoke-dev-t4-vllm-qwen2.5-14b.md` (`6847fddf…`); the `#d` bundles
+   `data/manifests/contexts/contexts-v1-retrieval-dev-d-vllm-qwen2.5-14b.jsonl` (`fab7a06e…`, 40 items, hybrid). The smoke is a
+   pipeline check on development letters, not a result.
    Golden: `tests/fixtures/golden/t4/` (57 recorded responses on the three synthetic letters; 51 ok, 3 format_failure, 1 repaired; 36
    fake-verifier pairs) replays through execute, `verify run` and the scorer byte for byte, and a second pass makes 0 model and 0
    verifier calls. **C-8, the smoke-report re-render:** adding the T4 matrices changed `configs/runs.yaml`, whose sha256 the smoke

@@ -8,7 +8,7 @@ binding for every field.
 
 ```bash
 python3 -m venv ~/.venvs/label-studio
-~/.venvs/label-studio/bin/pip install label-studio
+~/.venvs/label-studio/bin/pip install label-studio==1.23.2   # pinned: both annotators use the same version
 ~/.venvs/label-studio/bin/label-studio start     # http://localhost:8080
 ```
 
@@ -19,8 +19,8 @@ Never add `label-studio` to `pyproject.toml`; the repo only produces config and 
 1. Create a project in the UI. Under Labeling Interface > Code, paste
    `annotation/labelstudio/config.xml` and save.
 2. The `Text` tag must keep `saveTextResult="yes"`: without it Label Studio stores no region text
-   and every span fails the exact-quote check. Labels: `DEFICIENCY`, `FDA_REQUEST` (link each request to its deficiency with a relation,
-   request to deficiency). Per deficiency: `primary_category` (required), `secondary_category`,
+   and every span fails the exact-quote check. Labels: `DEFICIENCY`, `FDA_REQUEST` (link each request to its deficiency with one `request_of`
+   relation, drawn request to deficiency; the reverse is also accepted, codebook section 2). Per deficiency: `primary_category` (required), `secondary_category`,
    the `UNREADABLE` checkbox, up to 3 reference lines (`<text> | named_in_letter` or
    `<text> | annotator_chosen`), and a note. The letter-level `ABSTAIN` field is only for an
    unreadable or incomplete letter.

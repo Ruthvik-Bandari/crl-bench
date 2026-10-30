@@ -102,6 +102,11 @@ Examples are synthetic, not letter text.
   "address", "you should", "we recommend that you", "... is needed"). One span per directive;
   objects coordinated under one verb are one ask unless FDA lists them as separate sub-items.
   Valid: `Submit 12-month stability data for three batches.`
+  Link it with one `request_of` relation drawn from the FDA_REQUEST to its DEFICIENCY (request
+  to deficiency). The importer also accepts the reverse drawing, so either direction gives the same
+  gold, but a request linked to two deficiencies, or a relation that does not join a request to a
+  deficiency, is refused. This is a drawing convention, not a labelling rule, so the codebook
+  version is unchanged.
 - **UNREADABLE**: set when redaction or OCR damage leaves the readable text insufficient to tell
   the topic (its category) or the ask; losing either one is enough. A cross-reference whose own
   text names no topic is UNREADABLE with note `E3`, best-guess `other`. UNREADABLE items are

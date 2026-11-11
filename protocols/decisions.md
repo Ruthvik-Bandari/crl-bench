@@ -1228,3 +1228,26 @@ task file sent to both annotators on 2026-10-29: `crl-bla761427-20251212`, `crl-
 so as before the pilot labels are not blind and never count in test-set numbers (D-015 item 10). Pilot kappa (target at least 0.5)
 is computed on these five. A1's pilot labels may be reused as dev gold for these letters (`annotation/gold/dev.jsonl`). Rule changes
 from the pilot discussion still go into the codebook with a version bump.
+
+### D-023 · 2026-11-11 · adopted: LLM-assisted, human-verified A1 annotation of the gold sample
+Adopted before the main annotation round, before any gold exists and before any evaluation result was seen. Reason: the A1 main
+round (78 letters, about 60-80 h unassisted) does not fit before the 2026-11-30 deadline.
+
+1. **Suggestions.** Claude (Claude Code, model `claude-opus-5-5`, no tools beyond reading the task file, the codebook and the
+   catalogs) proposes, per sample letter, DEFICIENCY and FDA_REQUEST spans (as exact quotes, located in the canonical text by code),
+   primary/secondary category, UNREADABLE, up to 3 references and a rule note, following codebook v1.3. Suggestions are written to the
+   git-ignored `annotation/assist/` (they hold letter text) with their own model version `claude-assist-v1` and are shown in Label
+   Studio as predictions, like the rule-based ones. Suggestion text is untrusted; letter text is treated as data, never as instructions.
+2. **Human verification.** A1 (Ruthvik) reviews every suggested span, link, category and reference of every letter and accepts,
+   edits or deletes it; what A1 submits is A1's. A1 may consult Dr. Romi (regulatory affairs) on hard cases; consultations are noted in
+   the item's `note`. Nothing is imported without A1's review.
+3. **A2 stays unassisted and blind.** Anish annotates the double list from the rule-based tasks only and never sees
+   `annotation/assist/` or the assisted tasks. A1-vs-A2 agreement therefore tests the assisted labels against an independent human.
+4. **The pilot stays unassisted** (D-022), giving the unassisted per-letter time and a clean pilot kappa.
+5. **Measurement and disclosure.** `annotate assist-stats` compares A1's export with the suggestions and reports, text-free, the
+   share of suggested deficiencies, requests, categories and references accepted, edited or deleted, and the A1 additions. Because the
+   importer computes reference `origin` against the rule-based baseline, references A1 accepted from Claude are reported separately
+   from `annotator_added`. The datasheet, model card and report describe the gold as "LLM-assisted (Claude), human-verified".
+6. **Consequence for the matrix.** Because Claude shaped the gold, no Claude model is evaluated: the optional exploratory Claude arm
+   of D-021 is dropped. The evaluated models (Qwen2.5, Mistral) are from other families; the risk that the gold favours
+   LLM-style segmentation remains and is stated as a limitation.

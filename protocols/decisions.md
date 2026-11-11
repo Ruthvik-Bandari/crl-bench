@@ -1212,4 +1212,11 @@ Added before the gold freeze and before any evaluation result was seen. The seco
 from Qwen2.5, Apache-2.0, not gated, bf16 on one Explorer H200 and $0. It uses the same protocol parameters as `vllm-qwen2.5-14b`
 (temperature 0.7, seed 0, D-015 item 3; 32k context; the same task token caps) and is served the same way (docs/HPC.md). It enters a
 matrix only after its own dev smoke (`smoke-dev`, `smoke-dev-t4` with `--models vllm-mistral-small-24b`) shows JSON-schema decoding
-works and format failures are below 5% (M3). A hosted model stays optional: it needs explicit approval and counts against the $250 cap.
+works and format failures are below 5% (M3).
+
+Amended 2026-11-11 (user decision, same day, still before any result): the headline matrix is **open-weight only**
+(`vllm-qwen2.5-14b`, `vllm-mistral-small-24b`); no paid hosted API is used. If time allows, an exploratory Claude arm may be run
+through the Claude Code CLI in headless mode (`claude -p --model <pinned model id> --system-prompt-file ... --json-schema ...`, no
+tools) on the user's subscription, at no API cost. It would be reported separately, never pooled with the headline models, because
+the CLI exposes no temperature or seed (trials are not comparable to temperature 0.7, seed 0) and the served model can change under
+the same id. It needs a provider adapter and its own dev smoke first; until then it is not part of any matrix.

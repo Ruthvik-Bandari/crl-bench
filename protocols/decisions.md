@@ -1181,3 +1181,17 @@ only: D-017 item 8 already implements §3.7's definition.
    - Citation precision does not credit joint support (item 5); a multi-passage joint-support test is future work.
    - The audit's second rater sees only the double list; the κ per question on 20 plans will be coarse.
    - Back up the dev-set salt outside git (`protocols/verifier-labeling.md`): without it the U-id mapping cannot be rebuilt.
+
+### D-020 · 2026-11-11 · adopted: H4 exposure-proxy reporting
+Added before the gold freeze and before any evaluation result was seen; it refines D-005 and changes no existing metric. Every
+`crl-bench score` report gains the section "H4 exposure proxy (approved vs unapproved archive)". Definition: each (letter or item,
+trial) sample is assigned the `source_archive` of its letter (`approved` or `unapproved`, D-011 snapshot). For T1 F1, T1 request
+coverage (D-010, approximate) and T2 accuracy the report prints the metric per archive with n (letters for T1, items for T2) and the
+sample count, and the difference approved - unapproved. Each stratum's CI is the usual family cluster bootstrap over that stratum's
+samples. The difference CI resamples families once from the pooled samples of both archives and computes both strata from the same
+resample, so a family that spans both archives (a resubmission in each) is drawn once and counts in both strata; strata are not
+resampled independently. A resample in which either stratum is empty or the metric undefined is skipped and counted as undefined
+(`fmt_ci` warnings apply: fewer than 10 families, more than 5% undefined). An empty stratum prints `n/a (no samples)` and the
+difference `n/a`; a stratum with fewer than 2 families prints `undefined`. The report always carries the caveat that this is an
+exposure proxy, not a contamination test, because approved and unapproved letters differ in content. T4 support is scored by
+`score remediation` and is not part of this section. The golden score fixtures were regenerated; their diff is only this section.

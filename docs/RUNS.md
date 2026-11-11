@@ -34,6 +34,9 @@ Nothing touches the test split before step 1 is done: every test operation needs
    `crl-bench score baseline --split dev --dev-gold <file> --out reports/baselines-v1-dev.md`. Test (after the freeze):
    `--gold v1 --split test`; and `crl-bench score gold-free --gold v1 --model <alias> --out runs/reports/gold-free-<alias>.md`
    for the unannotated test letters.
+   Every score report has a section "H4 exposure proxy (approved vs unapproved archive)" (D-020): T1 F1, T1 request coverage and T2
+   accuracy per `source_archive`, with the approved - unapproved difference and a joint family-bootstrap CI. It is an exposure proxy,
+   not a contamination test (D-005); an empty stratum prints `n/a`. T4 support is not in it (`score remediation`).
 
 ## T4 (remediation plans, PR 8, D-019)
 

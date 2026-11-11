@@ -22,6 +22,7 @@ from typing import Any, cast
 
 from pydantic import ValidationError
 
+from crl_bench.annotation.assist import is_assisted
 from crl_bench.annotation.presegment import furniture_spans
 from crl_bench.annotation.tasks import (
     ABSTAIN,
@@ -218,7 +219,9 @@ def _baseline(
     """The predictions the annotator was shown, rebuilt from our artifacts.
 
     Empty when the export shows no prediction was attached to the task. Fails loudly when it was
-    but the rebuild finds none (the references manifest or the pre-segmenter changed)."""
+    but the rebuild finds none (the references manifest or the pre-segmenter changed). Claude's
+    assisted predictions (D-023) are never the baseline: origin is always against the rule-based
+    rebuild, so a reference A1 took from Claude is ``annotator_added`` unless the rules had it."""
     letter = canon.letter.letter_id
     data = task["data"]
     mode, version = data.get("presegment_mode"), data.get("presegment_version")
@@ -244,6 +247,10 @@ def _baseline(
     pred = build_prediction(
         canon.letter.text, silver.get(letter, []), titles, headings=mode == MODE_HEADINGS
     )
+    if pred is None and is_assisted(task):
+        # Assisted task (D-023) on a letter the rule-based pre-segmenter proposes nothing for:
+        # the only predictions shown were Claude's, so there is no rule-based baseline.
+        return []
     if pred is None:
         raise _fail(
             letter,

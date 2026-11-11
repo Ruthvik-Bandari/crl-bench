@@ -16,6 +16,14 @@ from typing import Annotated, Literal, NoReturn
 import typer
 
 from crl_bench import __version__
+from crl_bench.annotation.assist import (
+    AssistError,
+    load_suggestions,
+    load_tasks,
+)
+from crl_bench.annotation.assist import merge as assist_merge
+from crl_bench.annotation.assist_stats import compute_stats
+from crl_bench.annotation.assist_stats import render as render_stats
 from crl_bench.annotation.freeze import FreezeError, GoldError, freeze
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sample
@@ -1968,6 +1976,63 @@ def annotate_import(
         _fail(exc, "annotate import")
     write_jsonl(out, gold)
     typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")
+
+
+@annotate_app.command("assist-merge")
+def annotate_assist_merge(
+    tasks: Annotated[Path, typer.Option(help="Rule-based tasks JSON (annotate export-tasks).")],
+    suggestions: Annotated[Path, typer.Option(help="Claude suggestions JSONL (git-ignored).")],
+    out: Annotated[Path, typer.Option(help="Assisted tasks JSON; must be git-ignored.")],
+) -> None:
+    """D-023: write tasks whose predictions are Claude's suggestions (A1 only, never A2)."""
+    try:
+        require_ignored_output(out, git_ignored)
+        merged, rep = assist_merge(load_tasks(tasks), load_suggestions(suggestions))
+        atomic_write_text(out, json.dumps(merged, ensure_ascii=False, indent=1) + "\n")
+    except (AssistError, UnignoredOutputError, FileNotFoundError, ValueError, KeyError) as exc:
+        _fail(exc, "annotate assist-merge")
+    typer.echo(f"wrote {len(merged)} tasks to {out}: {len(rep.assisted)} assisted")
+    for d in rep.dropped:
+        typer.echo(f"dropped suggestion: letter {d.letter_id} #{d.index}: {d.reason}")
+    if rep.rule_based:
+        typer.echo("rule-based predictions kept for: " + ", ".join(rep.rule_based))
+    if rep.unknown:
+        typer.echo("suggestions for letters not in the tasks: " + ", ".join(rep.unknown))
+
+
+@annotate_app.command("assist-stats")
+def annotate_assist_stats(
+    export_json: Annotated[Path, typer.Option("--export", help="A1's Label Studio JSON export.")],
+    suggestions: Annotated[Path, typer.Option(help="Claude suggestions JSONL.")],
+    tasks: Annotated[Path, typer.Option(help="The assisted tasks JSON (assist-merge output).")],
+    gold: Annotated[
+        Path | None, typer.Option(help="A1's `annotate import` output (adds origin counts).")
+    ] = None,
+    out: Annotated[Path, typer.Option(help="Text-free report.")] = Path(
+        "reports/annotation-assist-v1.md"
+    ),
+) -> None:
+    """D-023: text-free counts of how A1 accepted, edited or deleted Claude's suggestions."""
+    try:
+        gold_by_id = (
+            {
+                g.letter_id: g
+                for g in map(GoldLetter.model_validate_json, gold.read_text("utf-8").splitlines())
+                if g
+            }
+            if gold
+            else None
+        )
+        stats = compute_stats(
+            json.loads(export_json.read_text("utf-8")),
+            load_tasks(tasks),
+            load_suggestions(suggestions),
+            gold_by_id,
+        )
+    except (AssistError, FileNotFoundError, ValueError, KeyError, TypeError) as exc:
+        _fail(exc, "annotate assist-stats")
+    atomic_write_text(out, render_stats(stats))
+    typer.echo(f"wrote {out} ({len(stats.per_letter)} letters)")
 
 
 gold_app = typer.Typer(no_args_is_help=True, help="Dev/test split and the gold freeze.")

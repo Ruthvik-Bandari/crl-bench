@@ -103,7 +103,7 @@ git-ignored (`annotation/exports/`); do not commit them.
 
 Every command below was run end to end in a scratch clone on synthetic Label Studio exports.
 Paths under `annotation/tasks/`, `annotation/exports/`, `annotation/gold/` and
-`annotation/adjudication/` are git-ignored (they hold letter text or labels).
+`annotation/adjudication/` (and `annotation/assist/`, below) are git-ignored (they hold letter text or labels).
 
 **A1 (Ruthvik, test sample).**
 
@@ -117,6 +117,32 @@ uv run crl-bench annotate import annotation/exports/ls-A1.json --annotator-alias
 Dev letters (no adjudication, never blind) are exported with `--split dev` and imported the same
 way with `--out annotation/gold/dev.jsonl`; pass that file to the freeze as `--dev-gold`.
 
+### Assisted annotation (D-023)
+
+A1's main round is LLM-assisted and human-verified: Claude's suggestions are shown as predictions
+(`claude-assist-v1`) and A1 reviews every one. A2 is never assisted and never sees any of this;
+`annotation/assist/` and every assisted tasks file are off limits to Anish.
+
+```bash
+# 1. Merge the suggestions (annotation/assist/suggestions-v1.jsonl, one object per letter) into the
+#    rule-based tasks. --out must be git-ignored. Dropped suggestions are reported by id and reason.
+uv run crl-bench annotate assist-merge --tasks annotation/tasks/sample.json \
+    --suggestions annotation/assist/suggestions-v1.jsonl --out annotation/assist/sample-assisted.json
+# 2. Import annotation/assist/sample-assisted.json into A1's OWN Label Studio project (section 2),
+#    review EVERY suggested span, link, category and reference (accept, edit or delete), add what is
+#    missing, then Export > JSON to annotation/exports/ls-A1.json.
+# 3. Import it like any export (origin is still computed against the rule-based baseline):
+uv run crl-bench annotate import annotation/exports/ls-A1.json --annotator-alias A1 \
+    --out annotation/gold/A1.jsonl
+# 4. Text-free statistics (--gold adds how many annotator_added references were Claude's):
+uv run crl-bench annotate assist-stats --export annotation/exports/ls-A1.json \
+    --suggestions annotation/assist/suggestions-v1.jsonl \
+    --tasks annotation/assist/sample-assisted.json --gold annotation/gold/A1.jsonl \
+    --out reports/annotation-assist-v1.md
+```
+
+The pilot stays unassisted (D-022).
+
 ### A2 (Anish, blind second annotator)
 
 1. Ruthvik runs `uv run crl-bench annotate export-tasks --split double --out
@@ -129,7 +155,8 @@ way with `--out annotation/gold/dev.jsonl`; pass that file to the freeze as `--d
 5. Ruthvik imports it: `uv run crl-bench annotate import annotation/exports/ls-A2.json
    --annotator-alias A2 --out annotation/gold/A2.jsonl` (save his file there first).
 6. Until he has RETURNED his export, Anish must NOT open A1's labels or anything that holds them:
-   `annotation/gold/`, `annotation/exports/`, `annotation/adjudication/`, `data/gold/`, A1's Label
+   `annotation/gold/`, `annotation/exports/`, `annotation/adjudication/`, `annotation/assist/` (and
+   any assisted tasks file), `data/gold/`, A1's Label
    Studio project or its exports. After he returns it he joins adjudication by discussion (codebook
    section 6: neither annotator sees the other's labels before submitting). Until the freeze tag he
    must NOT open `reports/`, `annotation/pilot-reference-audit*.csv`, `runs/` or any model output

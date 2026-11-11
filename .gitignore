@@ -47,6 +47,8 @@ annotation/tasks/
 annotation/exports/
 annotation/gold/
 annotation/adjudication/
+# Claude-assisted suggestions and assisted tasks (D-023; letter text; A1 only, Anish never opens)
+annotation/assist/
 # Verifier dev set packets (deficiency quotes, plans and passages); the label sheets are text-free
 annotation/verifier/
 # The audit key (audit id to run, model, condition) and the rater packets

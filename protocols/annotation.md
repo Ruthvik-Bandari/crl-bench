@@ -252,7 +252,8 @@ kappa at least 0.5 on the pilot (M1) and at least 0.6 on the full double-annotat
 3. **Blindness.** Anish annotates only through Label Studio and must not open `reports/`,
    `annotation/pilot-reference-audit*.csv` or `runs/` before the freeze tag. Ruthvik must not open
    model outputs for any non-development letter before the freeze. Neither sees the other's labels
-   before submitting. Predictions in Label Studio are rule-based, not model output.
+   before submitting. Predictions in Label Studio are rule-based, not model output, except in A1's
+   assisted project (D-023); Anish never opens `annotation/assist/` or any assisted tasks file.
 4. **Adjudication.** The agreement tool lists disagreements. They are resolved by discussion
    citing a codebook rule. An unresolved item goes to an independent adjudicator named by Ruthvik
    (course instructor or designated RA; never one of the two annotators), whose decision is final;

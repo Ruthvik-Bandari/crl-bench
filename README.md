@@ -43,6 +43,21 @@ The retrieval corpus, indexes and the Anish runbook are in [`docs/RETRIEVAL.md`]
 the decisions are D-017 in [`protocols/decisions.md`](protocols/decisions.md).
 
 ## Reproducibility
+
+### Docker (CPU only, no data, no secrets)
+
+```bash
+docker build -t crl-bench:dev .
+docker run --rm crl-bench:dev                  # crl-bench --help
+docker run --rm crl-bench:dev make verify      # lint, strict types, schema drift, tests (offline)
+```
+
+The image has no Tesseract, no torch and no letter text, and runs as a non-root user. For the dense
+or verifier extras, run `uv sync --locked --extra dense` (or `--extra verify`) in a derived image;
+for OCR, add `tesseract-ocr` with apt. Mount data and runs as volumes
+(`-v "$PWD/data:/app/data" -v "$PWD/runs:/app/runs"`, with `--user "$(id -u)"` if permissions differ).
+Never pass API keys at build time. The datasheet is [`docs/DATASHEET.md`](docs/DATASHEET.md) and the
+model card [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md).
 `make verify` and the citation resolver (`load_catalogs` + `resolve_all`, with a `resolve_text`
 fallback for bare titles, which PR 4 scores model output with) work on a clean clone: they read only committed files (`data/manifests/`,
 `data/catalogs/`, including the eCFR history in `data/catalogs/ecfr/`) and never touch the network.

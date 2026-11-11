@@ -1195,3 +1195,12 @@ resampled independently. A resample in which either stratum is empty or the metr
 difference `n/a`; a stratum with fewer than 2 families prints `undefined`. The report always carries the caveat that this is an
 exposure proxy, not a contamination test, because approved and unapproved letters differ in content. T4 support is scored by
 `score remediation` and is not part of this section. The golden score fixtures were regenerated; their diff is only this section.
+In the 2026-10-05 snapshot no family spans both archives (337 families, 0 in both; computed from the text-free
+`data/manifests/openfda-crl-2026-10-05.jsonl`), so the joint resample equals independent per-archive resamples here; the joint form
+is kept so the definition stays valid if a later snapshot has such a family.
+
+Correction to D-019 item 1 (recorded 2026-11-11): the T4 prompt hashes there predate the 2026-10-29 prompt fixes (commits 9638c80,
+dc9f321, 851aa7d). The current `t4_remediation_closed.v1` is sha256
+`bdd9d3065e580f6ac2b76ebcd5240247eb9c284db60a3f1b7407ae4670b90f8d` and `t4_remediation_rag.v1` is sha256
+`beca236aec4554d06918b553e2cce668e31b42f8c95c9afed716d4333f6bf10f`, as printed in the D-019 item 8 smoke reports. Every run record
+stores the prompt sha it used, so no result depends on the stale values.

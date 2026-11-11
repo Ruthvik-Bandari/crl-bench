@@ -1204,3 +1204,11 @@ dc9f321, 851aa7d). The current `t4_remediation_closed.v1` is sha256
 `bdd9d3065e580f6ac2b76ebcd5240247eb9c284db60a3f1b7407ae4670b90f8d` and `t4_remediation_rag.v1` is sha256
 `beca236aec4554d06918b553e2cce668e31b42f8c95c9afed716d4333f6bf10f`, as printed in the D-019 item 8 smoke reports. Every run record
 stores the prompt sha it used, so no result depends on the stale values.
+
+### D-021 · 2026-11-11 · adopted: Second open-weight model
+Added before the gold freeze and before any evaluation result was seen. The second model is `mistralai/Mistral-Small-24B-Instruct-2501`
+(alias `vllm-mistral-small-24b`, pinned to Hugging Face commit `9527884be6e5616bdd54de542f9ae13384489724`): a different model family
+from Qwen2.5, Apache-2.0, not gated, bf16 on one Explorer H200 and $0. It uses the same protocol parameters as `vllm-qwen2.5-14b`
+(temperature 0.7, seed 0, D-015 item 3; 32k context; the same task token caps) and is served the same way (docs/HPC.md). It enters a
+matrix only after its own dev smoke (`smoke-dev`, `smoke-dev-t4` with `--models vllm-mistral-small-24b`) shows JSON-schema decoding
+works and format failures are below 5% (M3). A hosted model stays optional: it needs explicit approval and counts against the $250 cap.

@@ -219,6 +219,28 @@ ids, not run item ids.)
 Full open-weight runs on the university cluster use vLLM through SLURM:
 [`docs/HPC.md`](docs/HPC.md) and `scripts/slurm/vllm_serve_and_run.sbatch`.
 
+## Demo
+
+Replay one letter's cached pipeline outputs: each deficiency with its quote and page/offset, its
+category, and its remediation plan, every citation resolved to its guidance `doc#section` (with the
+chunk text when `data/corpus` exists locally, else "text not available locally"). Read-only: no
+model call, no network. Only dev letters are shown; any other letter is refused until the git tag
+`gold-v1` exists.
+
+```bash
+# markdown to stdout, or a self-contained HTML page (inline CSS, all text escaped)
+uv run crl-bench demo show <letter_id> --model vllm-qwen2.5-14b
+uv run crl-bench demo show <letter_id> --model vllm-qwen2.5-14b --html --out demo.html
+# defaults: --matrix smoke-dev --matrix smoke-dev-t4, --condition retrieval, --trial 0
+
+# thin read-only API on 127.0.0.1 (optional extra): /health, /letters, /letters/{id}, /letters/{id}/view
+uv run --extra api crl-bench demo serve --port 8765 --model vllm-qwen2.5-14b
+curl -s localhost:8765/letters
+```
+
+Point `--runs-dir`, `--manifest-dir`, `--interim-dir`, `--corpus-dir` and `--contexts-dir` at another
+checkout's data when the cache lives there. The API has no authentication: keep it local.
+
 ## Layout
 ```
 src/crl_bench/   schemas (source of truth), hashing, CLI; verification/ (claims, MiniCheck, dev set), evaluation/ (scorers, audit)

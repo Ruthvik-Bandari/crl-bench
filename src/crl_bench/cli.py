@@ -60,6 +60,8 @@ from crl_bench.corpus.ocr import (
     update_fingerprint,
 )
 from crl_bench.corpus.text import TextExtractionError, document_text, ocr_page_texts
+from crl_bench.demo import DEFAULT_MATRICES, DemoError, DemoSettings, assemble
+from crl_bench.demo_render import render_html, render_markdown
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
@@ -1343,6 +1345,134 @@ def run_matrix_cmd(
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "run")
+
+
+demo_app = typer.Typer(no_args_is_help=True, help="Replay one letter's cached pipeline outputs.")
+app.add_typer(demo_app, name="demo")
+
+_DEMO_ERRORS: tuple[type[Exception], ...] = (*_CLI_ERRORS, DemoError)
+_DemoMatrix = Annotated[
+    list[str] | None, typer.Option("--matrix", help="Matrix(es); default smoke-dev, smoke-dev-t4.")
+]
+_DemoModel = Annotated[str | None, typer.Option(help="Model alias (default: the matrix's first).")]
+_DemoVersion = Annotated[str | None, typer.Option(help="Pinned model version (default: cache).")]
+_DemoCondition = Annotated[Condition, typer.Option(help="Condition to show.")]
+_DemoTrial = Annotated[int, typer.Option(help="Trial of the T2/T4 records (T1 is trial 0).")]
+_DemoRuns = Annotated[Path, typer.Option(help="Cache and ledger (read only).")]
+_DemoMatrixPath = Annotated[Path, typer.Option(help="Run matrices.")]
+_DemoModelsPath = Annotated[Path, typer.Option(help="Model aliases.")]
+_DemoInterim = Annotated[Path, typer.Option(help="Letter text; absent: no page or offset.")]
+_DemoCorpus = Annotated[Path, typer.Option(help="Chunk text; absent: citation text unavailable.")]
+_DemoContexts = Annotated[Path, typer.Option(help="Frozen retrieval contexts.")]
+_DemoExport = Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")]
+
+
+def _demo_settings(
+    matrix: list[str] | None, model: str | None, model_version: str | None,
+    condition: Condition, trial: int, runs_dir: Path, matrix_path: Path, models_path: Path,
+    manifest_dir: Path, interim_dir: Path, corpus_dir: Path, contexts_dir: Path, export: str,
+) -> DemoSettings:  # fmt: skip
+    return DemoSettings(
+        runs_dir=runs_dir, matrix_path=matrix_path, models_path=models_path,
+        manifest_dir=manifest_dir, interim_dir=interim_dir, corpus_dir=corpus_dir,
+        contexts_dir=contexts_dir, export=export, matrices=tuple(matrix or DEFAULT_MATRICES),
+        model=model, model_version=model_version, condition=condition, trial=trial,
+    )  # fmt: skip
+
+
+@demo_app.command("show")
+def demo_show(
+    letter_id: Annotated[str, typer.Argument(help="A dev letter id.")],
+    matrix: _DemoMatrix = None,
+    model: _DemoModel = None,
+    model_version: _DemoVersion = None,
+    condition: _DemoCondition = Condition.RETRIEVAL,
+    trial: _DemoTrial = 0,
+    out: Annotated[Path | None, typer.Option(help="Write here instead of stdout.")] = None,
+    html: Annotated[
+        bool, typer.Option("--html", help="Self-contained HTML, not markdown.")
+    ] = False,
+    runs_dir: _DemoRuns = Path("runs"),
+    matrix_path: _DemoMatrixPath = Path("configs/runs.yaml"),
+    models_path: _DemoModelsPath = Path("configs/models.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: _DemoInterim = Path("data/interim"),
+    corpus_dir: _DemoCorpus = Path("data/corpus"),
+    contexts_dir: _DemoContexts = Path("data/contexts"),
+    export: _DemoExport = DEFAULT_EXPORT,
+) -> None:
+    """Show one dev letter: deficiencies, categories, and plans with cited guidance (0 calls).
+
+    Reads the run cache only. A letter outside the dev split is refused until `gold-v1` exists.
+    """
+    try:
+        s = _demo_settings(
+            matrix,
+            model,
+            model_version,
+            condition,
+            trial,
+            runs_dir,
+            matrix_path,
+            models_path,
+            manifest_dir,
+            interim_dir,
+            corpus_dir,
+            contexts_dir,
+            export,
+        )
+        report = assemble(letter_id, s)
+    except _DEMO_ERRORS as exc:
+        _fail(exc, "demo show")
+    text = render_html(report) if html else render_markdown(report)
+    if out is None:
+        typer.echo(text, nl=False)
+    else:
+        atomic_write_text(out, text)
+        typer.echo(f"wrote {out}")
+
+
+@demo_app.command("serve")
+def demo_serve(
+    port: Annotated[int, typer.Option(help="Port.")] = 8765,
+    host: Annotated[str, typer.Option(help="Bind address (no auth: keep it local).")] = "127.0.0.1",
+    matrix: _DemoMatrix = None,
+    model: _DemoModel = None,
+    model_version: _DemoVersion = None,
+    condition: _DemoCondition = Condition.RETRIEVAL,
+    trial: _DemoTrial = 0,
+    runs_dir: _DemoRuns = Path("runs"),
+    matrix_path: _DemoMatrixPath = Path("configs/runs.yaml"),
+    models_path: _DemoModelsPath = Path("configs/models.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: _DemoInterim = Path("data/interim"),
+    corpus_dir: _DemoCorpus = Path("data/corpus"),
+    contexts_dir: _DemoContexts = Path("data/contexts"),
+    export: _DemoExport = DEFAULT_EXPORT,
+) -> None:
+    """Serve the read-only demo API (needs the `api` extra: `uv run --extra api ...`)."""
+    try:
+        import uvicorn
+
+        from crl_bench.api import create_app
+    except ImportError as exc:
+        _fail(exc, "demo serve needs the api extra (`uv run --extra api crl-bench demo serve`)")
+    s = _demo_settings(
+        matrix,
+        model,
+        model_version,
+        condition,
+        trial,
+        runs_dir,
+        matrix_path,
+        models_path,
+        manifest_dir,
+        interim_dir,
+        corpus_dir,
+        contexts_dir,
+        export,
+    )
+    uvicorn.run(create_app(s), host=host, port=port, log_level="info")
 
 
 _VERIFY_ERRORS: tuple[type[Exception], ...] = (

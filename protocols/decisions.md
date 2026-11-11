@@ -1220,3 +1220,11 @@ through the Claude Code CLI in headless mode (`claude -p --model <pinned model i
 tools) on the user's subscription, at no API cost. It would be reported separately, never pooled with the headline models, because
 the CLI exposes no temperature or seed (trials are not comparable to temperature 0.7, seed 0) and the served model can change under
 the same id. It needs a provider adapter and its own dev smoke first; until then it is not part of any matrix.
+
+### D-022 · 2026-11-11 · adopted: Pilot round uses 5 development letters
+The pilot round (codebook section 6 item 1, which names the 3 gold-template letters) uses the 5 development letters in the pilot
+task file sent to both annotators on 2026-10-29: `crl-bla761427-20251212`, `crl-bla761451-20251010`, `crl-nda210605-20180517`,
+`crl-nda214581-20210212`, `crl-nda215029-20240711` (two of them are gold-template letters). All five are development-family letters,
+so as before the pilot labels are not blind and never count in test-set numbers (D-015 item 10). Pilot kappa (target at least 0.5)
+is computed on these five. A1's pilot labels may be reused as dev gold for these letters (`annotation/gold/dev.jsonl`). Rule changes
+from the pilot discussion still go into the codebook with a version bump.

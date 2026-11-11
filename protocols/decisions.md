@@ -1195,7 +1195,8 @@ resampled independently. A resample in which either stratum is empty or the metr
 difference `n/a`; a stratum with fewer than 2 families prints `undefined`. The report always carries the caveat that this is an
 exposure proxy, not a contamination test, because approved and unapproved letters differ in content. T4 support is scored by
 `score remediation` and is not part of this section. The golden score fixtures were regenerated; their diff is only this section.
-In the 2026-10-05 snapshot no family spans both archives (337 families, 0 in both; computed from the text-free
+In the 2026-10-05 snapshot no family spans both archives (335 families of the 448 included letters, 337 counting the 10 excluded
+records; 0 in both either way; computed from the text-free
 `data/manifests/openfda-crl-2026-10-05.jsonl`), so the joint resample equals independent per-archive resamples here; the joint form
 is kept so the definition stays valid if a later snapshot has such a family.
 

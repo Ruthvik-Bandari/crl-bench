@@ -900,6 +900,8 @@ def _override_models(m: RunMatrix, models: str | None) -> RunMatrix:
     if models is None:
         return m
     aliases = [a.strip() for a in models.split(",") if a.strip()]
+    if not aliases:
+        raise MatrixError("--models lists no model alias")
     if dupes := sorted({a for a in aliases if aliases.count(a) > 1}):
         raise MatrixError(f"--models lists {dupes} more than once")
     return m.model_copy(update={"models": aliases})

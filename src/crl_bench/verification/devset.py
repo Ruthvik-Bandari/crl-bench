@@ -315,6 +315,10 @@ def balanced_accuracy(units: Sequence[Scored], tau: float) -> float | None:
     return (tp / (tp + fn) + tn / (tn + fp)) / 2
 
 
+def _tie_key(t: float, b: float) -> tuple[float, float, float]:
+    return (b, -round(abs(t - 0.5), 10), -t)
+
+
 def fit_tau(units: Sequence[Scored], step: float) -> tuple[float, float]:
     """(tau*, BAcc at tau*). Ties: nearest 0.5, then the lower tau."""
     best: tuple[float, float] | None = None
@@ -324,7 +328,8 @@ def fit_tau(units: Sequence[Scored], step: float) -> tuple[float, float]:
             b = round(b, 12)
         if b is None:
             raise DevsetError("both supported and not_supported labels are needed to fit tau")
-        if best is None or (b, -abs(t - 0.5), -t) > (best[1], -abs(best[0] - 0.5), -best[0]):
+        # round the distance: on the 0.01 grid 0.41 and 0.59 differ in the last float bits
+        if best is None or _tie_key(t, b) > _tie_key(best[0], best[1]):
             best = (t, b)
     if best is None:
         raise DevsetError("empty threshold grid")

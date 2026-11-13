@@ -1117,7 +1117,7 @@ only: D-017 item 8 already implements §3.7's definition.
    action with at least one in-context citation, unit id `<cache_key>:a<i>:c<j>`; at most 2 claims per (condition, item) (the plan says
    "per item"; this reading is ruled and earlier draws count toward the cap on extension); strata condition x basis by largest
    remainder; seeded (20261012); 200 units for `v1`; fewer is labelled `v1-smoke` and the manifest records the shortfall; a second draw
-   refuses and `--extend-to` appends (refused once a lock exists or R1 has typed labels). Ruthvik labels all units; Anish labels a seeded
+   refuses and `--extend-to` appends (refused once a lock exists or R1 or R2 has typed labels; R2 added in the PR 8 review, 2026-11-13). Ruthvik labels all units; Anish labels a seeded
    20% overlap, **only after returning his A2 export** (a procedural gate stated in the protocol, not enforced in code). Raters see
    opaque per-rater ids `U001…` from a shuffle salted with a git-ignored secret (`annotation/verifier/salt-<devset>.txt`; its sha256 is
    committed in the manifest), never a unit id, cache key, stratum, model, condition, trial, basis or score; no verifier score is

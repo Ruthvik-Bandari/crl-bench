@@ -246,9 +246,10 @@ def run_sample(
     old = load_manifest(path)
     if lock_path(manifest_dir, label).exists():
         raise DevsetError("a threshold lock exists for this dev set: it can no longer be extended")
-    r1 = sheet_path(annotation_dir, label, "R1")
-    if r1.exists() and any(lab for lab, _ in read_sheet(r1).values()):
-        raise DevsetError("R1 has typed labels: extending would shift the opaque ids")
+    for rater in ("R1", "R2"):
+        sheet = sheet_path(annotation_dir, label, rater)
+        if sheet.exists() and any(lab for lab, _ in read_sheet(sheet).values()):
+            raise DevsetError(f"{rater} has typed labels: extending would shift the opaque ids")
     if (old.matrix, old.model, old.seed) != (src.m.name, src.model, seed):
         raise DevsetError("--extend-to needs the same matrix, model and seed as the draw")
     more = draw(cands, extend_to, seed, taken=old.units)

@@ -770,3 +770,19 @@ def test_contexts_models_override_refuses_duplicates_and_unknown_aliases(tmp_pat
     res = _contexts(tmp_path / "unknown", "--models", "no-such-alias")
     assert res.exit_code == 1
     assert "unknown model aliases ['no-such-alias']" in res.output
+
+
+def test_an_empty_models_override_is_refused_by_contexts_and_run(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--models", " , ")
+    assert res.exit_code == 1
+    assert "lists no model alias" in res.output
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    res = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "smoke-dev", "--dry-run", "--models", " , ",
+         "--manifest-dir", str(_manifests(run_dir)), "--export", EXPORT,
+         "--runs-dir", str(run_dir / "runs")],
+    )  # fmt: skip
+    assert res.exit_code == 1
+    assert "lists no model alias" in res.output

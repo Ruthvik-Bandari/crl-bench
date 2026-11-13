@@ -27,13 +27,14 @@ university cluster; no hosted model is configured.
 | Alias | Model | Pin | Context |
 |---|---|---|---|
 | `vllm-qwen2.5-14b` | Qwen/Qwen2.5-14B-Instruct, bf16, vLLM | HF revision `cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8` | 32,768 |
+| `vllm-mistral-small-24b` | mistralai/Mistral-Small-24B-Instruct-2501, bf16, vLLM (D-021) | HF revision `9527884be6e5616bdd54de542f9ae13384489724` | 32,768 |
 | `ollama-crl-qwen2.5-14b-16k` | qwen2.5:14b, derived Modelfile (16k) | Ollama digest `dce32098f420` (README) | 16,384 |
 | `ollama-crl-qwen2.5-14b-32k` | same, 32k | Ollama digest, probed at run time | 32,768 |
 | `ollama-qwen2.5-14b`, `ollama-llama3.1-8b` | qwen2.5:14b, llama3.1:8b | Ollama digest, probed at run time | model default |
 
 Sampling: temperature 0.7, seed 0; effective seed is seed plus trial id; 3 trials per item
 (`configs/models.yaml`, `configs/runs.yaml`). A model version must be pinned before any call; the
-version string is stored on every record. Which aliases enter the final matrix: `TBD after full runs`.
+version string is stored on every record. The headline matrix is open-weight only: `vllm-qwen2.5-14b` and `vllm-mistral-small-24b` (D-021, amended). Mistral enters it only after its own dev smoke passes (JSON-schema decoding works, format failures below 5%); that smoke has not run yet.
 
 **Retrieval stack** (`configs/retrieval.yaml`; D-017).
 
@@ -62,7 +63,7 @@ audit: `TBD after full runs` (a provisional 0.5 is used until the lock exists, `
 | Oracle | Retrieval's list with gold-target chunks inserted, matched on passage count, budget and ordering (D-005, D-017 item 8) |
 
 **Version, license, contact.** Code `0.1.0`, Apache-2.0 (`pyproject.toml`, `LICENSE`). Third-party
-models keep their own licenses (Qwen2.5-14B-Instruct, BGE-M3, MiniCheck: check each). Questions: the
+models keep their own licenses (Qwen2.5-14B-Instruct, Mistral-Small-24B-Instruct-2501 (Apache-2.0), BGE-M3, MiniCheck: check each). Questions: the
 repository's issues. Authors: Ruthvik Nath Bandari, Anish Indurthy.
 
 ## 2. Intended use

@@ -126,6 +126,20 @@ def furniture_spans(text: str) -> list[tuple[int, int]]:
     return sorted(set(spans))
 
 
+def furniture_edge(
+    text: str, start: int, end: int, furniture: list[tuple[int, int]]
+) -> tuple[str, int] | None:
+    """``("starts" | "ends", offset)`` when the span's first or last non-space character lies on a
+    page furniture line, else None."""
+    body = text[start:end]
+    first = start + (len(body) - len(body.lstrip()))
+    last = end - 1 - (len(body) - len(body.rstrip()))
+    for pos, edge in ((first, "starts"), (last, "ends")):
+        if any(a <= pos < b for a, b in furniture):
+            return edge, pos
+    return None
+
+
 def _is_heading(body: str) -> str | None:
     """The heading text when ``body`` is a heading line; ``disc:`` prefix marks a discipline."""
     key = body.rstrip(":").strip().lower()

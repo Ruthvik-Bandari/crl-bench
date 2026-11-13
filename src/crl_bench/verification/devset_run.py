@@ -93,6 +93,7 @@ class Source:
     family_of: Mapping[str, str]
     records: list[tuple[str, str, str, RunRecord]]  # (cache_key, condition, item_id, record)
     schemas: Mapping[str, Mapping[Task, str]]  # output_schemas(cfgs): the current T1/T4 schemas
+    cfgs: Mapping[str, ModelConfig] | None = None  # current model params; None: not checked
 
 
 def load_source(
@@ -150,7 +151,9 @@ def load_source(
     rows_ = [LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()]
     family_of = {r.letter_id: r.family_id for r in rows_}
     schemas = output_schemas(cfgs)
-    return Source(m, model, resolved, store, contexts, version, t1.sha256, family_of, rows, schemas)
+    return Source(
+        m, model, resolved, store, contexts, version, t1.sha256, family_of, rows, schemas, cfgs
+    )
 
 
 def _plan_of(rec: RunRecord) -> RemediationOutput | None:
@@ -246,9 +249,10 @@ def run_sample(
     old = load_manifest(path)
     if lock_path(manifest_dir, label).exists():
         raise DevsetError("a threshold lock exists for this dev set: it can no longer be extended")
-    r1 = sheet_path(annotation_dir, label, "R1")
-    if r1.exists() and any(lab for lab, _ in read_sheet(r1).values()):
-        raise DevsetError("R1 has typed labels: extending would shift the opaque ids")
+    for rater in ("R1", "R2"):
+        sheet = sheet_path(annotation_dir, label, rater)
+        if sheet.exists() and any(lab for lab, _ in read_sheet(sheet).values()):
+            raise DevsetError(f"{rater} has typed labels: extending would shift the opaque ids")
     if (old.matrix, old.model, old.seed) != (src.m.name, src.model, seed):
         raise DevsetError("--extend-to needs the same matrix, model and seed as the draw")
     more = draw(cands, extend_to, seed, taken=old.units)
@@ -306,7 +310,7 @@ def render_packet(
     order = [(o, uid) for o, uid in opaque.items() if uid in wanted]
     inputs = _t4_inputs(
         src.m, src.model, src.version, src.resolved.letter_ids, src.resolved.golds,
-        src.store, src.t1_sha, None, src.schemas,
+        src.store, src.t1_sha, None, src.schemas, src.cfgs,
     )  # fmt: skip
     lines = [f"# Verifier labelling packet, rater {rater}", "", f"{len(order)} units.", ""]
     for shown, uid in order:

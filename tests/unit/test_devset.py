@@ -137,6 +137,12 @@ def test_equidistant_ties_take_the_lower_tau() -> None:
     assert ds.fit_tau(units, 0.2)[0] == 0.4
 
 
+def test_equidistant_ties_take_the_lower_tau_on_the_0_01_grid() -> None:
+    units = [_s("a", 0.415, "supported"), _s("b", 0.9, "supported"),
+             _s("c", 0.585, "not_supported"), _s("d", 0.1, "not_supported")]  # fmt: skip
+    assert ds.fit_tau(units, 0.01) == (0.41, 0.75)
+
+
 def test_one_class_only_refuses() -> None:
     with pytest.raises(ds.DevsetError, match="both supported and not_supported"):
         ds.fit_tau([_s("a", 0.9, "supported"), _s("b", 0.8, "supported")], 0.1)
@@ -524,6 +530,18 @@ def test_extend_refuses_after_a_lock_or_typed_labels_and_v1_needs_200(
     ds.lock_path(world["man_dir"], "v1-smoke").unlink()
     _label_all(world, man, ["supported", "not_supported"])
     with pytest.raises(ds.DevsetError, match="shift the opaque ids"):
+        dr.run_sample(world["src"], n=2, extend_to=3, devset="v1-smoke", **kw)
+
+
+def test_extend_refuses_when_only_r2_has_typed_labels(world: dict[str, Any]) -> None:
+    man = _draw(world)
+    kw: dict[str, Any] = {"manifest_dir": world["man_dir"], "export": EXPORT,
+                          "annotation_dir": world["ann"]}  # fmt: skip
+    r2 = ds.sheet_path(world["ann"], "v1-smoke", "R2")
+    r2.parent.mkdir(parents=True, exist_ok=True)
+    r2.write_text("unit_id,label,rule\nU001,supported,\n")
+    del man
+    with pytest.raises(ds.DevsetError, match="R2 has typed labels"):
         dr.run_sample(world["src"], n=2, extend_to=3, devset="v1-smoke", **kw)
 
 

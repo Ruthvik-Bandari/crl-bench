@@ -183,6 +183,16 @@ citations) index into.
   `extractor_version` and invalidates annotations keyed on old offsets.
 - The text-free manifest `data/manifests/extraction-<export>.jsonl` and
   `reports/extraction-quality.md` are committed; `data/interim/letters/` is not.
+- **Note 2026-11-13 (review of PR #2): two known limitations, extraction left frozen.**
+  (1) The 2026-10-29 `MARKER_RE` change was not accompanied by an `EXTRACTOR_VERSION` bump
+  (`letters-2` / `pages-1` kept). Re-checked on all 3,417 cached pages and 448 letters: 0
+  `fully_redacted` flags and 0 `text_sha256` differ, so the frozen extraction stands; a fresh clone
+  rebuilds the page cache with current code. A future extractor change must bump the version.
+  (2) Wrapped statute cites (a newline or extra space between a cite and `(b)(4)`, e.g.
+  `314.125 \n(b)(2)`) are counted as redactions. Measured effect of a guarded fix: 1 of 448
+  letters (`crl-nda022377-20090515`, b4 count 5 vs 4), no text change. Left as is to keep the
+  frozen manifest; redaction counts are approximate. Documented by an xfail test. Related:
+  Unicode spaces inside a marker are now matched (no effect on the real export).
 
 ### D-014 · 2026-10-10 · adopted: Regulatory catalogs, citation resolver and letter reference inventory
 The resolver (`crl_bench.references.resolve`) is the benchmark's citation guardrail; D-003 statuses
@@ -324,6 +334,11 @@ sections), which seeds the retrieval corpus in the next PR.
   against 2016-11-29); no status, target or span changed and the totals are as before (2,895
   references: 2,587 resolved, 27 ambiguous, 281 unresolved, 0 `verified_invalid`). The meta's
   `extraction_meta_sha256` follows the recomputed D-013 extraction manifest.
+- Remediation (2026-11-13, PR 3 review round 2). The quantity guard's unit list was too short
+  (`ng`, `ppm`, `ppb`, `\u00b0C`, `IU`, ... let "600.0 ng/mL" after a CFR cite become a continuation and
+  `verified_invalid`); it now covers common mass, volume, concentration, temperature, time and
+  count units. A CFR paragraph cite dated after the catalog freeze keeps "; paragraph not
+  checked".
 
 ### D-015 · 2026-10-10 · adopted: Model layer, local open-weight dev and pilot, run semantics
 Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's review.
@@ -388,7 +403,9 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    for the reviewer). Automated flags help the audit: `copied_from_input` (the string occurs in
    the deficiency text) and `code_title_mismatch` (a "CODE: title" string whose title has
    difflib similarity < 0.5 to the catalog title); `post_dated` is not checkable because the ICH
-   catalog has no dates. Scoring uses `resolve_all`, with `resolve_text` for bare titles.
+   catalog has no dates. The audit sheet has a `citation` column (the matched text) and labels
+   merge on (item, raw, kind, citation, occurrence), so a changed status never moves a label
+   (2026-11-13). Scoring uses `resolve_all`, with `resolve_text` for bare titles.
 3. **RQ4 sampling rule.** Repeated trials are independent samples at temperature 0.7: the
    effective seed is `seed + trial_id`, recorded in the run key and sent with every request, so
    trials are reproducible yet distinct. The runner fails fast (`TrialConfigError`) when
@@ -407,7 +424,8 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    mode, `SCHEMA_HEADING` and `REPAIR_INSTRUCTION`, so changing the schema or the runner's
    wording never reuses an old answer). Each record also carries, outside the key,
    `model_digest_full`, `server_version` (Ollama `/api/version`, vLLM `/version`) and `code_sha`
-   (`git rev-parse HEAD` at run start). A
+   (`git rev-parse HEAD` at run start; HPC jobs rsync without `.git`, so the sbatch exports
+   `CRL_BENCH_CODE_SHA`, which wins when it is a full sha; 2026-11-13). A
    record is never overwritten. `ok`, `format_failure` and `refusal` records are cached; an
    `error` (provider failure, cache conflict, ledger write failure, context overflow) is returned
    uncached and retried on resume. The ledger (`runs/ledger/`, one file per writer) gets a line for
@@ -445,6 +463,9 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    overflow rule, and is recorded in the run key's params, so a different output budget is a
    different cache entry. The 16k entry now states its budgets (`{T1: 4096, T2: 1024}`); its
    pilot was re-run under the key format that includes `output_schema_sha256` (item 5).
+   (2026-11-13, review of PR 7: the matrix plan, the report and the T1 trial-0 selection now also
+   match the model's key params (temperature, seed + trial, effective `max_tokens`), so a changed
+   value makes the old records stale and the runner re-runs them instead of reusing them.)
 8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it; it restates the T1
    prompt, so annotators and the model segment the same way).**
    - A deficiency is one item as FDA presents it, usually a numbered or headed item. One numbered
@@ -526,6 +547,9 @@ PR 5 (annotation). Items 1 to 9 are the sample, split and freeze rules; "Scoring
    sorted (letter_id, text_sha256) pairs, and refuses if the meta no longer pins the manifest.
    The manifest hash in the letters manifest is of the RAW openFDA text and is never compared
    (D-013).
+   Note 2026-11-13: the freeze also re-applies the importer's structural rules to every gold file
+   (deficiencies in letter order, no overlap, no span edge on page furniture), because the
+   adjudicated file is hand-edited and gold item ids follow file position.
    Remediation: the D-013 recount changed one `openfda_redactions` value (no `text_sha256`), so
    `split-2026-10-05.json` was rewritten with `gold split --force` at the same seed and fraction;
    only `inputs_sha256.extraction_manifest` changed (every letter keeps its split).
@@ -871,6 +895,16 @@ The runbook is `docs/RETRIEVAL.md`.
   ("the quote is empty after removing furniture and redactions") instead of searching an empty
   query. This matches the other refusals (too few eligible hits, an undated letter): no bundle is
   produced and the item has to be excluded upstream, not silently given arbitrary passages.
+  Update 2026-11-13 (PR 6 review round 2): the test is `is_searchable` (BM25's tokenizer yields
+  no token), so punctuation-only, dash-only, zero-width and stopword-only quotes are refused too
+  (message "no searchable text"; the PR 7 contexts builder skips such items with the same reason
+  text instead of the older "the quote is empty ..."). `retrieval eval` marks such a query `unsearchable`: never eligible,
+  so never an M1 hit or recall/MRR hit; an M1 letter left with none is a miss that says so.
+- Strict PIT (2026-11-13): `strict_guidance` also excludes guidance whose `version` is not a date
+  (the corpus's `fdag-newrevisedwithdrawn-guidances-2014` is "undated"); default (R2) is unchanged.
+- `ContextBundle.retriever` (2026-11-13) records `Retriever.name` (`hybrid` for the D-017 item 8
+  RETRIEVAL condition). It is not in `config_sha256`, so run keys are unchanged; bundles frozen
+  before it read back with `retriever = None`. Nothing yet enforces that RETRIEVAL used hybrid.
 
 
 ### D-018 · 2026-10-11 · adopted: Full runs: run matrices, condition contexts, resumable executor, score wiring, baselines, golden fixture
@@ -934,8 +968,8 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    different bytes refuse ("delete the meta to re-freeze deliberately"). `read_bundles` refuses a bundle whose corpus version or config
    sha disagrees with its meta. A `#d` file is used only when its `items_source` matches in full: this model's T1 cache at this model version under this T1 prompt (a new T1 prompt, C10,
    makes the old file unusable), and a bundle built from another quote than the current one reads as "no bundle: quote changed" in the planner,
-   the offline report and gold-free (the scorer counts it stale, as above). The executor refuses when the frozen `#d` ids differ from the current T1
-   trial-0 deficiencies. `retrieval contexts` derives the `#d` items from the T1 records that match the letter text, as the planner does.
+   the offline report and gold-free (the scorer counts it stale, as above). The executor refuses when the frozen `#d` ids (plus the items the
+   contexts meta lists as skipped, 2026-11-13) differ from the current T1 trial-0 deficiencies. `retrieval contexts` derives the `#d` items from the T1 records that match the letter text, as the planner does.
    The committed smoke-dev `#d` meta was deliberately re-frozen in the final fix wave to this `items_source` format (the bundles file is byte-identical,
    sha256 `46ec8762...`; the smoke report was re-rendered offline and only its provenance line changed). `context_item` recomputes `input_sha256`
    and refuses a bundle whose hash differs, and it adds `index_view_version` (checked against the code's `INDEX_VIEW_VERSION`) to the run
@@ -1117,7 +1151,7 @@ only: D-017 item 8 already implements §3.7's definition.
    action with at least one in-context citation, unit id `<cache_key>:a<i>:c<j>`; at most 2 claims per (condition, item) (the plan says
    "per item"; this reading is ruled and earlier draws count toward the cap on extension); strata condition x basis by largest
    remainder; seeded (20261012); 200 units for `v1`; fewer is labelled `v1-smoke` and the manifest records the shortfall; a second draw
-   refuses and `--extend-to` appends (refused once a lock exists or R1 has typed labels). Ruthvik labels all units; Anish labels a seeded
+   refuses and `--extend-to` appends (refused once a lock exists or R1 or R2 has typed labels; R2 added in the PR 8 review, 2026-11-13). Ruthvik labels all units; Anish labels a seeded
    20% overlap, **only after returning his A2 export** (a procedural gate stated in the protocol, not enforced in code). Raters see
    opaque per-rater ids `U001…` from a shuffle salted with a git-ignored secret (`annotation/verifier/salt-<devset>.txt`; its sha256 is
    committed in the manifest), never a unit id, cache key, stratum, model, condition, trial, basis or score; no verifier score is

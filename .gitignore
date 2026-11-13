@@ -26,6 +26,8 @@ data/*
 data/gold/*
 !data/gold/README.md
 /runs/
+# Stray root-level Label Studio task/export files (carry letter text)
+/*.json
 cache/
 indexes/
 *.pdf

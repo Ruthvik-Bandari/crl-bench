@@ -73,7 +73,7 @@ crl-bench verify threshold --devset v1                   # fits tau*, writes the
   unlocks a test run.
 - Ruthvik labels all units; Anish labels the 20% overlap, only after returning his A2 export. Both label before any dev score is shown.
 - `verify threshold` refuses unless R1 is complete and every unit has a verifier score. τ\* maximises balanced accuracy over
-  0.01…0.99 (ties: nearest 0.5, then the lower; `unclear` excluded). The lock is `ThresholdLock` (`schemas.py`): τ, verifier version and
+  0.01…0.99 (ties: nearest 0.5 by the distance rounded to 10 places, then the lower; `unclear` excluded). The lock is `ThresholdLock` (`schemas.py`): τ, verifier version and
   config sha, the sha256 of the dev-set manifest and of the R1 and R2 sheets, counts, BAcc and CIs, κ.
 - The id shuffle is salted with `annotation/verifier/salt-<devset>.txt` (git-ignored, made once at the draw): **back it up outside
   git**; import and threshold refuse without it.

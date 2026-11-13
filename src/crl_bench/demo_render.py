@@ -7,12 +7,21 @@ formats, so a markdown viewer that passes raw HTML through cannot run it either)
 from __future__ import annotations
 
 import html
+import re
 
 from crl_bench.demo import Citation, DeficiencyView, DemoReport, Location
 
 NO_TEXT = "text not available locally"
 _NO_TEXT_HTML = f"<span class=mut>{NO_TEXT}</span>"
 _EXCERPT = 600
+
+
+# C0 (except tab, newline), DEL and C1 controls: model output must not drive the terminal.
+_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _clean(s: str) -> str:
+    return _CTRL.sub("", s)
 
 
 def _one(s: str) -> str:
@@ -52,7 +61,7 @@ def _header(r: DemoReport) -> list[str]:
 
 
 def _m(s: str) -> str:
-    return html.escape(s, quote=False)
+    return html.escape(_clean(s), quote=False)
 
 
 def render_markdown(r: DemoReport) -> str:
@@ -137,7 +146,7 @@ code{overflow-wrap:anywhere}li{margin:.4rem 0}.note{color:var(--ac)}
 
 
 def _h(s: str) -> str:
-    return html.escape(s, quote=True)
+    return html.escape(_clean(s), quote=True)
 
 
 def _html_cites(cites: list[Citation]) -> str:

@@ -206,6 +206,9 @@ def build_letters(raw_records: Sequence[Mapping[str, Any]]) -> list[Letter]:
         file_name = str(raw.get("file_name") or "").strip() or "unnamed"
         text = raw.get("text") or ""
         parts = [split_application_number(a) for a in raw.get("application_number") or []]
+        if any(not base and q for base, q in parts):
+            raise SnapshotError(f"application_number without a base number in {file_name!r}")
+        parts = [(base, q) for base, q in parts if base]  # blank entries carry nothing
         apps = sorted({base for base, _ in parts})
         qualifiers = sorted({q for _, q in parts if q})
         letter_date = parse_letter_date(raw.get("letter_date"), file_name)

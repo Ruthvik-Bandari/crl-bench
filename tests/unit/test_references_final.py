@@ -482,3 +482,10 @@ def test_after_freeze_paragraph_still_not_checked(cat: Catalogs) -> None:
     r = resolve_text("21 CFR 314.50(d)(1)", date(2026, 12, 1), cat)
     assert r.status is S.RESOLVED
     assert r.reason.endswith("paragraph not checked")
+
+
+def test_bare_code_one_verified_revision_resolves(cat: Catalogs) -> None:
+    r = resolve_text("ICH M7", D, cat)  # M7(R1) unverified, M7(R2) verified
+    assert r.status is S.RESOLVED
+    assert r.targets == ["M7(R2)"]
+    assert resolve_text("ICH Q3C", D, cat).status is S.AMBIGUOUS  # R8 and R9 both verified

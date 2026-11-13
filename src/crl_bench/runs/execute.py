@@ -23,13 +23,21 @@ from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.contexts import (
     LoadedContexts,
+    bundle_skips,
     plan_bundle_args,
     usable_bundles,
     usable_metas,
     usable_views,
 )
 from crl_bench.runs.ledger import LedgerEntry
-from crl_bench.runs.matrix import Cell, MatrixPlan, output_schemas, plan_matrix, t1_trial0_records
+from crl_bench.runs.matrix import (
+    UNKNOWN_VERSION,
+    Cell,
+    MatrixPlan,
+    output_schemas,
+    plan_matrix,
+    t1_trial0_records,
+)
 from crl_bench.runs.report import (
     render_run_report,
     report_path,
@@ -173,11 +181,14 @@ def _t2_items(
     t1_sha: str,
     texts: Mapping[str, str] | None,
     schemas: Mapping[str, Mapping[Task, str]],
+    cfgs: Mapping[str, ModelConfig],
 ) -> dict[str, BatchItem]:
     """The closed-book T2 items by id: gold ``#g`` and this model's ``#d``."""
     base = {i.item_id: i for i in gold_items(golds)}
     if "model" in m.t23_inputs:
-        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas)[model]
+        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas, cfgs)[
+            model
+        ]
         base.update({i.item_id: i for i in model_items(list(letters), recs)[0]})
     return base
 
@@ -233,7 +244,8 @@ def execute_matrix(
                 return plan_matrix(
                     mm, letters, store.cache, model_versions={model: version},
                     golds=golds, prompts_dir=prompts_dir,
-                    texts=texts if "T1" in m.tasks else None, schemas=output_schemas(cfgs),
+                    texts=texts if "T1" in m.tasks else None,
+                    schemas=output_schemas(cfgs), cfgs=cfgs,
                     **plan_bundle_args(contexts, {model: version}, t1.sha256),
                 )  # fmt: skip
 
@@ -259,11 +271,16 @@ def execute_matrix(
                 t1.sha256,
                 texts if "T1" in m.tasks else None,
                 output_schemas(cfgs),
+                cfgs,
             )
             for cond in m.conditions:
                 if cond is Condition.CLOSED_BOOK:
                     continue
-                have_d = {i for i in usable.get((model, cond), {}) if "#d" in i}
+                # items with no bundle by design (a fully redacted quote) are not a mismatch
+                skipped = bundle_skips(contexts, {model: version}, t1.sha256)
+                have_d = {i for i in usable.get((model, cond), {}) if "#d" in i} | {
+                    i for i in skipped.get((model, cond), {}) if "#d" in i
+                }
                 now_d = {i for i in base if "#d" in i}
                 if have_d and have_d != now_d:
                     raise ExecuteError(
@@ -307,10 +324,12 @@ def execute_matrix(
             )
             if stopped:
                 break
+    for alias in m.models:  # a budget stop leaves later models unreached: unknown version
+        versions.setdefault(alias, UNKNOWN_VERSION)
     final = plan_matrix(
         m, letters, store.cache, model_versions=versions,
         golds=golds, prompts_dir=prompts_dir, texts=texts if "T1" in m.tasks else None,
-        schemas=output_schemas(cfgs),
+        schemas=output_schemas(cfgs), cfgs=cfgs,
         **plan_bundle_args(contexts, versions, t1.sha256),
     )  # fmt: skip
     notes = ["budget reached: the run stopped before the remaining items"] if stopped else []
@@ -333,7 +352,7 @@ def plan_from_cache(
     (letter text) lets T1 cells check their inputs; without it they are unchecked."""
     return plan_matrix(
         m, letters, store.cache, model_versions=versions, golds=golds, prompts_dir=prompts_dir,
-        texts=texts, schemas=output_schemas(cfgs),
+        texts=texts, schemas=output_schemas(cfgs), cfgs=cfgs,
         **plan_bundle_args(contexts, versions, load_prompt(m.prompts.T1, prompts_dir).sha256),
     )  # fmt: skip
 

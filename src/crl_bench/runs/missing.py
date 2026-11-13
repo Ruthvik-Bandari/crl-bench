@@ -23,6 +23,8 @@ from crl_bench.hashing import cache_key
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.schemas import Condition, RunKey, RunRecord, Task
 
+ParamValue = float | int | str | bool | None
+
 
 @dataclass(frozen=True)
 class ExpectedRun:
@@ -34,9 +36,10 @@ class ExpectedRun:
     model_version: str
     prompt_sha256: str
     input_sha256: str | None = None  # None: input not checked (e.g. letter text unavailable)
-    # key params the record must carry (retrieval conditions: corpus, config, index view); None:
+    # key params the record must carry (model params: temperature, seed, max tokens; retrieval
+    # conditions: corpus, config, index view); None:
     # not checked. Sorted (name, value) pairs, so the run is hashable.
-    params: tuple[tuple[str, str], ...] | None = None
+    params: tuple[tuple[str, ParamValue], ...] | None = None
     output_schema_sha256: str | None = None  # None: schema not checked
 
 

@@ -31,6 +31,7 @@ from crl_bench.hashing import canonical_json, sha256_bytes, sha256_file, sha256_
 from crl_bench.io import atomic_write_text
 from crl_bench.pilot import discover_model_version
 from crl_bench.prompts import load_prompt
+from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.base import ChunkStore, Encoder, Retriever
 from crl_bench.retrieval.context import (
     build_query,
@@ -426,11 +427,12 @@ def generate_contexts(
     model_version: str | None = None,
     encoder_factory: Callable[[RetrievalConfig, str], Encoder] = SentenceTransformerEncoder,
     schemas: Mapping[str, Mapping[Task, str]] | None = None,
+    cfgs: Mapping[str, ModelConfig] | None = None,
 ) -> list[ContextsResult]:
     """Build and freeze the contexts the matrix needs for ``condition``: ``#g`` when it has gold
     inputs, ``#d`` per model when it has model inputs (RETRIEVAL only, C13). ``schemas``
     (``output_schemas(cfgs)``, the CLI passes it) keeps a T1 record of another output schema
-    from feeding ``#d`` items."""
+    from feeding ``#d`` items, and ``cfgs`` one made under other model params."""
     if condition is Condition.CLOSED_BOOK or m.corpus is None:
         raise ContextsError("contexts need a retrieval or oracle condition and a corpus version")
     if condition not in m.conditions:
@@ -506,9 +508,9 @@ def generate_contexts(
                 )
             except (OSError, ExecuteError):
                 texts = None
-            records = t1_trial0_records(cache, m, {alias: version}, t1.sha256, texts, schemas)[
-                alias
-            ]
+            records = t1_trial0_records(
+                cache, m, {alias: version}, t1.sha256, texts, schemas, cfgs
+            )[alias]
             items, _, _ = model_items(resolved.letter_ids, records)
             source = d_items_source(alias, version, t1.sha256)
         if not items:

@@ -38,13 +38,14 @@ from crl_bench.providers.config import ModelConfig
 from crl_bench.retrieval.context import build_query
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.runs.ledger import compute_cost
-from crl_bench.runs.missing import ExpectedRun, missing_runs
+from crl_bench.runs.missing import ExpectedRun, ParamValue, missing_runs
 from crl_bench.runs.runner import (
     _REPO_ROOT,
     _git,
     effective_max_tokens,
     gold_items,
     model_items,
+    model_key_params,
     output_schema_sha256,
 )
 from crl_bench.runs.store import RunStore
@@ -271,8 +272,9 @@ class Cell:
     # sha256 of the item's rendered input; None when it cannot be computed (clean clone, no
     # letter text), and then the cell matches on item, version and prompt only.
     input_sha256: str | None = None
-    # retrieval conditions: the key params a record must carry (from the frozen contexts meta)
-    params: tuple[tuple[str, str], ...] = ()
+    # the key params a record must carry: the model's (temperature, seed, max tokens, trial) and,
+    # for retrieval conditions, the frozen contexts meta's. A changed value reads as absent.
+    params: tuple[tuple[str, ParamValue], ...] = ()
     # the output_schema_sha256 a record must carry (None: not checked), so a changed output
     # schema or json mode reads as absent in the plan, as it already does for the runner's key
     output_schema_sha256: str | None = None
@@ -327,10 +329,12 @@ def t1_trial0_records(
     t1_sha: str,
     texts: Mapping[str, str] | None = None,
     schemas: Mapping[str, Mapping[Task, str]] | None = None,
+    cfgs: Mapping[str, ModelConfig] | None = None,
 ) -> dict[str, dict[tuple[str, int], RunRecord]]:
     """Usable T1 trial-0 records per model; with ``texts``, only those made from the current
     letter text (a record of an older text is stale and does not feed ``#d`` items); with
-    ``schemas`` (``output_schemas(cfgs)``), only those of the model's current T1 output schema."""
+    ``schemas`` (``output_schemas(cfgs)``), only those of the model's current T1 output schema;
+    with ``cfgs``, only those made under the model's current params."""
     out: dict[str, dict[tuple[str, int], RunRecord]] = {a: {} for a in m.models}
     # Several records can share a slot (other letter text); the smallest cache key wins.
     for rec in sorted(cache.iter_records(), key=lambda r: r.cache_key):
@@ -344,6 +348,13 @@ def t1_trial0_records(
             and k.model_version == versions.get(k.model, UNKNOWN_VERSION)
             and k.prompt_sha256 == t1_sha
             and (schemas is None or k.output_schema_sha256 == schemas[k.model][Task.T1_EXTRACTION])
+            and (
+                cfgs is None
+                or all(
+                    k.params.get(n) == v
+                    for n, v in model_key_params(cfgs[k.model], Task.T1_EXTRACTION, 0)
+                )
+            )
             and (
                 texts is None
                 or k.item_id not in texts
@@ -383,6 +394,7 @@ def plan_matrix(
     bundle_queries: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
     bundle_skips: Mapping[tuple[str, Condition], Mapping[str, str]] | None = None,
     schemas: Mapping[str, Mapping[Task, str]],
+    cfgs: Mapping[str, ModelConfig],
 ) -> MatrixPlan:
     """What the matrix would run, and which cells the cache already holds.
 
@@ -391,7 +403,9 @@ def plan_matrix(
     ``input_sha256``. A RETRIEVAL/ORACLE cell without a bundle is skipped. With ``texts`` (letter
     text) T1 cells carry the expected input hash too, so a record made from other inputs reads as
     absent (a new key, never an overwrite). A model with no entry in ``model_versions`` counts as
-    ``unknown``: every cell is absent. ``schemas`` (``output_schemas(cfgs)``) makes a record of
+    ``unknown``: every cell is absent. ``cfgs`` (every matrix model) gives each cell the model
+    params its record must carry (temperature, seed, max tokens), so a changed value reads as
+    absent, as it is a new run key. ``schemas`` (``output_schemas(cfgs)``) makes a record of
     another output schema read as absent (required: every matrix model needs an entry).
     """
     t1 = load_prompt(m.prompts.T1, prompts_dir)
@@ -403,7 +417,12 @@ def plan_matrix(
     missing_schema = sorted(set(m.models) - set(schemas))
     if missing_schema:
         raise MatrixError(f"no output schemas for {missing_schema}")
-    t1_cached = t1_trial0_records(cache, m, versions, t1.sha256, texts, schemas) if want_d else {}
+    missing_cfg = sorted(set(m.models) - set(cfgs))
+    if missing_cfg:
+        raise MatrixError(f"no model config for {missing_cfg}")
+    t1_cached = (
+        t1_trial0_records(cache, m, versions, t1.sha256, texts, schemas, cfgs) if want_d else {}
+    )
     cells: list[Cell] = []
     skipped: list[Skipped] = []
     pending: dict[str, list[str]] = {}
@@ -440,9 +459,14 @@ def plan_matrix(
             need = (bundle_params or {}).get((model, cond), {}).get(item_id, ())
             osc = schemas[model][task]
             for trial in range(m.trials):
+                params = tuple(
+                    sorted(
+                        {**dict(need), **dict(model_key_params(cfgs[model], task, trial))}.items()
+                    )
+                )
                 cells.append(
                     Cell(item_id, task, cond, model, trial, inputs, versions[model],
-                         tpl.sha256, sha, need, osc)
+                         tpl.sha256, sha, params, osc)
                 )  # fmt: skip
 
     gold_in = [(i.item_id, fields_sha256(i.fields)) for i in gold_items(golds)]
@@ -576,6 +600,7 @@ def dry_run(
         prompts_dir=prompts_dir,
         texts=texts,
         schemas=output_schemas(cfgs),
+        cfgs=cfgs,
         **(
             plan_bundle_args(contexts_loader(), versions, t1.sha256)
             if contexts_loader is not None

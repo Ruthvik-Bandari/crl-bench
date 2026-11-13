@@ -445,6 +445,9 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    overflow rule, and is recorded in the run key's params, so a different output budget is a
    different cache entry. The 16k entry now states its budgets (`{T1: 4096, T2: 1024}`); its
    pilot was re-run under the key format that includes `output_schema_sha256` (item 5).
+   (2026-11-13, review of PR 7: the matrix plan, the report and the T1 trial-0 selection now also
+   match the model's key params (temperature, seed + trial, effective `max_tokens`), so a changed
+   value makes the old records stale and the runner re-runs them instead of reusing them.)
 8. **Deficiency unit rule (the PR 5 annotation codebook MUST adopt it; it restates the T1
    prompt, so annotators and the model segment the same way).**
    - A deficiency is one item as FDA presents it, usually a numbered or headed item. One numbered
@@ -934,8 +937,8 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    different bytes refuse ("delete the meta to re-freeze deliberately"). `read_bundles` refuses a bundle whose corpus version or config
    sha disagrees with its meta. A `#d` file is used only when its `items_source` matches in full: this model's T1 cache at this model version under this T1 prompt (a new T1 prompt, C10,
    makes the old file unusable), and a bundle built from another quote than the current one reads as "no bundle: quote changed" in the planner,
-   the offline report and gold-free (the scorer counts it stale, as above). The executor refuses when the frozen `#d` ids differ from the current T1
-   trial-0 deficiencies. `retrieval contexts` derives the `#d` items from the T1 records that match the letter text, as the planner does.
+   the offline report and gold-free (the scorer counts it stale, as above). The executor refuses when the frozen `#d` ids (plus the items the
+   contexts meta lists as skipped, 2026-11-13) differ from the current T1 trial-0 deficiencies. `retrieval contexts` derives the `#d` items from the T1 records that match the letter text, as the planner does.
    The committed smoke-dev `#d` meta was deliberately re-frozen in the final fix wave to this `items_source` format (the bundles file is byte-identical,
    sha256 `46ec8762...`; the smoke report was re-rendered offline and only its provenance line changed). `context_item` recomputes `input_sha256`
    and refuses a bundle whose hash differs, and it adds `index_view_version` (checked against the code's `INDEX_VIEW_VERSION`) to the run

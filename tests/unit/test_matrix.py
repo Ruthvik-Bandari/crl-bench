@@ -269,6 +269,7 @@ def _plan(m: RunMatrix, cache: ResponseCache, **kw: Any) -> matrix_mod.MatrixPla
     kw.setdefault("model_versions", {"m": VERSION})
     kw.setdefault("bundles", {})
     kw.setdefault("schemas", output_schemas({"m": _cfg()}))
+    kw.setdefault("cfgs", {"m": _cfg()})
     return plan_matrix(m, ["D1", "D2"], cache, **kw)
 
 

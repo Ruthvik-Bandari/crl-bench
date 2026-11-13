@@ -1248,6 +1248,11 @@ round (78 letters, about 60-80 h unassisted) does not fit before the 2026-11-30 
    share of suggested deficiencies, requests, categories and references accepted, edited or deleted, and the A1 additions. Because the
    importer computes reference `origin` against the rule-based baseline, references A1 accepted from Claude are reported separately
    from `annotator_added`. The datasheet, model card and report describe the gold as "LLM-assisted (Claude), human-verified".
+   *Note 2026-11-13 (review fixes):* an assisted import has no rule-based baseline, so every reference is `annotator_added`;
+   accepted/edited/deleted are measured against the shown `claude-assist-v1` predictions. `assist-stats` reads those from the
+   assisted tasks file (not the suggestions JSONL) and reports suggestions dropped at merge. Code refuses an assisted export
+   under A2 or for a pilot letter, `assist-merge` writes only under `annotation/assist/`, and an anchor matching more than once
+   drops its suggestion ("ambiguous").
 6. **Consequence for the matrix.** Because Claude shaped the gold, no Claude model is evaluated: the optional exploratory Claude arm
    of D-021 is dropped. The evaluated models (Qwen2.5, Mistral) are from other families; the risk that the gold favours
    LLM-style segmentation remains and is stated as a limitation.

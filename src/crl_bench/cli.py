@@ -1978,14 +1978,29 @@ def annotate_import(
     typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")
 
 
+ASSIST_DIR = Path("annotation/assist")
+
+
+def _require_assist_out(out: Path, tasks: Path) -> None:
+    """Assisted tasks go only under annotation/assist/, never over another task file (D-023)."""
+    if out.resolve() == tasks.resolve():
+        raise AssistError(f"--out must not be --tasks ({tasks})")
+    if not out.resolve().is_relative_to(ASSIST_DIR.resolve()):
+        raise AssistError(f"--out must be under {ASSIST_DIR} (D-023: keep assisted tasks apart)")
+
+
 @annotate_app.command("assist-merge")
 def annotate_assist_merge(
     tasks: Annotated[Path, typer.Option(help="Rule-based tasks JSON (annotate export-tasks).")],
     suggestions: Annotated[Path, typer.Option(help="Claude suggestions JSONL (git-ignored).")],
-    out: Annotated[Path, typer.Option(help="Assisted tasks JSON; must be git-ignored.")],
+    out: Annotated[
+        Path,
+        typer.Option(help="Assisted tasks JSON; must be git-ignored, under annotation/assist/."),
+    ],
 ) -> None:
     """D-023: write tasks whose predictions are Claude's suggestions (A1 only, never A2)."""
     try:
+        _require_assist_out(out, tasks)
         require_ignored_output(out, git_ignored)
         merged, rep = assist_merge(load_tasks(tasks), load_suggestions(suggestions))
         atomic_write_text(out, json.dumps(merged, ensure_ascii=False, indent=1) + "\n")

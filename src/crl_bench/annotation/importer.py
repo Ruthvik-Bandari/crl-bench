@@ -92,6 +92,18 @@ def _norm(s: str) -> str:
     return " ".join(s.split()).casefold()
 
 
+# D-022: the pilot round stays unassisted (D-023 item 4).
+PILOT_LETTERS = frozenset(
+    {
+        "crl-bla761427-20251212",
+        "crl-bla761451-20251010",
+        "crl-nda210605-20180517",
+        "crl-nda214581-20210212",
+        "crl-nda215029-20240711",
+    }
+)
+
+
 def assign_origins(
     finals: list[tuple[str, frozenset[str]]], preds: list[_Pred]
 ) -> tuple[list[ReferenceOrigin], list[str]]:
@@ -219,9 +231,10 @@ def _baseline(
     """The predictions the annotator was shown, rebuilt from our artifacts.
 
     Empty when the export shows no prediction was attached to the task. Fails loudly when it was
-    but the rebuild finds none (the references manifest or the pre-segmenter changed). Claude's
-    assisted predictions (D-023) are never the baseline: origin is always against the rule-based
-    rebuild, so a reference A1 took from Claude is ``annotator_added`` unless the rules had it."""
+    but the rebuild finds none (the references manifest or the pre-segmenter changed). For an
+    assisted task (D-023) the predictions shown were Claude's, so there is no rule-based baseline
+    (empty); a reference A1 took from Claude is ``annotator_added`` here and is reported as
+    accepted by `assist-stats`."""
     letter = canon.letter.letter_id
     data = task["data"]
     mode, version = data.get("presegment_mode"), data.get("presegment_version")
@@ -241,16 +254,17 @@ def _baseline(
             f"tasks were made with pre-segmenter {version}, this code is {PRESEGMENT_VERSION}; "
             "check out the version that exported them",
         )
+    if is_assisted(task):
+        # D-023: the predictions shown were Claude's, not the rules'. No rule-based baseline
+        # applies, so every reference is ``annotator_added``; `assist-stats` measures acceptance
+        # against Claude's suggestions.
+        return []
     shown = bool(task.get("predictions")) or ann.get("parent_prediction") is not None
     if not shown:
         return []
     pred = build_prediction(
         canon.letter.text, silver.get(letter, []), titles, headings=mode == MODE_HEADINGS
     )
-    if pred is None and is_assisted(task):
-        # Assisted task (D-023) on a letter the rule-based pre-segmenter proposes nothing for:
-        # the only predictions shown were Claude's, so there is no rule-based baseline.
-        return []
     if pred is None:
         raise _fail(
             letter,
@@ -527,6 +541,14 @@ def import_export(
         raise AnnotationImportError("malformed Label Studio export: expected a JSON list of tasks")
     if not export:
         raise AnnotationImportError("the Label Studio export is empty ([]): nothing to import")
+    for task in export:
+        lid = _task_letter(task)
+        if is_assisted(task) and (alias == "A2" or lid in PILOT_LETTERS):
+            raise AnnotationImportError(
+                f"letter {lid}: assisted export (D-023) cannot be imported as "
+                f"{'A2' if alias == 'A2' else 'a pilot letter (D-022)'}; "
+                "A2 and the pilot stay unassisted"
+            )
     out: list[GoldLetter] = []
     skipped = 0
     seen: set[str] = set()

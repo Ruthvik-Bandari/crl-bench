@@ -131,10 +131,10 @@ uv run crl-bench annotate assist-merge --tasks annotation/tasks/sample.json \
 # 2. Import annotation/assist/sample-assisted.json into A1's OWN Label Studio project (section 2),
 #    review EVERY suggested span, link, category and reference (accept, edit or delete), add what is
 #    missing, then Export > JSON to annotation/exports/ls-A1.json.
-# 3. Import it like any export (origin is still computed against the rule-based baseline):
+# 3. Import it like any export (an assisted task has no rule-based baseline: references are annotator_added; never as A2 or a pilot letter):
 uv run crl-bench annotate import annotation/exports/ls-A1.json --annotator-alias A1 \
     --out annotation/gold/A1.jsonl
-# 4. Text-free statistics (--gold adds how many annotator_added references were Claude's):
+# 4. Text-free statistics (reads the suggestions from the assisted tasks file; reports drops at merge):
 uv run crl-bench annotate assist-stats --export annotation/exports/ls-A1.json \
     --suggestions annotation/assist/suggestions-v1.jsonl \
     --tasks annotation/assist/sample-assisted.json --gold annotation/gold/A1.jsonl \

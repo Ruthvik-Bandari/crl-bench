@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 import crl_bench.cli as cli
+from crl_bench.annotation import importer
 from crl_bench.annotation.assist import (
     MODEL_ASSIST,
     AssistError,
@@ -19,7 +20,7 @@ from crl_bench.annotation.assist import (
     merge,
 )
 from crl_bench.annotation.assist_stats import compute_stats, render
-from crl_bench.annotation.importer import import_export
+from crl_bench.annotation.importer import AnnotationImportError, import_export
 from crl_bench.annotation.tasks import load_guidance_titles
 from crl_bench.references.resolve import Catalogs, resolve_text
 from tests.unit.test_annotation_import import (
@@ -249,7 +250,7 @@ def assisted(real_catalogs: Catalogs) -> tuple[dict[str, Any], dict[str, Any], C
     return out[0], export, run
 
 
-def test_assisted_export_imports_with_rule_based_origins(
+def test_assisted_export_imports_without_rule_based_origins(
     assisted: tuple[dict[str, Any], dict[str, Any], Callable[..., Any]],
 ) -> None:
     _, export, run = assisted
@@ -257,9 +258,10 @@ def test_assisted_export_imports_with_rule_based_origins(
     assert skipped == 0
     d1, d2, d3 = golds[0].deficiencies
     assert d1.primary_category.value == "product_quality"
+    # No rule-based prediction was shown, so none is "accepted" (assist-stats measures Claude).
     assert [(r.text, r.origin) for r in d1.references] == [
-        ("21 CFR 211.166", "prediction_accepted"),  # the rule-based baseline had it
-        ("21 CFR 211.68", "annotator_added"),  # Claude's suggestion is not the baseline
+        ("21 CFR 211.166", "annotator_added"),
+        ("21 CFR 211.68", "annotator_added"),
     ]
     assert len(d1.fda_requests) == 2
     assert d2.primary_category.value == "regulatory_administrative"
@@ -294,7 +296,7 @@ def test_stats_counts_and_is_text_free(
     assert (c["r_suggested"], c["r_unchanged"], c["r_deleted"], c["r_added"]) == (3, 2, 1, 0)
     assert (c["primary_kept"], c["primary_changed"]) == (1, 1)
     assert (c["ref_accepted"], c["ref_edited"], c["ref_deleted"], c["ref_added"]) == (2, 0, 0, 0)
-    assert (c["annotator_added_claude"], c["annotator_added_total"]) == (1, 1)
+    assert (c["annotator_added_claude"], c["annotator_added_total"]) == (2, 2)
     report = render(stats)
     text = canonical()[A].letter.text
     assert A in report
@@ -312,6 +314,7 @@ def test_cli_merge_requires_ignored_out_and_stats_writes_report(
     tasks_f.write_text(json.dumps([task()]))
     sug_f.write_text(json.dumps(suggestion_row(canonical()[A].letter.text_sha256)) + "\n")
     out = tmp_path / "assist" / "out.json"
+    monkeypatch.setattr(cli, "ASSIST_DIR", tmp_path / "assist")
     runner = CliRunner()
     args = ["annotate", "assist-merge", "--tasks", str(tasks_f), "--suggestions", str(sug_f)]
     monkeypatch.setattr(cli, "git_ignored", lambda _p: False)
@@ -359,3 +362,85 @@ def test_abstain_note_rules_and_prediction() -> None:
         }
     ]
     assert text  # synthetic letter unchanged
+
+
+def test_import_refuses_assisted_export_as_a2_or_pilot(
+    assisted: tuple[dict[str, Any], dict[str, Any], Callable[..., Any]],
+    real_catalogs: Catalogs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, export, _ = assisted
+
+    def imp(alias: Any, exp: dict[str, Any]) -> Any:
+        return import_export(
+            [exp],
+            canonical(),
+            alias,
+            lambda t, on: resolve_text(t, on, real_catalogs),
+            silver(),
+            load_guidance_titles(MANIFESTS),
+        )
+
+    with pytest.raises(AnnotationImportError, match="cannot be imported as A2"):
+        imp("A2", export)
+    monkeypatch.setattr(importer, "PILOT_LETTERS", frozenset({A}))
+    with pytest.raises(AnnotationImportError, match="pilot letter"):
+        imp("A1", export)
+
+
+def test_assist_merge_refuses_task_files_outside_assist_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "git_ignored", lambda _p: True)
+    monkeypatch.setattr(cli, "ASSIST_DIR", tmp_path / "annotation" / "assist")
+    tasks_f, sug_f = tmp_path / "annotation" / "tasks" / "sample.json", tmp_path / "s.jsonl"
+    tasks_f.parent.mkdir(parents=True)
+    tasks_f.write_text(json.dumps([task()]))
+    sug_f.write_text(json.dumps(suggestion_row(canonical()[A].letter.text_sha256)) + "\n")
+    before = tasks_f.read_text()
+    for out in (tasks_f, tasks_f.with_name("double.json")):
+        res = CliRunner().invoke(
+            cli.app,
+            ["annotate", "assist-merge", "--tasks", str(tasks_f), "--suggestions", str(sug_f),
+             "--out", str(out)],
+        )  # fmt: skip
+        assert res.exit_code == 1
+        assert not tasks_f.with_name("double.json").exists()
+    assert tasks_f.read_text() == before
+
+
+@pytest.mark.parametrize(
+    ("over", "reason"),
+    [
+        (bad(1, end_anchor="(b) (4)"), "end_anchor ambiguous"),
+        (bad(1, start_anchor="The "), "start_anchor ambiguous"),
+    ],
+)
+def test_ambiguous_anchor_is_dropped(over: dict[str, Any], reason: str) -> None:
+    located, dropped = locate(canonical()[A].letter.text, sug(**over))
+    assert [(d.index, reason in d.reason) for d in dropped] == [("2", True)]
+    assert len(located) == 2
+
+
+def test_ambiguous_request_is_dropped() -> None:
+    rows = suggestion_row(canonical()[A].letter.text_sha256)["deficiencies"]
+    rows[1]["requests"] = ["(b) (4)"]
+    _, dropped = locate(canonical()[A].letter.text, sug(deficiencies=rows))
+    assert [(d.index, d.reason) for d in dropped] == [("2.1", "request ambiguous in its span")]
+
+
+def test_stats_read_shown_predictions_and_report_drops(
+    assisted: tuple[dict[str, Any], dict[str, Any], Callable[..., Any]],
+) -> None:
+    merged, export, run = assisted
+    golds, _ = run(export)
+    # The suggestions file now holds an extra deficiency that failed at merge: still counted.
+    rows = suggestion_row(canonical()[A].letter.text_sha256)["deficiencies"]
+    rows.append({**rows[2], "start_anchor": "nope"})
+    stats = compute_stats([export], [merged], {A: sug(deficiencies=rows)}, {A: golds[0]})
+    assert stats.dropped == {A: (1, 1)}
+    assert stats.per_letter[A]["d_suggested"] == 3
+    assert "## Suggestions dropped at merge" in render(stats)
+    # A suggestions file that lost a deficiency after the merge is refused, not silently used.
+    with pytest.raises(AssistError, match="changed after the merge"):
+        compute_stats([export], [merged], {A: sug(deficiencies=rows[:2])}, {A: golds[0]})

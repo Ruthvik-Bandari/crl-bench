@@ -126,6 +126,15 @@ def load_suggestions(path: Path) -> dict[str, LetterSuggestions]:
     return out
 
 
+def _count(text: str, needle: str, lo: int, hi: int) -> int:
+    """Occurrences of ``needle`` fully inside ``text[lo:hi]``, overlapping ones included."""
+    n, pos = 0, text.find(needle, lo, hi)
+    while pos >= 0:
+        n += 1
+        pos = text.find(needle, pos + 1, hi)
+    return n
+
+
 def locate(text: str, sug: LetterSuggestions) -> tuple[list[Located], list[Dropped]]:
     """Locate a letter's suggestions in ``text``; unusable ones are dropped with a reason."""
     kept: list[Located] = []
@@ -145,16 +154,28 @@ def locate(text: str, sug: LetterSuggestions) -> tuple[list[Located], list[Dropp
         except ValidationError as exc:
             dropped.append(Dropped(sug.letter_id, str(i), f"codebook field rules: {_errors(exc)}"))
             continue
-        start = text.find(spec.start_anchor, cursor)
-        if start < 0:
+        n_start = _count(text, spec.start_anchor, cursor, len(text))
+        if n_start == 0:
             dropped.append(
                 Dropped(sug.letter_id, str(i), "start_anchor not found after the previous span")
             )
             continue
-        e = text.find(spec.end_anchor, start)
-        if e < 0:
+        if n_start > 1:
+            dropped.append(
+                Dropped(sug.letter_id, str(i), f"start_anchor ambiguous ({n_start} matches)")
+            )
+            continue
+        start = text.find(spec.start_anchor, cursor)
+        n_end = _count(text, spec.end_anchor, start, len(text))
+        if n_end == 0:
             dropped.append(Dropped(sug.letter_id, str(i), "end_anchor not found after the start"))
             continue
+        if n_end > 1:
+            dropped.append(
+                Dropped(sug.letter_id, str(i), f"end_anchor ambiguous ({n_end} matches)")
+            )
+            continue
+        e = text.find(spec.end_anchor, start)
         end = e + len(spec.end_anchor)
         if on_furniture(start, end):
             dropped.append(Dropped(sug.letter_id, str(i), "span edge on a page header or footer"))
@@ -164,6 +185,8 @@ def locate(text: str, sug: LetterSuggestions) -> tuple[list[Located], list[Dropp
             rs = text.find(req, start, end)
             if rs < 0:
                 dropped.append(Dropped(sug.letter_id, f"{i}.{j}", "request not inside its span"))
+            elif _count(text, req, start, end) > 1:
+                dropped.append(Dropped(sug.letter_id, f"{i}.{j}", "request ambiguous in its span"))
             elif (rs, rs + len(req)) in spans or on_furniture(rs, rs + len(req)):
                 dropped.append(Dropped(sug.letter_id, f"{i}.{j}", "duplicate or on furniture"))
             else:

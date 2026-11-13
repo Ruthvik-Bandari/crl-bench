@@ -12,14 +12,19 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from crl_bench.annotation.assist import (
+    MODEL_ASSIST,
     AssistError,
     LetterSuggestions,
-    Located,
     is_assisted,
-    locate,
 )
 from crl_bench.annotation.importer import AnnotationImportError, _lines, _links, _regions
-from crl_bench.annotation.tasks import NOTE, PRIMARY, REFERENCES
+from crl_bench.annotation.tasks import (
+    DEFICIENCY_LABELS,
+    NOTE,
+    PRIMARY,
+    REFERENCES,
+    REQUEST_LABELS,
+)
 from crl_bench.schemas import GoldLetter
 
 MATCH_IOU = 0.5
@@ -100,9 +105,66 @@ def parse_ref_lines(lines: list[str]) -> list[tuple[str, str]]:
     return out
 
 
+@dataclass(frozen=True)
+class Shown:
+    """One suggested deficiency as A1 saw it, read from the prediction in the assisted task."""
+
+    start: int
+    end: int
+    requests: list[tuple[int, int]]
+    primary: str | None
+    refs: list[tuple[str, str]]
+
+
+def shown_suggestions(task: dict[str, Any]) -> list[Shown]:
+    """The Claude suggestions stored in the assisted task's prediction (not regenerated)."""
+    preds = [p for p in task.get("predictions", []) if p.get("model_version") == MODEL_ASSIST]
+    if len(preds) != 1:
+        raise AssistError(
+            f"letter {task['data'].get('letter_id')}: expected one {MODEL_ASSIST} prediction"
+        )
+    res = preds[0].get("result", [])
+    defs = {r["id"]: r for r in res if r.get("from_name") == DEFICIENCY_LABELS and "id" in r}
+    reqs: dict[str, list[tuple[int, int]]] = {i: [] for i in defs}
+    parent = {r["from_id"]: r["to_id"] for r in res if r.get("type") == "relation"}
+    for r in res:
+        if r.get("from_name") == REQUEST_LABELS and parent.get(r.get("id")) in reqs:
+            reqs[parent[r["id"]]].append((r["value"]["start"], r["value"]["end"]))
+    out: list[Shown] = []
+    for did, d in defs.items():
+        own = [r for r in res if r.get("id") == did]
+        primary = next(
+            (r["value"]["choices"][0] for r in own if r.get("from_name") == PRIMARY), None
+        )
+        lines: list[str] = next(
+            (r["value"]["text"] for r in own if r.get("from_name") == REFERENCES), []
+        )
+        out.append(
+            Shown(
+                d["value"]["start"],
+                d["value"]["end"],
+                sorted(reqs[did]),
+                primary,
+                parse_ref_lines(lines),
+            )
+        )
+    return sorted(out, key=lambda x: x.start)
+
+
+def _raw_counts(sug: LetterSuggestions) -> tuple[int, int]:
+    """Deficiencies and requests Claude proposed, before anything was dropped at merge."""
+    rows = [d for d in sug.deficiencies if isinstance(d, dict)]
+    return len(sug.deficiencies), sum(
+        len(d["requests"]) for d in rows if isinstance(d.get("requests"), list)
+    )
+
+
 @dataclass
 class AssistStats:
     per_letter: dict[str, Counter[str]] = field(default_factory=dict)
+    # Suggestions dropped at merge, per letter: (deficiencies, requests). Includes letters whose
+    # suggestions were all dropped (they appear in ``unassisted``).
+    dropped: dict[str, tuple[int, int]] = field(default_factory=dict)
     unannotated: list[str] = field(default_factory=list)
     unassisted: list[str] = field(default_factory=list)
     gold_given: bool = False
@@ -124,7 +186,7 @@ def _final(task: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _letter(
-    located: list[Located],
+    located: list[Shown],
     ann: dict[str, Any],
     letter: str,
     gold: GoldLetter | None,
@@ -165,16 +227,16 @@ def _letter(
     matched_f = {j for _, j in pairs}
     for i, d in enumerate(located):
         if i not in matched_s:
-            n["ref_deleted"] += len(d.spec.references)
+            n["ref_deleted"] += len(d.refs)
     for j, r in enumerate(fin_d):
         if j not in matched_f:
             n["ref_added"] += len(_lines(r.fields.get(REFERENCES)))
     gold_by_span = {(g.span.start, g.span.end): g for g in gold.deficiencies} if gold else {}
     for i, j in pairs:
-        spec, reg = located[i].spec, fin_d[j]
+        spec, reg = located[i], fin_d[j]
         chosen = reg.fields.get(PRIMARY, {}).get("value", {}).get("choices", [])
-        n["primary_kept" if chosen == [spec.primary_category.value] else "primary_changed"] += 1
-        sug = [(r.text, r.source) for r in spec.references]
+        n["primary_kept" if chosen == [spec.primary] else "primary_changed"] += 1
+        sug = spec.refs
         fin = parse_ref_lines(_lines(reg.fields.get(REFERENCES)))
         counts, accepted = match_refs(sug, fin)
         n["ref_accepted"] += counts["accepted"]
@@ -212,12 +274,26 @@ def compute_stats(
             out.unannotated.append(lid)
             continue
         sug = suggestions.get(lid)
-        if sug is None or not is_assisted(base):
+        if sug is not None and sug.text_sha256 != base["data"]["text_sha256"]:
+            raise AssistError(f"letter {lid}: text hash differs between suggestions and tasks")
+        raw_d, raw_r = _raw_counts(sug) if sug is not None else (0, 0)
+        if not is_assisted(base):
             out.unassisted.append(lid)
+            if raw_d:
+                out.dropped[lid] = (raw_d, raw_r)
             continue
-        if not (sug.text_sha256 == base["data"]["text_sha256"] == task["data"].get("text_sha256")):
-            raise AssistError(f"letter {lid}: text hash differs between suggestions, tasks, export")
-        located, _ = locate(base["data"]["text"], sug)
+        if base["data"]["text_sha256"] != task["data"].get("text_sha256"):
+            raise AssistError(f"letter {lid}: text hash differs between tasks and export")
+        located = shown_suggestions(base)
+        if sug is not None:
+            shown_r = sum(len(d.requests) for d in located)
+            if len(located) > raw_d or shown_r > raw_r:
+                raise AssistError(
+                    f"letter {lid}: the tasks show more suggestions than the suggestions file "
+                    "holds; the file changed after the merge"
+                )
+            if (raw_d - len(located)) or (raw_r - shown_r):
+                out.dropped[lid] = (raw_d - len(located), raw_r - shown_r)
         out.per_letter[lid] = _letter(located, ann, lid, gold.get(lid) if gold else None)
     return out
 
@@ -274,10 +350,25 @@ def render(stats: AssistStats) -> str:
         lines.append(
             f"{total['annotator_added_claude']} of {total['annotator_added_total']} final "
             "`annotator_added` references were Claude suggestions A1 accepted unchanged "
-            "(the import computes origin against the rule-based baseline only)."
+            "(an assisted import has no rule-based baseline, so every reference is "
+            "`annotator_added`; accepted/edited/deleted above are measured against Claude)."
         )
     else:
         lines.append("Not computed: pass `--gold` (the `annotate import` output for this export).")
+    nd, nr = (sum(v[i] for v in stats.dropped.values()) for i in (0, 1))
+    lines += [
+        "",
+        "## Suggestions dropped at merge",
+        "",
+        f"Claude proposed {total['d_suggested'] + nd} deficiencies and "
+        f"{total['r_suggested'] + nr} requests in all; {nd} deficiencies and {nr} requests "
+        "were dropped at merge (anchor not found or ambiguous, codebook field rules, page "
+        "furniture), so A1 never saw them, and the `suggested` columns exclude them. "
+        "A1-added counts include any that A1 re-added.",
+    ]
+    if stats.dropped:
+        lines += ["", "| letter | deficiencies dropped | requests dropped |", "|---|---|---|"]
+        lines += [f"| {k} | {a} | {b} |" for k, (a, b) in sorted(stats.dropped.items())]
     if stats.unannotated:
         lines += ["", "Not annotated: " + ", ".join(sorted(stats.unannotated))]
     if stats.unassisted:

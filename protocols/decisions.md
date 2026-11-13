@@ -260,6 +260,9 @@ meta; if any input changes, `references letters` refuses until deliberately re-f
 - fda_guidance 549: 427 resolved, 122 unresolved (50 distinct strings; none ambiguous).
 - statute 365: 276 resolved, 89 unresolved (section not in the table).
 - Total: 2,587 resolved, 27 ambiguous, 281 unresolved.
+- Re-frozen 2026-11-13 (PR 3 review, Q3B fix below): ich 47 resolved, 17 ambiguous, 3 unresolved;
+  total 2,597 resolved, 17 ambiguous, 281 unresolved. Only the 10 bare `ICH Q3B` rows changed
+  (ambiguous to resolved, target `Q3B(R2)` unchanged).
 - verified_invalid: **0**.
 `reports/reference-resolution.md` (deterministic, aggregates only) lists the top 30 targets per kind
 and the "Retrieval corpus seed" (guidance and ICH targets cited by >= 2 letters, plus all cited CFR
@@ -323,4 +326,5 @@ sections), which seeds the retrieval corpus in the next PR.
   (`ng`, `ppm`, `ppb`, `\u00b0C`, `IU`, ... let "600.0 ng/mL" after a CFR cite become a continuation and
   `verified_invalid`); it now covers common mass, volume, concentration, temperature, time and
   count units. A CFR paragraph cite dated after the catalog freeze keeps "; paragraph not
-  checked".
+  checked". A bare ICH code with exactly one verified revision (others unverified) is `resolved`
+  to it; `ambiguous` needs two or more verified revisions.

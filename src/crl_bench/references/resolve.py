@@ -227,6 +227,8 @@ def _resolve_ich(ref: RawReference, text: str, cat: Catalogs) -> ResolvedReferen
             reason += f"; unverified entries not offered: {skipped}"
         if not targets:
             return _result(ref, CitationStatus.UNRESOLVED, [], "catalog entry unverified")
+        if len(targets) == 1:  # D-014: ambiguity needs several verified revisions
+            return _result(ref, CitationStatus.RESOLVED, targets, reason)
         return _result(ref, CitationStatus.AMBIGUOUS, targets, reason)
     if revision is None and len(same_base) == 1:  # a single revision: the code is its base
         only = same_base[0]

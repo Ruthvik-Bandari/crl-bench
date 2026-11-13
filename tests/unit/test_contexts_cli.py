@@ -325,7 +325,7 @@ def test_a_meta_with_nothing_skipped_keeps_its_bytes(env: Env) -> None:
 
 def test_build_bundles_without_a_skip_sink_still_refuses_an_empty_quote(store: ChunkStore) -> None:
     cfg = RetrievalConfig()
-    with pytest.raises(ContextError, match="the quote is empty"):
+    with pytest.raises(ContextError, match="no searchable text"):
         build_bundles(
             gold_items([_gold("D1", "(b) (4)")]), Condition.RETRIEVAL, golds=[], cfg=cfg,
             store=store, retriever=BM25Retriever(store, cfg), corpus_version="v1",

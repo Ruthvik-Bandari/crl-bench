@@ -36,6 +36,7 @@ from crl_bench.retrieval.base import ChunkStore, Encoder, Retriever
 from crl_bench.retrieval.context import (
     build_query,
     config_sha256,
+    is_searchable,
     oracle_context,
     retrieval_context,
 )
@@ -67,7 +68,7 @@ from crl_bench.schemas import (
 )
 
 _SAFE: Final = re.compile(r"^[A-Za-z0-9._-]+$")
-EMPTY_QUERY: Final = "the quote is empty after removing furniture and redactions"
+EMPTY_QUERY: Final = "the quote has no searchable text after removing furniture and redactions"
 Inputs = Literal["g", "d"]
 
 
@@ -166,7 +167,7 @@ def build_bundles(
         if on is None:
             raise ContextsError(f"{item.item_id}: letter {letter_id} is undated; no PIT date")
         quote = item.fields["deficiency_text"]
-        if skipped is not None and not build_query(quote):
+        if skipped is not None and not is_searchable(build_query(quote)):
             skipped[item.item_id] = EMPTY_QUERY
             continue
         if condition is Condition.ORACLE:

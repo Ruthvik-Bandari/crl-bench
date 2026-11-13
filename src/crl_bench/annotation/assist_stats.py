@@ -16,6 +16,7 @@ from crl_bench.annotation.assist import (
     AssistError,
     LetterSuggestions,
     is_assisted,
+    locate,
 )
 from crl_bench.annotation.importer import AnnotationImportError, _lines, _links, _regions
 from crl_bench.annotation.tasks import (
@@ -165,6 +166,8 @@ class AssistStats:
     # Suggestions dropped at merge, per letter: (deficiencies, requests). Includes letters whose
     # suggestions were all dropped (they appear in ``unassisted``).
     dropped: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Anchors/requests that matched more than once and were placed at the first match, per letter.
+    ambiguous: dict[str, int] = field(default_factory=dict)
     unannotated: list[str] = field(default_factory=list)
     unassisted: list[str] = field(default_factory=list)
     gold_given: bool = False
@@ -294,6 +297,10 @@ def compute_stats(
                 )
             if (raw_d - len(located)) or (raw_r - shown_r):
                 out.dropped[lid] = (raw_d - len(located), raw_r - shown_r)
+        if sug is not None:
+            n_amb = len(locate(base["data"]["text"], sug)[2])
+            if n_amb:
+                out.ambiguous[lid] = n_amb
         out.per_letter[lid] = _letter(located, ann, lid, gold.get(lid) if gold else None)
     return out
 
@@ -369,6 +376,18 @@ def render(stats: AssistStats) -> str:
     if stats.dropped:
         lines += ["", "| letter | deficiencies dropped | requests dropped |", "|---|---|---|"]
         lines += [f"| {k} | {a} | {b} |" for k, (a, b) in sorted(stats.dropped.items())]
+    na = sum(stats.ambiguous.values())
+    lines += [
+        "",
+        "## Ambiguous anchors placed at the first match",
+        "",
+        f"{na} anchors or requests matched more than once and were placed at the first match "
+        "in reading order (reported by `assist-merge`; recomputed here from the suggestions "
+        "and the task text). A1 saw them placed there.",
+    ]
+    if stats.ambiguous:
+        lines += ["", "| letter | ambiguous placements |", "|---|---|"]
+        lines += [f"| {k} | {v} |" for k, v in sorted(stats.ambiguous.items())]
     if stats.unannotated:
         lines += ["", "Not annotated: " + ", ".join(sorted(stats.unannotated))]
     if stats.unassisted:

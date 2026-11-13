@@ -96,7 +96,7 @@ def sug(**over: Any) -> LetterSuggestions:
 
 def test_locate_spans_and_requests() -> None:
     text = canonical()[A].letter.text
-    located, dropped = locate(text, sug())
+    located, dropped, _ = locate(text, sug())
     assert dropped == []
     d1, d2, d3 = located
     assert text[d1.start : d1.end].startswith("1. The stability")
@@ -125,7 +125,7 @@ def bad(i: int, **over: Any) -> dict[str, Any]:
 def test_bad_suggestion_is_dropped_with_reason_and_no_text(
     over: dict[str, Any], reason: str
 ) -> None:
-    located, dropped = locate(canonical()[A].letter.text, sug(**over))
+    located, dropped, _ = locate(canonical()[A].letter.text, sug(**over))
     assert len(located) == 2
     assert len(dropped) == 1
     assert dropped[0].index == "2"
@@ -135,7 +135,7 @@ def test_bad_suggestion_is_dropped_with_reason_and_no_text(
 
 def test_span_starting_on_page_furniture_is_dropped() -> None:
     over = bad(0, start_anchor="Reference ID: 1000001", end_anchor="Page 2")
-    located, dropped = locate(canonical()[A].letter.text, sug(**over))
+    located, dropped, _ = locate(canonical()[A].letter.text, sug(**over))
     assert [(d.index, d.reason) for d in dropped] == [("1", "span edge on a page header or footer")]
     assert len(located) == 2
 
@@ -143,7 +143,7 @@ def test_span_starting_on_page_furniture_is_dropped() -> None:
 def test_unlocatable_request_drops_only_the_request() -> None:
     rows = suggestion_row(canonical()[A].letter.text_sha256)["deficiencies"]
     rows[2]["requests"] = ["Resolve the Form 483\nobservations.", "Fix the roof."]
-    located, dropped = locate(canonical()[A].letter.text, sug(deficiencies=rows))
+    located, dropped, _ = locate(canonical()[A].letter.text, sug(deficiencies=rows))
     assert len(located) == 3
     assert [(d.index, d.reason) for d in dropped] == [("3.2", "request not inside its span")]
 
@@ -412,21 +412,30 @@ def test_assist_merge_refuses_task_files_outside_assist_dir(
 @pytest.mark.parametrize(
     ("over", "reason"),
     [
-        (bad(1, end_anchor="(b) (4)"), "end_anchor ambiguous"),
-        (bad(1, start_anchor="The "), "start_anchor ambiguous"),
+        (bad(1, end_anchor="(b) (4)"), "end_anchor matched"),
+        (bad(1, start_anchor="The "), "start_anchor matched"),
     ],
 )
-def test_ambiguous_anchor_is_dropped(over: dict[str, Any], reason: str) -> None:
-    located, dropped = locate(canonical()[A].letter.text, sug(**over))
-    assert [(d.index, reason in d.reason) for d in dropped] == [("2", True)]
-    assert len(located) == 2
+def test_ambiguous_anchor_is_placed_at_first_match_with_warning(
+    over: dict[str, Any], reason: str
+) -> None:
+    located, dropped, warns = locate(canonical()[A].letter.text, sug(**over))
+    assert dropped == []
+    assert len(located) == 3
+    assert [(w.index, reason in w.reason, "placed at first" in w.reason) for w in warns] == [
+        ("2", True, True)
+    ]
+    _, report = merge([task()], {A: sug(**over)})
+    assert len(report.warnings) == 1
 
 
-def test_ambiguous_request_is_dropped() -> None:
+def test_ambiguous_request_is_placed_at_first_match_with_warning() -> None:
     rows = suggestion_row(canonical()[A].letter.text_sha256)["deficiencies"]
     rows[1]["requests"] = ["(b) (4)"]
-    _, dropped = locate(canonical()[A].letter.text, sug(deficiencies=rows))
-    assert [(d.index, d.reason) for d in dropped] == [("2.1", "request ambiguous in its span")]
+    located, dropped, warns = locate(canonical()[A].letter.text, sug(deficiencies=rows))
+    assert dropped == []
+    assert len(located[1].requests) == 1
+    assert [(w.index, "request matched" in w.reason) for w in warns] == [("2.1", True)]
 
 
 def test_stats_read_shown_predictions_and_report_drops(
@@ -441,6 +450,7 @@ def test_stats_read_shown_predictions_and_report_drops(
     assert stats.dropped == {A: (1, 1)}
     assert stats.per_letter[A]["d_suggested"] == 3
     assert "## Suggestions dropped at merge" in render(stats)
+    assert "## Ambiguous anchors" in render(stats)
     # A suggestions file that lost a deficiency after the merge is refused, not silently used.
     with pytest.raises(AssistError, match="changed after the merge"):
         compute_stats([export], [merged], {A: sug(deficiencies=rows[:2])}, {A: golds[0]})

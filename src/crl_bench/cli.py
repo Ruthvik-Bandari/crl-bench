@@ -2009,6 +2009,8 @@ def annotate_assist_merge(
     typer.echo(f"wrote {len(merged)} tasks to {out}: {len(rep.assisted)} assisted")
     for d in rep.dropped:
         typer.echo(f"dropped suggestion: letter {d.letter_id} #{d.index}: {d.reason}")
+    for d in rep.warnings:
+        typer.echo(f"warning: letter {d.letter_id} #{d.index}: {d.reason}")
     if rep.rule_based:
         typer.echo("rule-based predictions kept for: " + ", ".join(rep.rule_based))
     if rep.unknown:

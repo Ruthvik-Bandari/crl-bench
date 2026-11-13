@@ -135,10 +135,14 @@ def _count(text: str, needle: str, lo: int, hi: int) -> int:
     return n
 
 
-def locate(text: str, sug: LetterSuggestions) -> tuple[list[Located], list[Dropped]]:
-    """Locate a letter's suggestions in ``text``; unusable ones are dropped with a reason."""
+def locate(text: str, sug: LetterSuggestions) -> tuple[list[Located], list[Dropped], list[Dropped]]:
+    """Locate a letter's suggestions in ``text``: (kept, dropped with a reason, warnings).
+
+    An anchor or request matching more than once is placed at the first match in reading order
+    (after the cursor) and reported as a warning, never silently."""
     kept: list[Located] = []
     dropped: list[Dropped] = []
+    warnings: list[Dropped] = []
     furniture = furniture_spans(text)
 
     def on_furniture(a: int, b: int) -> bool:
@@ -161,20 +165,26 @@ def locate(text: str, sug: LetterSuggestions) -> tuple[list[Located], list[Dropp
             )
             continue
         if n_start > 1:
-            dropped.append(
-                Dropped(sug.letter_id, str(i), f"start_anchor ambiguous ({n_start} matches)")
+            warnings.append(
+                Dropped(
+                    sug.letter_id,
+                    str(i),
+                    f"start_anchor matched {n_start} times after the cursor; placed at first",
+                )
             )
-            continue
         start = text.find(spec.start_anchor, cursor)
         n_end = _count(text, spec.end_anchor, start, len(text))
         if n_end == 0:
             dropped.append(Dropped(sug.letter_id, str(i), "end_anchor not found after the start"))
             continue
         if n_end > 1:
-            dropped.append(
-                Dropped(sug.letter_id, str(i), f"end_anchor ambiguous ({n_end} matches)")
+            warnings.append(
+                Dropped(
+                    sug.letter_id,
+                    str(i),
+                    f"end_anchor matched {n_end} times after the start; placed at first",
+                )
             )
-            continue
         e = text.find(spec.end_anchor, start)
         end = e + len(spec.end_anchor)
         if on_furniture(start, end):
@@ -185,15 +195,22 @@ def locate(text: str, sug: LetterSuggestions) -> tuple[list[Located], list[Dropp
             rs = text.find(req, start, end)
             if rs < 0:
                 dropped.append(Dropped(sug.letter_id, f"{i}.{j}", "request not inside its span"))
-            elif _count(text, req, start, end) > 1:
-                dropped.append(Dropped(sug.letter_id, f"{i}.{j}", "request ambiguous in its span"))
             elif (rs, rs + len(req)) in spans or on_furniture(rs, rs + len(req)):
                 dropped.append(Dropped(sug.letter_id, f"{i}.{j}", "duplicate or on furniture"))
             else:
+                n_req = _count(text, req, start, end)
+                if n_req > 1:
+                    warnings.append(
+                        Dropped(
+                            sug.letter_id,
+                            f"{i}.{j}",
+                            f"request matched {n_req} times in its span; placed at first",
+                        )
+                    )
                 spans.append((rs, rs + len(req)))
         kept.append(Located(i, start, end, sorted(spans), spec))
         cursor = end
-    return kept, dropped
+    return kept, dropped, warnings
 
 
 def _result(
@@ -270,6 +287,7 @@ class MergeReport:
     rule_based: list[str]  # no (usable) suggestion: kept their rule-based prediction
     unknown: list[str]  # suggestions for letters not in the tasks file
     dropped: list[Dropped]
+    warnings: list[Dropped]
 
 
 def merge(
@@ -279,6 +297,7 @@ def merge(
     assisted: list[str] = []
     rule_based: list[str] = []
     dropped: list[Dropped] = []
+    warnings: list[Dropped] = []
     seen: set[str] = set()
     for task in tasks:
         data = task["data"]
@@ -294,8 +313,9 @@ def merge(
                 f"letter {lid}: suggestions were made for text {sug.text_sha256}, the task has "
                 f"{data['text_sha256']}; refusing to merge"
             )
-        located, drops = locate(data["text"], sug)
+        located, drops, warns = locate(data["text"], sug)
         dropped.extend(drops)
+        warnings.extend(warns)
         if not located and not sug.abstain:
             rule_based.append(lid)
             out.append(task)
@@ -309,7 +329,7 @@ def merge(
             }
         )
     unknown = sorted(set(suggestions) - seen)
-    return out, MergeReport(assisted, rule_based, unknown, dropped)
+    return out, MergeReport(assisted, rule_based, unknown, dropped, warnings)
 
 
 def load_tasks(path: Path) -> list[dict[str, Any]]:

@@ -36,7 +36,17 @@ from crl_bench.schemas import ResolvedReference
 TITLE_SIMILARITY_MIN = 0.5
 RAW_MAX = 120
 LEGACY_AUDIT_MODEL = "ollama-crl-qwen2.5-14b-16k"  # owns the unsuffixed committed sheets
-AUDIT_COLUMNS = ("letter_id", "item_id", "raw", "kind", "status", "reason", "flags", "audit_class")
+AUDIT_COLUMNS = (
+    "letter_id",
+    "item_id",
+    "raw",
+    "citation",
+    "kind",
+    "status",
+    "reason",
+    "flags",
+    "audit_class",
+)
 AUDIT_CLASSES = (
     "invented",
     "paraphrase_of_real",
@@ -73,6 +83,7 @@ class RefRow:
     reason: str
     flags: tuple[str, ...]
     via_fallback: bool
+    citation: str = ""  # the matched citation inside ``raw``; tells apart rows sharing a raw
 
 
 def _norm(text: str) -> str:
@@ -150,6 +161,7 @@ def analyze_references(
                     r.reason,
                     tuple(flags),
                     fallback,
+                    (r.ref.match_text or r.ref.raw)[:RAW_MAX],
                 )
             )
     return rows
@@ -179,38 +191,45 @@ def audit_name(model: str, t1_prompt_version: str, *, t1_default: bool) -> str:
     return f"pilot-reference-audit-{model}{suffix}.csv"
 
 
-def _audit_sort_key(r: RefRow) -> tuple[str, str, str, str, str, str]:
-    return (r.item_id, r.raw, r.kind, r.status, r.reason, ";".join(r.flags))
+def _audit_sort_key(r: RefRow) -> tuple[str, ...]:
+    return (r.item_id, r.raw, r.kind, r.citation, r.status, r.reason, ";".join(r.flags))
+
+
+def _group(r: RefRow) -> tuple[str, str, str, str]:
+    return (r.item_id, r.raw, r.kind, r.citation)
 
 
 def write_reference_audit(path: Path, rows: Sequence[RefRow]) -> None:
     """The human-audit sheet. ``audit_class`` stays blank (never pre-filled); a value already
-    typed into an existing file is kept. Rows are keyed by (item_id, raw, kind, occurrence), the
-    occurrence being the position among rows sharing the first three. A labelled group whose size
+    typed into an existing file is kept. Rows are keyed by (item_id, raw, kind, citation,
+    occurrence), the occurrence being the position among rows sharing the first four. The
+    citation is the matched text, so a status or reason change never moves a label to another
+    citation. A labelled group whose size
     changed cannot be matched to a row and raises ``AuditMergeError`` (the file is left as is)."""
-    old: dict[tuple[str, str, str], list[str]] = {}
+    old: dict[tuple[str, str, str, str], list[str]] = {}
     if path.exists():
         with path.open(encoding="utf-8", newline="") as fh:
             for prev in csv.DictReader(fh):
-                key = (prev["item_id"], prev["raw"], prev["kind"])
+                key = (prev["item_id"], prev["raw"], prev["kind"], prev.get("citation") or "")
                 old.setdefault(key, []).append(prev.get("audit_class") or "")
     ordered = sorted(rows, key=_audit_sort_key)
-    sizes: dict[tuple[str, str, str], int] = {}
+    sizes: dict[tuple[str, str, str, str], int] = {}
     for r in ordered:
-        k = (r.item_id, r.raw, r.kind)
+        k = _group(r)
         sizes[k] = sizes.get(k, 0) + 1
     for k, labels in old.items():
         if any(labels) and sizes.get(k, 0) != len(labels):
             raise AuditMergeError(
-                f"{path}: {k[0]} / {k[2]} / {k[1]!r} has {len(labels)} row(s) with a human label "
-                f"but the re-run has {sizes.get(k, 0)}; fix the sheet by hand or move it aside"
+                f"{path}: {k[0]} / {k[2]} / {k[1]!r} / {k[3]!r} has {len(labels)} row(s) with a "
+                f"human label but the re-run has {sizes.get(k, 0)}; fix the sheet by hand "
+                "or move it aside"
             )
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(AUDIT_COLUMNS)
-    seen: dict[tuple[str, str, str], int] = {}
+    seen: dict[tuple[str, str, str, str], int] = {}
     for r in ordered:
-        k = (r.item_id, r.raw, r.kind)
+        k = _group(r)
         n = seen.get(k, 0)
         seen[k] = n + 1
         w.writerow(
@@ -218,6 +237,7 @@ def write_reference_audit(path: Path, rows: Sequence[RefRow]) -> None:
                 r.letter_id,
                 r.item_id,
                 r.raw,
+                r.citation,
                 r.kind,
                 r.status,
                 r.reason,

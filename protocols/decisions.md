@@ -183,6 +183,16 @@ citations) index into.
   `extractor_version` and invalidates annotations keyed on old offsets.
 - The text-free manifest `data/manifests/extraction-<export>.jsonl` and
   `reports/extraction-quality.md` are committed; `data/interim/letters/` is not.
+- **Note 2026-11-13 (review of PR #2): two known limitations, extraction left frozen.**
+  (1) The 2026-10-29 `MARKER_RE` change was not accompanied by an `EXTRACTOR_VERSION` bump
+  (`letters-2` / `pages-1` kept). Re-checked on all 3,417 cached pages and 448 letters: 0
+  `fully_redacted` flags and 0 `text_sha256` differ, so the frozen extraction stands; a fresh clone
+  rebuilds the page cache with current code. A future extractor change must bump the version.
+  (2) Wrapped statute cites (a newline or extra space between a cite and `(b)(4)`, e.g.
+  `314.125 \n(b)(2)`) are counted as redactions. Measured effect of a guarded fix: 1 of 448
+  letters (`crl-nda022377-20090515`, b4 count 5 vs 4), no text change. Left as is to keep the
+  frozen manifest; redaction counts are approximate. Documented by an xfail test. Related:
+  Unicode spaces inside a marker are now matched (no effect on the real export).
 
 ### D-014 · 2026-10-10 · adopted: Regulatory catalogs, citation resolver and letter reference inventory
 The resolver (`crl_bench.references.resolve`) is the benchmark's citation guardrail; D-003 statuses
@@ -324,6 +334,11 @@ sections), which seeds the retrieval corpus in the next PR.
   against 2016-11-29); no status, target or span changed and the totals are as before (2,895
   references: 2,587 resolved, 27 ambiguous, 281 unresolved, 0 `verified_invalid`). The meta's
   `extraction_meta_sha256` follows the recomputed D-013 extraction manifest.
+- Remediation (2026-11-13, PR 3 review round 2). The quantity guard's unit list was too short
+  (`ng`, `ppm`, `ppb`, `\u00b0C`, `IU`, ... let "600.0 ng/mL" after a CFR cite become a continuation and
+  `verified_invalid`); it now covers common mass, volume, concentration, temperature, time and
+  count units. A CFR paragraph cite dated after the catalog freeze keeps "; paragraph not
+  checked".
 
 ### D-015 · 2026-10-10 · adopted: Model layer, local open-weight dev and pilot, run semantics
 Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's review.
@@ -388,7 +403,9 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    for the reviewer). Automated flags help the audit: `copied_from_input` (the string occurs in
    the deficiency text) and `code_title_mismatch` (a "CODE: title" string whose title has
    difflib similarity < 0.5 to the catalog title); `post_dated` is not checkable because the ICH
-   catalog has no dates. Scoring uses `resolve_all`, with `resolve_text` for bare titles.
+   catalog has no dates. The audit sheet has a `citation` column (the matched text) and labels
+   merge on (item, raw, kind, citation, occurrence), so a changed status never moves a label
+   (2026-11-13). Scoring uses `resolve_all`, with `resolve_text` for bare titles.
 3. **RQ4 sampling rule.** Repeated trials are independent samples at temperature 0.7: the
    effective seed is `seed + trial_id`, recorded in the run key and sent with every request, so
    trials are reproducible yet distinct. The runner fails fast (`TrialConfigError`) when
@@ -407,7 +424,8 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    mode, `SCHEMA_HEADING` and `REPAIR_INSTRUCTION`, so changing the schema or the runner's
    wording never reuses an old answer). Each record also carries, outside the key,
    `model_digest_full`, `server_version` (Ollama `/api/version`, vLLM `/version`) and `code_sha`
-   (`git rev-parse HEAD` at run start). A
+   (`git rev-parse HEAD` at run start; HPC jobs rsync without `.git`, so the sbatch exports
+   `CRL_BENCH_CODE_SHA`, which wins when it is a full sha; 2026-11-13). A
    record is never overwritten. `ok`, `format_failure` and `refusal` records are cached; an
    `error` (provider failure, cache conflict, ledger write failure, context overflow) is returned
    uncached and retried on resume. The ledger (`runs/ledger/`, one file per writer) gets a line for
@@ -526,6 +544,9 @@ PR 5 (annotation). Items 1 to 9 are the sample, split and freeze rules; "Scoring
    sorted (letter_id, text_sha256) pairs, and refuses if the meta no longer pins the manifest.
    The manifest hash in the letters manifest is of the RAW openFDA text and is never compared
    (D-013).
+   Note 2026-11-13: the freeze also re-applies the importer's structural rules to every gold file
+   (deficiencies in letter order, no overlap, no span edge on page furniture), because the
+   adjudicated file is hand-edited and gold item ids follow file position.
    Remediation: the D-013 recount changed one `openfda_redactions` value (no `text_sha256`), so
    `split-2026-10-05.json` was rewritten with `gold split --force` at the same seed and fraction;
    only `inputs_sha256.extraction_manifest` changed (every letter keeps its split).

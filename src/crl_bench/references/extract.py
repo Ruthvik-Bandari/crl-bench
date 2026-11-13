@@ -22,7 +22,9 @@ _NOT_CFR = r"(?!\s*C\.?\s*F\.?\s*R)"  # "21 CFR 25, 21 CFR 1271": "21" is a titl
 _CONT_SEP = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|through)\s+)"
 # A number followed by a unit or quantity ("600.9 mL", "12 months") is a quantity, not a citation.
 _NOT_QTY = (
-    r"(?!\s?(?:%|(?:mg|mcg|\u00b5g|g|kg|ml|l|percent|months?|weeks?|days?|years?|lots?|batches|"
+    r"(?!\s?(?:%|\u00b0\s?[CF]|(?:mg|mcg|\u00b5g|ug|ng|pg|g|kg|ml|\u00b5l|ul|l|dl|mol|mmol|\u00b5mol|"
+    r"nmol|mm|cm|nm|\u00b5m|m|ppm|ppb|ppt|iu|miu|cfu|da|kda|psi|rpm|hz|mhz|kv|v|w|min|mins|minutes?|"
+    r"hours?|hrs?|h|s|sec|seconds?|percent|months?|weeks?|days?|years?|lots?|batches|"
     r"copies|units?|patients?|subjects?|sites?)(?![A-Za-z0-9])))"
 )
 _NOT_YEAR = r"(?!(?:19|20)\d\d(?!\d))"

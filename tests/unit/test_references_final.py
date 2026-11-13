@@ -456,3 +456,29 @@ def test_committed_sibling_pairs_are_current() -> None:
     from tests.conftest import _committed_pairs, pairs_key
 
     assert _committed_pairs(pairs_key()) is not None
+
+
+# ---- review fixes: measurements, after-freeze paragraph, single verified revision -------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "21 CFR 610.12, and 600.0 ng/mL",
+        "21 CFR 211.166 and 211.0 ppm",
+        "21 CFR 211.166 and 5.0 ppb",
+        "21 CFR 211.166 and 25.0 °C",
+        "21 CFR 211.166 and 100.0 IU",
+    ],
+)
+def test_measurement_after_cfr_cite_is_not_a_continuation(cat: Catalogs, text: str) -> None:
+    got = resolve_all(text, D, cat)
+    assert len(got) == 1
+    assert got[0].ref.raw.startswith("21 CFR")
+    assert all(r.status is not S.VERIFIED_INVALID for r in got)
+
+
+def test_after_freeze_paragraph_still_not_checked(cat: Catalogs) -> None:
+    r = resolve_text("21 CFR 314.50(d)(1)", date(2026, 12, 1), cat)
+    assert r.status is S.RESOLVED
+    assert r.reason.endswith("paragraph not checked")

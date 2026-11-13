@@ -319,3 +319,8 @@ sections), which seeds the retrieval corpus in the next PR.
   against 2016-11-29); no status, target or span changed and the totals are as before (2,895
   references: 2,587 resolved, 27 ambiguous, 281 unresolved, 0 `verified_invalid`). The meta's
   `extraction_meta_sha256` follows the recomputed D-013 extraction manifest.
+- Remediation (2026-11-13, PR 3 review round 2). The quantity guard's unit list was too short
+  (`ng`, `ppm`, `ppb`, `\u00b0C`, `IU`, ... let "600.0 ng/mL" after a CFR cite become a continuation and
+  `verified_invalid`); it now covers common mass, volume, concentration, temperature, time and
+  count units. A CFR paragraph cite dated after the catalog freeze keeps "; paragraph not
+  checked".

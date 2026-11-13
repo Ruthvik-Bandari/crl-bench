@@ -183,3 +183,13 @@ citations) index into.
   `extractor_version` and invalidates annotations keyed on old offsets.
 - The text-free manifest `data/manifests/extraction-<export>.jsonl` and
   `reports/extraction-quality.md` are committed; `data/interim/letters/` is not.
+- **Note 2026-11-13 (review of PR #2): two known limitations, extraction left frozen.**
+  (1) The 2026-10-29 `MARKER_RE` change was not accompanied by an `EXTRACTOR_VERSION` bump
+  (`letters-2` / `pages-1` kept). Re-checked on all 3,417 cached pages and 448 letters: 0
+  `fully_redacted` flags and 0 `text_sha256` differ, so the frozen extraction stands; a fresh clone
+  rebuilds the page cache with current code. A future extractor change must bump the version.
+  (2) Wrapped statute cites (a newline or extra space between a cite and `(b)(4)`, e.g.
+  `314.125 \n(b)(2)`) are counted as redactions. Measured effect of a guarded fix: 1 of 448
+  letters (`crl-nda022377-20090515`, b4 count 5 vs 4), no text change. Left as is to keep the
+  frozen manifest; redaction counts are approximate. Documented by an xfail test. Related:
+  Unicode spaces inside a marker are now matched (no effect on the real export).

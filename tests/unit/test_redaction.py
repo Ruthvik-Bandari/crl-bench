@@ -180,3 +180,9 @@ def test_unicode_spaces_inside_a_marker_are_matched(space: str) -> None:
 
 def test_unicode_space_does_not_cross_a_newline() -> None:
     assert find_redactions("(6)\n\n(7)") == []
+
+
+@pytest.mark.xfail(strict=True, reason="D-013 note 2026-11-13: wrapped statute cites are counted")
+@pytest.mark.parametrize("text", ["21 CFR 314.125\n(b)(2) applies", "section 505\n(b)(2)"])
+def test_wrapped_statute_cite_is_not_a_redaction(text: str) -> None:
+    assert find_redactions(text) == []

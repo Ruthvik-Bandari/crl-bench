@@ -9,7 +9,8 @@
   revision's date in its supersession chain (``ich-chains.yaml``; addenda supersede nothing), so
   one revision per chain is eligible on any day; undated ICH is never eligible.
 * FDA guidance: eligible for every date (ruling R2), flagged ``anachronistic`` when the
-  catalog issue date postdates ``on``; ``strict_guidance`` excludes those (sensitivity row).
+  catalog issue date postdates ``on``; ``strict_guidance`` excludes those and guidance whose
+  version is not a date (sensitivity row).
 * Any other undated document is never eligible. This is always a pre-filter.
 
 A ``PitContext`` is built only by ``PitContext.from_corpus`` over the FULL corpus, so history
@@ -94,7 +95,9 @@ def pit_status(doc: CorpusDoc, ctx: PitContext) -> PitStatus:
     if doc.kind == "fda_guidance":
         issued = _issue_date(doc)
         anachronistic = issued is not None and issued > ctx.on
-        return PitStatus(not (ctx.strict_guidance and anachronistic), anachronistic, False)
+        # Undated guidance cannot be shown to precede ``on``: strict mode excludes it too.
+        excluded = ctx.strict_guidance and (anachronistic or issued is None)
+        return PitStatus(not excluded, anachronistic, False)
     if doc.valid_from is None:
         return PitStatus(False, False, False)
     at, clamped = ctx.on, False

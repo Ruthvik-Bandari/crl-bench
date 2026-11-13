@@ -241,8 +241,11 @@ kappa at least 0.5 on the pilot (M1) and at least 0.6 on the full double-annotat
 
 ## 6. Procedure
 
-1. **Pilot round.** Both annotate the 3 gold-template letters (`annotation/pilot-gold-template.csv`)
-   independently, then discuss every disagreement. These are development-family letters: labels on
+1. **Pilot round.** Both annotate the pilot letters independently, then discuss every
+   disagreement. Ruthvik exports the tasks with `crl-bench annotate export-tasks --letters ...`
+   and gives Anish only that tasks file (letter text and rule-based predictions). Do not give
+   either annotator `annotation/pilot-gold-template.csv`: it holds quotes and summaries, which
+   would show a segmentation before independent annotation. These are development-family letters: labels on
    them, including this round, are not blind and never count in test-set numbers (D-015 item 10).
    Rule changes from the discussion are written into this codebook with a version bump.
 2. **Main round.** Ruthvik annotates the gold sample (`crl-bench gold sample`: about 80 letters,

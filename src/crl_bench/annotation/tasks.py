@@ -33,6 +33,17 @@ UNREADABLE = "unreadable"
 REFERENCES = "references"
 NOTE = "note"
 ABSTAIN = "ABSTAIN"
+
+
+def abstain_problem(note: str) -> str | None:
+    """Why an abstain note is invalid (codebook: ``ABSTAIN:`` plus one sentence), else None."""
+    if not note.startswith("ABSTAIN:"):
+        return 'the note must start with "ABSTAIN:"'
+    if not note.removeprefix("ABSTAIN:").strip():
+        return '"ABSTAIN:" needs one sentence giving the reason'
+    return None
+
+
 RELATION = "relation"
 
 PRESEGMENT_VERSION = "presegmenter-v2"  # bump when presegment.py changes what it proposes

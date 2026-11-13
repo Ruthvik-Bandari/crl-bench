@@ -178,6 +178,8 @@ def _resolve_cfr(ref: RawReference, text: str, on: date | None, cat: Catalogs) -
     reason = "paragraph not checked" if paras else "section exists in eCFR as of the given date"
     if ex.after_freeze:
         reason = "section exists in eCFR as of the catalog freeze (date after freeze)"
+        if paras:
+            reason += "; paragraph not checked"
     elif ex.clamped:  # a letter dated before the part's eCFR history
         reason = (
             "section exists in the earliest available eCFR version "

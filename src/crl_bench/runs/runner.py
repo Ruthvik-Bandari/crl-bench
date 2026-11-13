@@ -29,6 +29,8 @@ immediately with an ``attempt_id``, whatever the item's outcome.
 from __future__ import annotations
 
 import logging
+import os
+import re
 import subprocess
 import uuid
 from collections import Counter
@@ -373,9 +375,13 @@ def current_code_sha(cwd: Path = _REPO_ROOT) -> str | None:
 
     Untracked files are ignored on purpose (``runs/`` and ``data/`` are git-ignored and scratch
     files do not change committed code). Runs in the package's repo root, not the process cwd, so
-    the sha is this code's wherever the CLI is launched. None when git is missing or the package
-    is not inside a checkout.
+    the sha is this code's wherever the CLI is launched. ``CRL_BENCH_CODE_SHA``, when set to a full
+    sha, wins (the HPC job exports it for a tree without ``.git``). None when git is missing or the
+    package is not inside a checkout.
     """
+    env = os.environ.get("CRL_BENCH_CODE_SHA", "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", env):  # HPC copy rsynced without .git: the job exports it
+        return env
     sha = _git(["rev-parse", "HEAD"], cwd)
     if not sha:
         return None
@@ -388,6 +394,26 @@ class _Unset:
 
 
 _UNSET: Final = _Unset()
+
+
+def trial_seed(cfg: ModelConfig, trial_id: int) -> int | None:
+    """The effective seed of a trial: the config seed plus ``trial_id`` (None: unseeded)."""
+    return None if cfg.params.seed is None else cfg.params.seed + trial_id
+
+
+def model_key_params(
+    cfg: ModelConfig, task: Task, trial_id: int, seed: int | _Unset | None = _UNSET
+) -> tuple[tuple[str, float | int | str | bool | None], ...]:
+    """The model-side run key params: temperature, max tokens, seed, trial. Sorted pairs, the
+    form a plan cell carries, so a record made under other model params reads as absent."""
+    eff = trial_seed(cfg, trial_id) if isinstance(seed, _Unset) else seed
+    params = {
+        **cfg.params.model_dump(),
+        "max_tokens": effective_max_tokens(cfg, task),
+        "seed": eff,
+        "trial_id": trial_id,
+    }
+    return tuple(sorted(params.items()))
 
 
 def build_key(
@@ -405,12 +431,9 @@ def build_key(
 ) -> RunKey:
     """``params`` = config params with the per-trial effective seed, plus ``trial_id`` and any
     ``key_params`` (the retrieval conditions' corpus version and config sha)."""
-    params: dict[str, float | int | str | bool | None] = {
-        **cfg.params.model_dump(),
-        "max_tokens": effective_max_tokens(cfg, task),
-        "seed": seed,
-        "trial_id": trial_id,
-    }
+    params: dict[str, float | int | str | bool | None] = dict(
+        model_key_params(cfg, task, trial_id, seed)
+    )
     clash = sorted(set(key_params or {}) & set(params))
     if clash:
         raise ValueError(f"key_params may not override reserved params: {clash}")
@@ -469,7 +492,7 @@ def execute_item(
     started = datetime.now(UTC)
     attempt_id = uuid.uuid4().hex
     tag = f"{model_cfg.name}/{item_id} trial {trial_id}"
-    seed = None if model_cfg.params.seed is None else model_cfg.params.seed + trial_id
+    seed = trial_seed(model_cfg, trial_id)
     try:
         version = provider.resolve_model_version()
         problem = _version_problem(version)

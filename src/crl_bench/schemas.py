@@ -1102,6 +1102,9 @@ class ContextBundle(_Model):
     corpus_version: NonEmptyStr
     chunk_manifest_sha256: Sha256 | None = None  # the store's chunk manifest; None: synthetic
     retrieval_config_sha256: Sha256  # context-relevant config sections only
+    # Which retriever ranked the passages (``Retriever.name``). Not in the config hash, so run keys
+    # do not change; None on bundles frozen before this field existed.
+    retriever: NonEmptyStr | None = None
     gold_unavailable: list[str] = Field(default_factory=list)  # gold targets with no eligible chunk
     # ORACLE (R6): chunks inserted for uncovered gold, the passages they displaced, gold targets
     # not applied (beyond max_gold, or nothing non-gold left to displace), approx token total.

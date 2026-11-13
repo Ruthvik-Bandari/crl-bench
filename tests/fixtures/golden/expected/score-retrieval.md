@@ -15,7 +15,7 @@ Aggregates only: no letter text, no quotes, no per-item labels. All CIs are perc
 - letters without a letter date: 0 (CFR section existence is unverifiable)
 - expected samples (2 trial(s); T1 per letter, T2+T3 per gold item): 18; missing 0 (absent 0, error 0); missing samples are not scored
 - excluded stale records: 0
-- contexts: retrieval, corpus v1, retriever bm25, index view index-2, bundles sha256 4f47daaf9ac82372c6277452ac1a2dac4460f84160a165a90741229aafc43798
+- contexts: retrieval, corpus v1, retriever bm25, index view index-2, bundles sha256 d5e8567c63656b124d7bd75088f88e7b80c102fb139830f4a714fa67b9bac0bc
 - retrieval config sha256 b34fbb5644b42490d874923bf84c440cab845581bf78b363343a89bb1c7e21d7; chunk manifest 74e12d77803b62cb4fa0c100e95b1803b97463e35ed07d48bbb9480cc7d9fad0
 - stale bundles, quote changed since they were built (not scored): 0
 - gold items without a frozen bundle (not scored): 0; input hashes taken from the bundles (not re-verified)

@@ -872,7 +872,7 @@ def run_score_remediation(
     requests = {k: len(v[1]) for k, v in gold_t4_inputs(resolved.golds).items()}
     if "model" in m.t23_inputs:
         t1_recs = t1_trial0_records(
-            store.cache, m, {model: version}, t1.sha256, schemas=output_schemas(cfgs)
+            store.cache, m, {model: version}, t1.sha256, schemas=output_schemas(cfgs), cfgs=cfgs
         )[model]
         requests.update(
             {k: len(v[1]) for k, v in model_t4_inputs(resolved.letter_ids, t1_recs).items()}

@@ -134,6 +134,13 @@ def test_guidance_with_unparseable_issue_date_is_not_anachronistic() -> None:
     assert not status.anachronistic
 
 
+def test_undated_guidance_is_excluded_by_strict_pit_only() -> None:
+    g = _guidance("undated")
+    assert eligible(g, _ctx([g], date(2008, 1, 1)))  # R2: eligible by default
+    assert not eligible(g, _ctx([g], date(2008, 1, 1), strict=True))
+    assert not eligible(g, _ctx([g], date(2030, 1, 1), strict=True))
+
+
 def _history() -> list[CorpusDoc]:
     cuts = [date(2017, 4, 1), date(2018, 4, 1), date(2019, 4, 1)]
     docs = []

@@ -29,6 +29,8 @@ immediately with an ``attempt_id``, whatever the item's outcome.
 from __future__ import annotations
 
 import logging
+import os
+import re
 import subprocess
 import uuid
 from collections import Counter
@@ -283,9 +285,13 @@ def current_code_sha(cwd: Path = _REPO_ROOT) -> str | None:
 
     Untracked files are ignored on purpose (``runs/`` and ``data/`` are git-ignored and scratch
     files do not change committed code). Runs in the package's repo root, not the process cwd, so
-    the sha is this code's wherever the CLI is launched. None when git is missing or the package
-    is not inside a checkout.
+    the sha is this code's wherever the CLI is launched. ``CRL_BENCH_CODE_SHA``, when set to a full
+    sha, wins (the HPC job exports it for a tree without ``.git``). None when git is missing or the
+    package is not inside a checkout.
     """
+    env = os.environ.get("CRL_BENCH_CODE_SHA", "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", env):  # HPC copy rsynced without .git: the job exports it
+        return env
     sha = _git(["rev-parse", "HEAD"], cwd)
     if not sha:
         return None

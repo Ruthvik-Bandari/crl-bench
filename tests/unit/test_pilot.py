@@ -288,6 +288,25 @@ def test_audit_merge_key_is_unique_per_occurrence(tmp_path: Path) -> None:
     assert [r["audit_class"] for r in _read(path)] == ["correct", "", "invented"]
 
 
+def test_audit_labels_follow_the_citation_not_the_status_order(tmp_path: Path) -> None:
+    raw = "ICH E2B(R3) and ICH Q9"
+
+    def row(cit: str, status: str, reason: str) -> RefRow:
+        return RefRow("crl-a", "crl-a#d1", raw, "ich", status, reason, (), False, cit)
+
+    path = tmp_path / "a.csv"
+    q9 = row("ICH Q9", "resolved", "single revision in catalog")
+    write_reference_audit(path, [row("ICH E2B(R3)", "unresolved", "catalog entry unverified"), q9])
+    got = _read(path)
+    assert {r["citation"] for r in got} == {"ICH E2B(R3)", "ICH Q9"}
+    _label(path, ["invented" if r["citation"] == "ICH E2B(R3)" else "correct" for r in got])
+    write_reference_audit(path, [row("ICH E2B(R3)", "resolved", "exact code in ICH catalog"), q9])
+    assert {r["citation"]: r["audit_class"] for r in _read(path)} == {
+        "ICH E2B(R3)": "invented",
+        "ICH Q9": "correct",
+    }
+
+
 def test_audit_merge_refuses_a_changed_labelled_group(tmp_path: Path) -> None:
     path = tmp_path / "a.csv"
     write_reference_audit(path, [_ref("21 CFR 211")])

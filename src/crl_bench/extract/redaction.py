@@ -12,15 +12,17 @@ import re
 
 from crl_bench.schemas import CharSpan, RedactionSpan
 
-# `b` plus its OCR variants (B D 6 h); spaces/tabs allowed inside and between parentheses. A
-# literal b/B may wrap onto the next line ("(b) \n(4)", a PDF stamp broken by layout); an OCR
-# variant may not, and no marker spans a blank line, so a numbered list "(6)\n\n(7)" or
+# `b` plus its OCR variants (B D 6 h); horizontal whitespace (any Unicode space except "\n",
+# e.g. NBSP) allowed inside and between parentheses. A literal b/B may wrap onto the next line
+# ("(b) \n(4)", a PDF stamp broken by layout); an OCR variant may not, and no marker spans a
+# blank line, so a numbered list "(6)\n\n(7)" or
 # "(6)\n(7)" is not read as b7.
 # Only exemption 7 takes a subpart, and only on the same line, so "(b) (4)\n(A) Provide" never
 # swallows the "(A)" that starts the next paragraph.
 MARKER_RE = re.compile(
-    r"\([ \t]*(?:[bB][ \t]*\)[ \t]*(?:\n[ \t]*)?|[D6h][ \t]*\)[ \t]*)\([ \t]*"
-    r"(?:(?P<seven>7)[ \t]*\)(?:[ \t]*\([ \t]*(?P<sub>[A-F])[ \t]*\))?|(?P<num>[1-9])[ \t]*\))"
+    r"\([^\S\n]*(?:[bB][^\S\n]*\)[^\S\n]*(?:\n[^\S\n]*)?|[D6h][^\S\n]*\)[^\S\n]*)\([^\S\n]*"
+    r"(?:(?P<seven>7)[^\S\n]*\)(?:[^\S\n]*\([^\S\n]*(?P<sub>[A-F])[^\S\n]*\))?"
+    r"|(?P<num>[1-9])[^\S\n]*\))"
 )
 _WINDOW = 40
 _SUBPARTS = r"(?:\([A-Za-z0-9]{1,3}\))*\Z"

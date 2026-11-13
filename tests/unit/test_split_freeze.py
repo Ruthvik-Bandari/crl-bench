@@ -663,6 +663,12 @@ def _extra(g: GoldLetter, quote: str = "COMPLETE RESPONSE") -> GoldDeficiency:
     )
 
 
+def _sorted(g: GoldLetter, items: list[GoldDeficiency]) -> GoldLetter:
+    """``g`` with ``items`` in letter order (the freeze refuses any other order)."""
+    ordered = sorted(items, key=lambda d: (d.span.start, d.span.end))
+    return g.model_copy(update={"deficiencies": ordered})
+
+
 def _adj_with(repo: Repo, lid: str, fn: Any) -> list[GoldLetter]:
     return [fn(g) if g.letter_id == lid else g for g in repo.g(repo.sample_ids)]
 
@@ -816,12 +822,48 @@ def test_new_deficiency_in_adjudicated_needs_an_item_row(repo: Repo) -> None:
     repo.run(adj=adj)
 
 
+def test_freeze_refuses_out_of_order_and_overlapping_adjudicated_items(repo: Repo) -> None:
+    lid = repo.double[0]
+    # an item appended with jq that comes first in the letter
+    ooo = _adj_with(
+        repo, lid, lambda g: g.model_copy(update={"deficiencies": [*g.deficiencies, _extra(g)]})
+    )
+    _write_log(repo, _row(f"{lid}#new1", "item", "", "", "added"))
+    with pytest.raises(FreezeError, match="letter order"):
+        repo.run(adj=ooo)
+
+    # near-duplicates
+    def dup(g: GoldLetter) -> GoldLetter:
+        d = g.deficiencies[0]
+        d2 = d.model_copy(
+            update={
+                "span": CharSpan(start=d.span.start, end=d.span.end - 1),
+                "quote": d.quote[:-1],
+            }
+        )
+        return g.model_copy(update={"deficiencies": [d2, d]})
+
+    _write_log(repo, _row(f"{lid}#new1", "item", "", "", "added"))
+    with pytest.raises(FreezeError, match="overlaps"):
+        repo.run(adj=_adj_with(repo, lid, dup), version="v2")
+
+
+def test_freeze_refuses_a_span_on_a_page_header(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lid = repo.single[0]
+    text = _text(lid)
+    s = text.index("1. The process for")
+    # treat the deficiency line as furniture
+    monkeypatch.setattr("crl_bench.annotation.freeze.furniture_spans", lambda t: [(s, s + 5)])
+    with pytest.raises(FreezeError, match="header/footer"):
+        repo.run()
+
+
 def test_new_deficiency_that_matches_a2_uses_a2s_item_id(repo: Repo) -> None:
     lid = repo.double[0]
     a2 = [
-        g.model_copy(update={"deficiencies": [*g.deficiencies, _extra(g)]})
-        if g.letter_id == lid
-        else g
+        _sorted(g, [*g.deficiencies, _extra(g)]) if g.letter_id == lid else g
         for g in repo.g(repo.double, "A2")
     ]
     adj = _adj_with(
@@ -830,24 +872,22 @@ def test_new_deficiency_that_matches_a2_uses_a2s_item_id(repo: Repo) -> None:
     _write_log(repo, _row(f"{lid}#d2", "item", "", "COMPLETE RESPONSE", "added"))
     with pytest.raises(FreezeError, match="no existing item"):  # bare #d2 is not an A1 item
         repo.run(a2=a2, adj=adj)
-    _write_log(repo, _row(f"{lid}#A2:d2", "item", "", "COMPLETE RESPONSE", "added"))
+    _write_log(repo, _row(f"{lid}#A2:d1", "item", "", "COMPLETE RESPONSE", "added"))
     repo.run(a2=a2, adj=adj)
 
 
 def test_removed_deficiency_needs_an_item_row(repo: Repo) -> None:
     lid = repo.double[0]
     a1 = [
-        g.model_copy(update={"deficiencies": [*g.deficiencies, _extra(g)]})
-        if g.letter_id == lid
-        else g
+        _sorted(g, [*g.deficiencies, _extra(g)]) if g.letter_id == lid else g
         for g in repo.g(repo.sample_ids)
     ]
     a2 = repo.g(repo.double, "A2")
     adj = repo.g(repo.sample_ids)  # the adjudicator dropped A1's second deficiency
-    _write_log(repo, _row(f"{lid}#d2", "item", "COMPLETE RESPONSE", "", "kept"))
+    _write_log(repo, _row(f"{lid}#d1", "item", "COMPLETE RESPONSE", "", "kept"))
     with pytest.raises(FreezeError, match="final_label 'kept' != adjudicated value 'removed'"):
         repo.run(a1=a1, a2=a2, adj=adj)
-    _write_log(repo, _row(f"{lid}#d2", "item", "COMPLETE RESPONSE", "", "removed"))
+    _write_log(repo, _row(f"{lid}#d1", "item", "COMPLETE RESPONSE", "", "removed"))
     repo.run(a1=a1, a2=a2, adj=adj)
     # an unlogged removal is refused
     _write_log(repo)
@@ -969,3 +1009,16 @@ def test_abstain_note_final_label_is_checked_against_the_adjudicated_note(repo: 
     _write_log(repo, rows[0], _row(lid, "note", note, "", note))
     with pytest.raises(FreezeError, match="letter-level row can only carry"):
         repo.run(a1=a1, adj=adj, version="v2")
+
+
+def test_freeze_refuses_a_bare_or_unprefixed_abstain_note(repo: Repo) -> None:
+    lid = repo.single[0]
+    for n, note in enumerate(["ABSTAIN:", "ABSTAIN:  ", "not a CRL"]):
+        bad = [
+            g.model_copy(update={"deficiencies": [], "abstain_note": note})
+            if g.letter_id == lid
+            else g
+            for g in repo.g(repo.sample_ids)
+        ]
+        with pytest.raises(FreezeError, match="abstain note"):
+            repo.run(a1=bad, adj=bad, version=f"v{n + 1}")

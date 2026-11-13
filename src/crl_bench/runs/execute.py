@@ -30,7 +30,14 @@ from crl_bench.runs.contexts import (
     usable_views,
 )
 from crl_bench.runs.ledger import LedgerEntry
-from crl_bench.runs.matrix import Cell, MatrixPlan, output_schemas, plan_matrix, t1_trial0_records
+from crl_bench.runs.matrix import (
+    UNKNOWN_VERSION,
+    Cell,
+    MatrixPlan,
+    output_schemas,
+    plan_matrix,
+    t1_trial0_records,
+)
 from crl_bench.runs.report import (
     render_run_report,
     report_path,
@@ -179,11 +186,14 @@ def _t2_items(
     t1_sha: str,
     texts: Mapping[str, str] | None,
     schemas: Mapping[str, Mapping[Task, str]],
+    cfgs: Mapping[str, ModelConfig],
 ) -> dict[str, BatchItem]:
     """The closed-book T2 items by id: gold ``#g`` and this model's ``#d``."""
     base = {i.item_id: i for i in gold_items(golds)}
     if "model" in m.t23_inputs:
-        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas)[model]
+        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas, cfgs)[
+            model
+        ]
         base.update({i.item_id: i for i in model_items(list(letters), recs)[0]})
     return base
 
@@ -198,12 +208,15 @@ def _t4_inputs(
     t1_sha: str,
     texts: Mapping[str, str] | None,
     schemas: Mapping[str, Mapping[Task, str]],
+    cfgs: Mapping[str, ModelConfig] | None = None,
 ) -> dict[str, tuple[str, list[str]]]:
     """item id -> (deficiency quote, FDA requests) for T4: gold ``#g`` and this model's ``#d``
     (the requests of its T1 trial-0 output)."""
     out = gold_t4_inputs(golds)
     if "model" in m.t23_inputs:
-        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas)[model]
+        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas, cfgs)[
+            model
+        ]
         out.update(model_t4_inputs(letters, recs))
     return out
 
@@ -264,7 +277,8 @@ def execute_matrix(
                 return plan_matrix(
                     mm, letters, store.cache, model_versions={model: version},
                     golds=golds, prompts_dir=prompts_dir,
-                    texts=texts if "T1" in m.tasks else None, schemas=output_schemas(cfgs),
+                    texts=texts if "T1" in m.tasks else None,
+                    schemas=output_schemas(cfgs), cfgs=cfgs,
                     **plan_bundle_args(contexts, {model: version}, t1.sha256, chunk_store),
                 )  # fmt: skip
 
@@ -290,6 +304,7 @@ def execute_matrix(
                 t1.sha256,
                 texts if "T1" in m.tasks else None,
                 output_schemas(cfgs),
+                cfgs,
             )
             skips = bundle_skips(contexts, {model: version}, t1.sha256)
             for cond in m.conditions:
@@ -346,7 +361,7 @@ def execute_matrix(
                 continue
             t4_in = _t4_inputs(
                 m, model, version, letters, golds, store, t1.sha256,
-                texts if "T1" in m.tasks else None, output_schemas(cfgs),
+                texts if "T1" in m.tasks else None, output_schemas(cfgs), cfgs,
             )  # fmt: skip
             t4_made: dict[tuple[Condition, str], BatchItem] = {}
 
@@ -383,10 +398,12 @@ def execute_matrix(
             )
             if stopped:
                 break
+    for alias in m.models:  # a budget stop leaves later models unreached: unknown version
+        versions.setdefault(alias, UNKNOWN_VERSION)
     final = plan_matrix(
         m, letters, store.cache, model_versions=versions,
         golds=golds, prompts_dir=prompts_dir, texts=texts if "T1" in m.tasks else None,
-        schemas=output_schemas(cfgs),
+        schemas=output_schemas(cfgs), cfgs=cfgs,
         **plan_bundle_args(contexts, versions, t1.sha256),
     )  # fmt: skip
     # No chunk store here on purpose: the report plan matches T4 RAG records through bundle and
@@ -412,7 +429,7 @@ def plan_from_cache(
     (letter text) lets T1 cells check their inputs; without it they are unchecked."""
     return plan_matrix(
         m, letters, store.cache, model_versions=versions, golds=golds, prompts_dir=prompts_dir,
-        texts=texts, schemas=output_schemas(cfgs),
+        texts=texts, schemas=output_schemas(cfgs), cfgs=cfgs,
         **plan_bundle_args(
             contexts, versions, load_prompt(m.prompts.T1, prompts_dir).sha256, chunk_store
         ),

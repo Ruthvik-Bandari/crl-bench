@@ -359,6 +359,18 @@ def test_eval_queries_fields_filters_and_unavailability(store: ChunkStore) -> No
     assert reasons == {("21 CFR 211.68", "cfr", True), ("21 CFR 999.9", "cfr", False)}
 
 
+def test_unsearchable_quote_is_never_an_eligible_query_or_m1_hit(store: ChunkStore) -> None:
+    golds = [_letter("L1", _def("(b) (4).", _ref("21 CFR 314.50")))]
+    (q,) = eval_queries(golds, store, CFG, letters=None, meta=_meta("L1"))
+    assert q.query == "."
+    assert q.unsearchable
+    assert q.eligible_gold_chunks
+    assert not q.eligible
+    (miss,) = m1_queries([q], ["L1"], seed=1)
+    assert isinstance(miss, M1Miss)
+    assert "no searchable query text" in miss.reason
+
+
 def test_eval_queries_rejects_store_with_other_pit_settings(store: ChunkStore) -> None:
     cfg = RetrievalConfig.model_validate({"pit": {"cfr_clamp": False}})
     with pytest.raises(RetrievalEvalError, match="PIT"):
@@ -802,7 +814,8 @@ def test_a_reference_spanning_kinds_is_labelled_mixed(store: ChunkStore) -> None
         text="x", source="named_in_letter", origin="annotator_added",
         status=CitationStatus.AMBIGUOUS, targets=["21 CFR 314.50", "Q1A(R2)"],
     )  # fmt: skip
-    qs = eval_queries([_letter("L1", _def("a", ref))], store, CFG, letters=None, meta=_meta("L1"))
+    gold = [_letter("L1", _def("alpha", ref))]
+    qs = eval_queries(gold, store, CFG, letters=None, meta=_meta("L1"))
     assert [r.kind for r in qs[0].refs] == ["mixed"]
     sc = evaluate(qs, Stub({qs[0].query: ["cfr-314.50#body#0"]}))
     assert list(sc.by_kind) == ["mixed"]
@@ -822,7 +835,7 @@ def test_strict_pit_dropped_queries_are_counted_in_the_exclusions_section(
     store: ChunkStore,
 ) -> None:
     golds = [
-        _letter("L1", _def("a", _ref("g-late"))),  # every gold chunk is anachronistic guidance
+        _letter("L1", _def("alpha", _ref("g-late"))),  # every gold chunk is anachronistic guidance
         _letter("L2", _def("b", _ref("21 CFR 314.50"))),
     ]
     qs = eval_queries(golds, store, CFG, letters=None, meta=_meta("L1", "L2"))

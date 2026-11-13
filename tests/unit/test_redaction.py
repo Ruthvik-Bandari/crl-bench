@@ -168,3 +168,15 @@ def test_a_literal_b_marker_wrapped_onto_the_next_line_is_kept(text: str) -> Non
 def test_marker_keeps_ocr_tolerant_spacing_within_a_line() -> None:
     got = find_redactions("x ( b ) ( 4 ) y")
     assert [r.exemption for r in got] == ["b4"]
+
+
+@pytest.mark.parametrize("space", [chr(0xA0), chr(0x2009), chr(0x202F)])
+def test_unicode_spaces_inside_a_marker_are_matched(space: str) -> None:
+    assert [r.exemption for r in find_redactions(f"(b){space}(4)")] == ["b4"]
+    assert [r.exemption for r in find_redactions(f"({space}b{space}){space}({space}7{space})")] == [
+        "b7"
+    ]
+
+
+def test_unicode_space_does_not_cross_a_newline() -> None:
+    assert find_redactions("(6)\n\n(7)") == []

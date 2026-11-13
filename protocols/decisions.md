@@ -183,6 +183,16 @@ citations) index into.
   `extractor_version` and invalidates annotations keyed on old offsets.
 - The text-free manifest `data/manifests/extraction-<export>.jsonl` and
   `reports/extraction-quality.md` are committed; `data/interim/letters/` is not.
+- **Note 2026-11-13 (review of PR #2): two known limitations, extraction left frozen.**
+  (1) The 2026-10-29 `MARKER_RE` change was not accompanied by an `EXTRACTOR_VERSION` bump
+  (`letters-2` / `pages-1` kept). Re-checked on all 3,417 cached pages and 448 letters: 0
+  `fully_redacted` flags and 0 `text_sha256` differ, so the frozen extraction stands; a fresh clone
+  rebuilds the page cache with current code. A future extractor change must bump the version.
+  (2) Wrapped statute cites (a newline or extra space between a cite and `(b)(4)`, e.g.
+  `314.125 \n(b)(2)`) are counted as redactions. Measured effect of a guarded fix: 1 of 448
+  letters (`crl-nda022377-20090515`, b4 count 5 vs 4), no text change. Left as is to keep the
+  frozen manifest; redaction counts are approximate. Documented by an xfail test. Related:
+  Unicode spaces inside a marker are now matched (no effect on the real export).
 
 ### D-014 · 2026-10-10 · adopted: Regulatory catalogs, citation resolver and letter reference inventory
 The resolver (`crl_bench.references.resolve`) is the benchmark's citation guardrail; D-003 statuses
@@ -324,6 +334,11 @@ sections), which seeds the retrieval corpus in the next PR.
   against 2016-11-29); no status, target or span changed and the totals are as before (2,895
   references: 2,587 resolved, 27 ambiguous, 281 unresolved, 0 `verified_invalid`). The meta's
   `extraction_meta_sha256` follows the recomputed D-013 extraction manifest.
+- Remediation (2026-11-13, PR 3 review round 2). The quantity guard's unit list was too short
+  (`ng`, `ppm`, `ppb`, `\u00b0C`, `IU`, ... let "600.0 ng/mL" after a CFR cite become a continuation and
+  `verified_invalid`); it now covers common mass, volume, concentration, temperature, time and
+  count units. A CFR paragraph cite dated after the catalog freeze keeps "; paragraph not
+  checked".
 
 ### D-015 · 2026-10-10 · adopted: Model layer, local open-weight dev and pilot, run semantics
 Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's review.

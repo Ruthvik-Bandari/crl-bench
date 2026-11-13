@@ -910,6 +910,8 @@ def _override_models(m: RunMatrix, models: str | None) -> RunMatrix:
     if models is None:
         return m
     aliases = [a.strip() for a in models.split(",") if a.strip()]
+    if not aliases:
+        raise MatrixError("--models lists no model alias")
     if dupes := sorted({a for a in aliases if aliases.count(a) > 1}):
         raise MatrixError(f"--models lists {dupes} more than once")
     return m.model_copy(update={"models": aliases})
@@ -985,7 +987,7 @@ def retrieval_contexts(
             gold_dir=gold_dir, interim_dir=interim_dir, export=export, config_path=config,
             contexts_root=contexts_dir,
             tag_exists=git_tag_exists, device=device, model_version=model_version,
-            schemas=output_schemas(cfgs),
+            schemas=output_schemas(cfgs), cfgs=cfgs,
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "retrieval contexts")
@@ -2501,13 +2503,14 @@ def score_gold_free(
             "test", "gold-free scoring", manifest_dir=manifest_dir, gold_dir=gold_dir,
             export=export,
         )  # fmt: skip
+        cfgs_all = load_models(models_path)
         report = run_gold_free(
             gold_version=gold, model=model, model_version=model_version, condition=condition,
             corpus=corpus, t1_prompt=t1_prompt, t23_prompt=t23_prompt, trials=trials,
             gold_dir=gold_dir, manifest_dir=manifest_dir, catalog_dir=catalog_dir,
             runs_dir=runs_dir, contexts_dir=contexts_dir, interim_dir=interim_dir,
             tag_exists=git_tag_exists, export=export,
-            schemas=output_schemas(load_models(models_path)),
+            schemas=output_schemas(cfgs_all), cfgs=cfgs_all,
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "score gold-free")

@@ -52,6 +52,7 @@ docker run --rm crl-bench:dev                  # crl-bench --help
 docker run --rm crl-bench:dev make verify      # lint, strict types, schema drift, tests (offline)
 ```
 
+Build from a git clone, not a `git archive` export: the code-sha and `git check-ignore` tests need `.git`.
 The image has no Tesseract, no torch and no letter text, and runs as a non-root user. For the dense
 or verifier extras, run `uv sync --locked --extra dense` (or `--extra verify`) in a derived image;
 for OCR, add `tesseract-ocr` with apt. Mount data and runs as volumes

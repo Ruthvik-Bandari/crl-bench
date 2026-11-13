@@ -27,6 +27,7 @@ from crl_bench.extract.redaction import find_redactions
 from crl_bench.hashing import canonical_json, sha256_text
 from crl_bench.io import atomic_write_text
 from crl_bench.retrieval.base import ChunkStore, Hit, Retriever
+from crl_bench.retrieval.bm25 import Tokenizer
 from crl_bench.schemas import (
     Condition,
     ContextBundle,
@@ -59,13 +60,26 @@ def build_query(quote: str) -> str:
     return " ".join(_REFERENCE_ID.sub(" ", " ".join(pieces)).split())
 
 
+_TOKENIZER: Final = Tokenizer()
+
+
+def is_searchable(query: str) -> bool:
+    """False when BM25 would tokenize the query to nothing (empty, punctuation or dashes only,
+    zero-width characters, stopwords only). Dense and hybrid would still return passages for such
+    a string, arbitrary ones, so every caller treats it as no query."""
+    return bool(_TOKENIZER(query))
+
+
 def _query_of(item_id: str, quote: str) -> str:
-    """``build_query`` or a refusal: a quote that is only furniture and redactions has no query, and
-    searching an empty one would return arbitrary passages. Refused like any other item that
-    cannot get a real context (too few eligible hits, an undated letter), never a silent bundle."""
+    """``build_query`` or a refusal: a quote with nothing searchable left after removing furniture
+    and redactions (see ``is_searchable``) has no query, and searching one would return arbitrary
+    passages. Refused like any other item that cannot get a real context (too few eligible hits,
+    an undated letter), never a silent bundle."""
     query = build_query(quote)
-    if not query:
-        raise ContextError(f"{item_id}: the quote is empty after removing furniture and redactions")
+    if not is_searchable(query):
+        raise ContextError(
+            f"{item_id}: the quote has no searchable text after removing furniture and redactions"
+        )
     return query
 
 
@@ -151,6 +165,7 @@ def _bundle(
     cfg: RetrievalConfig,
     corpus_version: str,
     store: ChunkStore,
+    retriever: Retriever,
     **extra: Any,
 ) -> ContextBundle:
     """``ordered`` is in retriever-rank order; the same seeded permutation applies to both
@@ -169,6 +184,7 @@ def _bundle(
         corpus_version=corpus_version,
         chunk_manifest_sha256=store.chunk_manifest_sha256,
         retrieval_config_sha256=config_sha256(cfg),
+        retriever=retriever.name,
         passage_tokens=_tokens(store, ids, cfg),
         **extra,
     )
@@ -217,7 +233,9 @@ def retrieval_context(
     ctx = PitContext.from_corpus(store.docs, store.pit, on)
     hits = _deep_search(retriever, query, on, cfg, item_id)[: cfg.context.k]
     ordered = [_ref(store, ctx, h.chunk_id, h.rank, None) for h in hits]
-    return _bundle(item_id, Condition.RETRIEVAL, on, query, ordered, cfg, corpus_version, store)
+    return _bundle(
+        item_id, Condition.RETRIEVAL, on, query, ordered, cfg, corpus_version, store, retriever
+    )
 
 
 def oracle_context(
@@ -295,6 +313,7 @@ def oracle_context(
         cfg,
         corpus_version,
         store,
+        retriever,
         gold_unavailable=unavailable,
         inserted_gold=inserted,
         displaced=displaced,

@@ -169,6 +169,18 @@ def test_html_and_markdown_escape_hostile_text(world: World) -> None:
     assert "Content-Security-Policy" in page
 
 
+def test_terminal_control_chars_are_stripped_from_model_output(world: World) -> None:
+    _, s = world
+    rep = assemble(_letter(), s)
+    evil = "s\x1b[2J q\x1b]0;pwned\x07 c\x9b2J keep\ttab"
+    d = rep.deficiencies[0].model_copy(update={"summary": evil, "quote": evil})
+    bad = rep.model_copy(update={"deficiencies": [d], "notes": [evil]})
+    for text in (render_markdown(bad), render_html(bad)):
+        assert not any(c in text for c in "\x1b\x07\x9b")
+        assert "pwned" in text  # printable remainder is kept
+    assert "keep\ttab" in render_markdown(bad).replace("keep tab", "keep\ttab")
+
+
 def test_a_non_dev_letter_is_refused_until_gold_v1_exists(world: World) -> None:
     _, s = world
     with pytest.raises(DemoRefusedError, match=r"^crl-syn-test-unused: refused.*gold-v1"):

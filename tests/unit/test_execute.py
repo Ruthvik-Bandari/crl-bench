@@ -5,18 +5,20 @@ from __future__ import annotations
 import json
 import re
 from contextlib import nullcontext
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from crl_bench.corpus.chunk import INDEX_VIEW_VERSION
+from crl_bench.evaluation.retrieval_eval import LetterMeta
 from crl_bench.pilot import load_letter_texts
 from crl_bench.prompts import load_prompt
 from crl_bench.providers.base import ChatRequest, ChatResponse, ProviderError
 from crl_bench.providers.config import ModelConfig
-from crl_bench.retrieval import ChunkStore
-from crl_bench.runs.contexts import LoadedContexts
+from crl_bench.retrieval import BM25Retriever, ChunkStore
+from crl_bench.runs.contexts import LoadedContexts, build_bundles
 from crl_bench.runs.execute import (
     Budget,
     ExecuteError,
@@ -28,7 +30,7 @@ from crl_bench.runs.execute import (
 from crl_bench.runs.matrix import output_schemas
 from crl_bench.runs.runner import context_item
 from crl_bench.runs.store import RunStore
-from crl_bench.schemas import Condition, RunMatrix, Task
+from crl_bench.schemas import Condition, RetrievalConfig, RunMatrix, Task
 from tests.conftest import BUNDLE_QUOTE as QUOTE
 from tests.conftest import make_gold as _gold
 from tests.unit.test_annotation_tasks import _repo
@@ -781,6 +783,7 @@ def test_planner_cells_equal_the_executors_t4_items(tmp_path: Path) -> None:
         load_prompt(m.prompts.T1).sha256,
         TEXTS,
         output_schemas({"fake": _cfg()}),
+        {"fake": _cfg()},
     )
     cells = {c.item_id: c for c in result.plan.cells if c.task is Task.T4_REMEDIATION}
     assert set(cells) == set(inputs)
@@ -858,3 +861,135 @@ def test_t4_only_reports_print_only_the_t4_and_t1_prompt_shas(
     text = _reports(m, store, result.plan, tmp_path / "out", result.versions)
     assert "prompt T4_rag sha256" in text
     assert "prompt T2_" not in text
+
+
+# --- review fixes: model params in the plan, skipped #d items, a budget stop on a matrix -------
+
+
+@pytest.mark.parametrize(
+    ("changed", "planned", "calls"),
+    [
+        ({"params": {"temperature": 0.5, "seed": 100}}, 2, 6),  # T1 stale: #d items not yet known
+        ({"params": {"temperature": 0.7, "seed": 101}}, 2, 6),
+        ({"params": {"temperature": 0.7, "seed": 100, "max_tokens": 777}}, 2, 6),
+        ({"task_max_tokens": {"T1": 8192}}, 2, 2),  # same #d quotes: their T2 cells stay cached
+        ({"task_max_tokens": {"T2": 2048}}, 4, 4),  # only the four T2 cells
+    ],
+)
+def test_a_changed_model_param_makes_the_cells_missing_and_they_rerun(
+    tmp_path: Path, changed: dict[str, Any], planned: int, calls: int
+) -> None:
+    m = _matrix(trials=1)
+    store = RunStore(tmp_path / "runs")
+    first = _go(m, Fake(), store)
+    assert not first.plan.missing
+    new_cfg = _cfg(**changed)
+    stale = plan_from_cache(
+        m, LETTERS, store, first.versions, {}, texts=TEXTS, cfgs={"fake": new_cfg}
+    )
+    assert len(stale.missing) == planned
+    fake = Fake()
+    second = _go(m, fake, store, cfg=new_cfg)
+    assert fake.calls == calls
+    assert not second.plan.missing
+    text = _reports(m, store, second.plan, tmp_path / "out", second.versions)
+    assert "stale" in text
+
+
+def test_report_ignores_records_made_under_other_params(tmp_path: Path) -> None:
+    m = _matrix(tasks=["T1"], trials=1)
+    store = RunStore(tmp_path / "runs")
+    _go(m, Fake(), store)
+    new_cfg = _cfg(task_max_tokens={"T1": 8192})
+    plan = plan_from_cache(
+        m, LETTERS, store, {"fake": VERSION}, {}, texts=TEXTS, cfgs={"fake": new_cfg}
+    )
+    (path,) = write_reports(
+        m, "e" * 64, plan, {"fake": VERSION}, {"fake": new_cfg}, store, {},
+        reports_dir=tmp_path / "out", runs_dir=tmp_path / "out" / "runs",
+    )  # fmt: skip
+    row = next(ln for ln in path.read_text("utf-8").splitlines() if ln.startswith("| T1 |"))
+    cols = [c.strip() for c in row.strip("|").split("|")]
+    assert cols[4] == "0"
+    assert cols[8] == "2"  # ok 0; both old records excluded as stale
+
+
+class _RedactedT1(Fake):
+    """T1 answers whose second quote is only redaction markers (no query)."""
+
+    def complete(self, req: ChatRequest) -> ChatResponse:
+        resp = super().complete(req)
+        if "deficiencies" in (req.json_schema or {}).get("properties", {}):
+            out = json.loads(T1_OK)
+            out["deficiencies"][0]["quote"] = QUOTE  # retrievable
+            out["deficiencies"][1]["quote"] = "(b) (4)\n(b) (6)"
+            return resp.model_copy(update={"text": json.dumps(out)})
+        return resp
+
+
+def test_a_skipped_d_item_does_not_block_the_run(
+    tmp_path: Path, store_and_bundle: tuple[ChunkStore, Any]
+) -> None:
+    from crl_bench.prompts import load_prompt
+    from crl_bench.runs.contexts import d_items_source
+    from crl_bench.runs.runner import model_items
+    from crl_bench.schemas import ContextsMeta
+
+    cs, _ = store_and_bundle
+    m = _matrix(
+        conditions=["closed_book", "retrieval"], corpus="v1", trials=1, t23_inputs=["model"]
+    )
+    store = RunStore(tmp_path / "runs")
+    t1_only = _matrix(tasks=["T1"], trials=1)
+    _go(t1_only, _RedactedT1(), store)
+    t1_sha = load_prompt(m.prompts.T1).sha256
+    from crl_bench.runs.matrix import t1_trial0_records
+
+    recs = t1_trial0_records(store.cache, m, {"fake": VERSION}, t1_sha, TEXTS)["fake"]
+    items, _, _ = model_items(LETTERS, recs)
+    skipped: dict[str, str] = {}
+    cfg = RetrievalConfig()
+    bundles = build_bundles(
+        items, Condition.RETRIEVAL, golds=[], cfg=cfg, store=cs,
+        retriever=BM25Retriever(cs, cfg), corpus_version="v1",
+        letter_meta={x: LetterMeta(on=date(2022, 6, 1), family_id=x) for x in LETTERS},
+        skipped=skipped,
+    )  # fmt: skip
+    assert sorted(skipped) == ["L1#d2", "L2#d2"]
+    assert len(bundles) == 2
+    (meta,) = [
+        ContextsMeta(
+            corpus_version="v1", corpus_meta_sha256="a" * 64, chunk_manifest_sha256="a" * 64,
+            docs_manifest_sha256="a" * 64, index_meta_sha256=None, index_view_version="index-2",
+            retriever="bm25", retrieval_config_sha256=bundles[0].retrieval_config_sha256,
+            retrieval_config_file_sha256="c" * 64, condition=Condition.RETRIEVAL, split="dev",
+            inputs="d", model="fake", items_source=d_items_source("fake", VERSION, t1_sha),
+            n_items=2, bundles_sha256="d" * 64, skipped=skipped,
+        )
+    ]  # fmt: skip
+    fake = _RedactedT1()
+    res = _go(
+        m, fake, store, chunk_store=cs, contexts={("fake", Condition.RETRIEVAL): [(meta, bundles)]}
+    )
+    skips = [s for s in res.plan.skipped if s.condition is Condition.RETRIEVAL]
+    assert sorted(s.item_id for s in skips) == ["L1#d2", "L2#d2"]
+    assert fake.calls == 4 + 2  # four closed-book #d cells, two retrieval cells (T1 cached)
+
+
+def test_a_budget_stop_on_a_two_model_matrix_still_writes_reports(tmp_path: Path) -> None:
+    cfg = _cfg(price_in_per_mtok=100_000.0, price_out_per_mtok=0.0)  # $10 per fake call
+    cfg2 = cfg.model_copy(update={"name": "fake2"})
+    m = _matrix(trials=1, models=["fake", "fake2"])
+    store = RunStore(tmp_path / "runs")
+    fake = Fake()
+    res = _go(
+        m, fake, store, cfgs={"fake": cfg, "fake2": cfg2}, budget=Budget(15.0),
+    )  # fmt: skip
+    assert res.budget_stopped
+    assert set(res.versions) == {"fake", "fake2"}
+    paths = write_reports(
+        m, "e" * 64, res.plan, res.versions, {"fake": cfg, "fake2": cfg2}, store, {},
+        reports_dir=tmp_path / "out", runs_dir=tmp_path / "out" / "runs",
+    )  # fmt: skip
+    assert len(paths) == 2
+    assert "unknown" in paths[1].read_text("utf-8").lower()

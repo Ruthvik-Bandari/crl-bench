@@ -355,3 +355,13 @@ def test_load_letters_round_trip_and_tamper_detection(tmp_path: Path) -> None:
     path.write_text(path.read_text().replace("was not adequate", "was adequate", 1))
     with pytest.raises(SnapshotError, match="sha256"):
         load_letters(snap)
+
+
+def test_blank_application_number_entries_are_dropped() -> None:
+    (letter,) = build_letters([rec(application_number=["NDA 123456", "", "  "])])
+    assert letter.record.application_numbers == ["NDA 123456"]
+
+
+def test_qualifier_only_application_number_names_the_file() -> None:
+    with pytest.raises(SnapshotError, match=r"base number.*a\.pdf"):
+        build_letters([rec(file_name="a.pdf", application_number=["/S-05"])])

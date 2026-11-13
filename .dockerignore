@@ -38,6 +38,9 @@ annotation/assist
 annotation/verifier
 annotation/audit
 
+# Root-level task/export files (Label Studio pilot.json, double.json, ...): the repo tracks no root JSON
+/*.json
+
 # Raw PDFs, except the synthetic test fixtures
 **/*.pdf
 !tests/fixtures/pdfs/*.pdf

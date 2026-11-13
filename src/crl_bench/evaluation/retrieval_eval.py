@@ -35,7 +35,12 @@ from crl_bench.evaluation.agreement import BootstrapCI, cluster_bootstrap, fmt_c
 from crl_bench.evaluation.score import ICH_TARGET, counted_gold_references, split_cfr
 from crl_bench.retrieval.base import ChunkStore, Encoder, RetrievalError, Retriever
 from crl_bench.retrieval.bm25 import BM25Retriever
-from crl_bench.retrieval.context import build_query, chunks_of_target, config_sha256
+from crl_bench.retrieval.context import (
+    build_query,
+    chunks_of_target,
+    config_sha256,
+    is_searchable,
+)
 from crl_bench.retrieval.dense import (
     DenseUnavailableError,
     SentenceTransformerEncoder,
@@ -195,10 +200,11 @@ class EvalQuery:
     refs: tuple[EvalRef, ...] = ()
     unavailable: tuple[Unavailable, ...] = ()
     strict_gold_chunks: frozenset[str] = frozenset()
+    unsearchable: bool = False  # nothing searchable left in the query: never scored as a hit
 
     @property
     def eligible(self) -> bool:
-        return bool(self.eligible_gold_chunks)
+        return bool(self.eligible_gold_chunks) and not self.unsearchable
 
 
 @dataclass(frozen=True)
@@ -297,6 +303,7 @@ def eval_queries(
                     refs=tuple(refs),
                     unavailable=tuple(unavailable),
                     strict_gold_chunks=frozenset().union(*(r.strict_chunks for r in refs)),
+                    unsearchable=not is_searchable(query),
                 )
             )
     return out
@@ -388,11 +395,13 @@ def m1_queries(
                 )
             )
         else:
+            blank = sum(q.unsearchable for q in mine)
             out.append(
                 M1Miss(
                     lid,
                     f"none eligible: {len(mine)} deficiencies with gold targets, none has a chunk "
-                    "in the corpus eligible at the letter date",
+                    "in the corpus eligible at the letter date"
+                    + (f" ({blank} with no searchable query text)" if blank else ""),
                 )
             )
     return out

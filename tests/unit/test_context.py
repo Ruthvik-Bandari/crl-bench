@@ -29,6 +29,7 @@ from crl_bench.retrieval.context import (
     build_query,
     config_sha256,
     gold_groups,
+    is_searchable,
     oracle_context,
     ordered_gold_targets,
     permutation,
@@ -41,6 +42,7 @@ from crl_bench.schemas import (
     CitationStatus,
     ClassificationMappingOutput,
     Condition,
+    ContextBundle,
     CorpusDoc,
     GoldDeficiency,
     GoldReference,
@@ -225,14 +227,41 @@ def test_retrieval_and_oracle_are_matched(store: ChunkStore, retriever: HybridRe
     assert [p.retriever_rank for p in r.passages if p.retriever_rank] != []
 
 
+@pytest.mark.parametrize(
+    "quote",
+    ["...", "- - -", "(b) (4) ;", "(b) (4).", "(b)(4), (b)(6)", "\u2014", "\u200b", "the of and"],
+)
+def test_punctuation_and_stopword_only_quotes_are_refused(
+    store: ChunkStore, retriever: HybridRetriever, quote: str
+) -> None:
+    assert not is_searchable(build_query(quote))
+    with pytest.raises(ContextError, match="no searchable text"):
+        retrieval_context("crl-x#g1", quote, D, retriever, store, CFG, corpus_version=VERSION)
+
+
+def test_bundle_records_the_retriever(store: ChunkStore, retriever: HybridRetriever) -> None:
+    bm25 = BM25Retriever(store, CFG)
+    names = {
+        r.name: retrieval_context(
+            "crl-x#g1", "stability data", D, r, store, CFG, corpus_version=VERSION
+        )
+        for r in (bm25, retriever)
+    }
+    assert {n: b.retriever for n, b in names.items()} == {"bm25": "bm25", "hybrid": "hybrid"}
+    # not part of the config hash: run keys are unchanged by the new field
+    assert len({b.retrieval_config_sha256 for b in names.values()}) == 1
+    old = names["hybrid"].model_dump(mode="json", exclude={"retriever"})
+    assert ContextBundle.model_validate(old).retriever is None
+
+
 @pytest.mark.parametrize("quote", ["(b) (4)", "  (b)(4)\n(b) (6)  ", "Reference ID: 5359825", ""])
 def test_empty_query_is_refused_not_answered_with_arbitrary_passages(
     store: ChunkStore, retriever: HybridRetriever, quote: str
 ) -> None:
     assert build_query(quote) == ""
-    with pytest.raises(ContextError, match="crl-x#g1: the quote is empty"):
+    with pytest.raises(ContextError, match="crl-x#g1: the quote has no searchable text"):
         retrieval_context("crl-x#g1", quote, D, retriever, store, CFG, corpus_version=VERSION)
-    with pytest.raises(ContextError, match="the quote is empty"):
+    with pytest.raises(ContextError, match="no searchable text"):
         oracle_context(
             "crl-x#g1",
             quote,

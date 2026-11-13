@@ -853,3 +853,12 @@ The runbook is `docs/RETRIEVAL.md`.
   ("the quote is empty after removing furniture and redactions") instead of searching an empty
   query. This matches the other refusals (too few eligible hits, an undated letter): no bundle is
   produced and the item has to be excluded upstream, not silently given arbitrary passages.
+  Update 2026-11-13 (PR 6 review round 2): the test is `is_searchable` (BM25's tokenizer yields
+  no token), so punctuation-only, dash-only, zero-width and stopword-only quotes are refused too
+  (message "no searchable text"). `retrieval eval` marks such a query `unsearchable`: never eligible,
+  so never an M1 hit or recall/MRR hit; an M1 letter left with none is a miss that says so.
+- Strict PIT (2026-11-13): `strict_guidance` also excludes guidance whose `version` is not a date
+  (the corpus's `fdag-newrevisedwithdrawn-guidances-2014` is "undated"); default (R2) is unchanged.
+- `ContextBundle.retriever` (2026-11-13) records `Retriever.name` (`hybrid` for the D-017 item 8
+  RETRIEVAL condition). It is not in `config_sha256`, so run keys are unchanged; bundles frozen
+  before it read back with `retriever = None`. Nothing yet enforces that RETRIEVAL used hybrid.

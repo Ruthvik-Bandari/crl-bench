@@ -130,7 +130,7 @@ primary category (one of 11), an optional secondary category, up to 3 references
 
 Source: `protocols/annotation.md` sections 5 and 6; D-001; D-016.
 
-**Process.** A pilot round on 3 development-family letters, not blind, never counted in test
+**Process.** A pilot round on the 5 development-family letters (D-022), not blind, never counted in test
 numbers. Main round: A1 on the sample, A2 on the double list, each blind to the other. Disagreements
 are listed by the agreement tool and resolved by discussion citing a codebook rule, then by the
 adjudicator. Every change from A1 has a row in `annotation/adjudication-log.csv`. Pre-adjudication

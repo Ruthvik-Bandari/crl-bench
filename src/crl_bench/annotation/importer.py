@@ -36,6 +36,7 @@ from crl_bench.annotation.tasks import (
     SECONDARY,
     UNREADABLE,
     CanonicalLetter,
+    abstain_problem,
     build_prediction,
 )
 from crl_bench.schemas import (
@@ -472,12 +473,9 @@ def parse_task(
     ]
     abstain = " ".join(" ".join(_lines(abstain_item)).split()) or None
     if abstain is not None:
-        if not abstain.startswith("ABSTAIN:"):
-            raise _fail(letter, "", "abstain note", 'the note must start with "ABSTAIN:"')
-        if not abstain.removeprefix("ABSTAIN:").strip():
-            raise _fail(
-                letter, "", "abstain note", '"ABSTAIN:" needs one sentence giving the reason'
-            )
+        problem = abstain_problem(abstain)
+        if problem is not None:
+            raise _fail(letter, "", "abstain note", problem)
         if golds:
             raise _fail(
                 letter,

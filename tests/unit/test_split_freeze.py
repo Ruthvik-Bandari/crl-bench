@@ -1009,3 +1009,16 @@ def test_abstain_note_final_label_is_checked_against_the_adjudicated_note(repo: 
     _write_log(repo, rows[0], _row(lid, "note", note, "", note))
     with pytest.raises(FreezeError, match="letter-level row can only carry"):
         repo.run(a1=a1, adj=adj, version="v2")
+
+
+def test_freeze_refuses_a_bare_or_unprefixed_abstain_note(repo: Repo) -> None:
+    lid = repo.single[0]
+    for n, note in enumerate(["ABSTAIN:", "ABSTAIN:  ", "not a CRL"]):
+        bad = [
+            g.model_copy(update={"deficiencies": [], "abstain_note": note})
+            if g.letter_id == lid
+            else g
+            for g in repo.g(repo.sample_ids)
+        ]
+        with pytest.raises(FreezeError, match="abstain note"):
+            repo.run(a1=bad, adj=bad, version=f"v{n + 1}")

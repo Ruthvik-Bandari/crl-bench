@@ -44,7 +44,12 @@ from pydantic import ValidationError
 from crl_bench.annotation.presegment import furniture_edge, furniture_spans
 from crl_bench.annotation.sample import sample_path
 from crl_bench.annotation.split import load_split, load_split_letters, split_path
-from crl_bench.annotation.tasks import CanonicalLetter, committed_text_hashes, load_canonical
+from crl_bench.annotation.tasks import (
+    CanonicalLetter,
+    abstain_problem,
+    committed_text_hashes,
+    load_canonical,
+)
 from crl_bench.evaluation.agreement import AgreementError, compute_agreement, match_spans
 from crl_bench.hashing import sha256_file
 from crl_bench.io import atomic_write_bytes
@@ -170,6 +175,9 @@ def _check_text(golds: list[GoldLetter], label: str, canon: dict[str, CanonicalL
                         f"{label}: {name} [{span.start}:{span.end}] {hit[0]} on a page "
                         f"header/footer line ({text[hit[1] : hit[1] + 40]!r})"
                     )
+        problem = abstain_problem(g.abstain_note) if g.abstain_note else None
+        if problem is not None:
+            raise FreezeError(f"{label}: letter {g.letter_id} abstain note: {problem}")
         # the importer's structural rules, re-applied because the adjudicated file is hand-edited
         for n, (a, b) in enumerate(pairwise(g.deficiencies), start=1):
             if (b.span.start, b.span.end) < (a.span.start, a.span.end):

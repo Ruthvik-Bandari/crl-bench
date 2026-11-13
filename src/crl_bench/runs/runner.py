@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
+import re
 import subprocess
 import uuid
 from collections import Counter
@@ -138,7 +140,11 @@ def output_schema_sha256(cfg: ModelConfig, output_model: type[BaseModel]) -> str
 
 @functools.cache
 def current_code_sha() -> str | None:
-    """``git rev-parse HEAD`` once per process; None when not a git checkout."""
+    """``CRL_BENCH_CODE_SHA`` if set to a full sha (the HPC job exports it before rsyncing the
+    tree without ``.git``), else ``git rev-parse HEAD`` once per process; None outside git."""
+    env = os.environ.get("CRL_BENCH_CODE_SHA", "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", env):
+        return env
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"],  # noqa: S607

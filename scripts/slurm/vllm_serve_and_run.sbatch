@@ -132,6 +132,9 @@ echo "vLLM ready"
 
 # Run CMD in a scratch working copy, so runs/ and reports are written on scratch, not in $HOME.
 mkdir -p "$WORKDIR"
+# The copy has no .git, so record the sha here; current_code_sha() prefers this variable.
+CRL_BENCH_CODE_SHA="$(git -C "$SRC_DIR" rev-parse HEAD 2>/dev/null || true)"
+export CRL_BENCH_CODE_SHA
 rsync -a --exclude /.git --exclude /.venv --exclude /runs "$SRC_DIR/" "$WORKDIR/"
 echo "running in $WORKDIR: $CMD"
 (cd "$WORKDIR" && exec bash -c "$CMD") &

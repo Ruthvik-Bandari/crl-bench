@@ -388,7 +388,9 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    for the reviewer). Automated flags help the audit: `copied_from_input` (the string occurs in
    the deficiency text) and `code_title_mismatch` (a "CODE: title" string whose title has
    difflib similarity < 0.5 to the catalog title); `post_dated` is not checkable because the ICH
-   catalog has no dates. Scoring uses `resolve_all`, with `resolve_text` for bare titles.
+   catalog has no dates. The audit sheet has a `citation` column (the matched text) and labels
+   merge on (item, raw, kind, citation, occurrence), so a changed status never moves a label
+   (2026-11-13). Scoring uses `resolve_all`, with `resolve_text` for bare titles.
 3. **RQ4 sampling rule.** Repeated trials are independent samples at temperature 0.7: the
    effective seed is `seed + trial_id`, recorded in the run key and sent with every request, so
    trials are reproducible yet distinct. The runner fails fast (`TrialConfigError`) when
@@ -407,7 +409,8 @@ Records the PR 4 choices. The RQ4 sampling rule (item 3) is flagged for the PI's
    mode, `SCHEMA_HEADING` and `REPAIR_INSTRUCTION`, so changing the schema or the runner's
    wording never reuses an old answer). Each record also carries, outside the key,
    `model_digest_full`, `server_version` (Ollama `/api/version`, vLLM `/version`) and `code_sha`
-   (`git rev-parse HEAD` at run start). A
+   (`git rev-parse HEAD` at run start; HPC jobs rsync without `.git`, so the sbatch exports
+   `CRL_BENCH_CODE_SHA`, which wins when it is a full sha; 2026-11-13). A
    record is never overwritten. `ok`, `format_failure` and `refusal` records are cached; an
    `error` (provider failure, cache conflict, ledger write failure, context overflow) is returned
    uncached and retried on resume. The ledger (`runs/ledger/`, one file per writer) gets a line for

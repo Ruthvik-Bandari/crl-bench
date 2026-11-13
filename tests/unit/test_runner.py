@@ -620,6 +620,23 @@ def test_record_carries_reproducibility_metadata_outside_the_key(tmp_path: Path)
     assert (plain.model_digest_full, plain.server_version) == (None, None)
 
 
+def test_code_sha_prefers_the_env_var_for_copies_without_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "ab12" * 10
+    monkeypatch.setenv("CRL_BENCH_CODE_SHA", sha)
+    monkeypatch.chdir(tmp_path)  # not a git checkout, like the rsynced HPC working copy
+    runner.current_code_sha.cache_clear()
+    try:
+        assert runner.current_code_sha() == sha
+        assert _run(FakeProvider([GOOD]), RunStore(tmp_path / "r")).code_sha == sha
+        monkeypatch.setenv("CRL_BENCH_CODE_SHA", "not-a-sha")
+        runner.current_code_sha.cache_clear()
+        assert runner.current_code_sha() is None
+    finally:
+        runner.current_code_sha.cache_clear()
+
+
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("CRL_BENCH_LIVE") != "1", reason="set CRL_BENCH_LIVE=1")
 def test_live_ollama_t2t3_item(tmp_path: Path) -> None:

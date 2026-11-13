@@ -9,10 +9,10 @@ Letters: 448. References: 2895.
 | kind | resolved | ambiguous | unresolved | verified_invalid | total |
 | --- | --- | --- | --- | --- | --- |
 | cfr | 1847 | 0 | 67 | 0 | 1914 |
-| ich | 37 | 27 | 3 | 0 | 67 |
+| ich | 47 | 17 | 3 | 0 | 67 |
 | fda_guidance | 427 | 0 | 122 | 0 | 549 |
 | statute | 276 | 0 | 89 | 0 | 365 |
-| total | 2587 | 27 | 281 | 0 | 2895 |
+| total | 2597 | 17 | 281 | 0 | 2895 |
 
 ## 2. Top 30 resolved targets per kind
 
@@ -55,8 +55,8 @@ Letters: 448. References: 2895.
 
 | id | title | citing letters | references |
 | --- | --- | --- | --- |
+| Q3B(R2) | Impurities in New Drug Products | 11 | 22 |
 | Q1A(R2) | Stability Testing of New Drug Substances and Products | 7 | 7 |
-| Q3B(R2) | Impurities in New Drug Products | 6 | 12 |
 | E14 | The Clinical Evaluation of QT/QTc Interval Prolongation and Proarrhythmic Potential for Non-Antiarrhythmic Drugs | 3 | 3 |
 | E1 | The Extent of Population Exposure to Assess Clinical Safety for Drugs Intended for Long-Term Treatment of Non-Life-Threatening Conditions | 2 | 2 |
 | Q1B | Photostability Testing of New Drug Substances and Products | 2 | 2 |
@@ -182,7 +182,6 @@ none
 | --- | --- | --- |
 | M7(R1), M7(R2) | 5 | 5 |
 | Q2(R1), Q2(R2) | 1 | 1 |
-| Q3B(R2) | 5 | 10 |
 | Q3C(R8), Q3C(R9) | 4 | 4 |
 | Q3D(R1), Q3D(R2) | 3 | 3 |
 | Q5A(R1), Q5A(R2) | 1 | 4 |
@@ -209,8 +208,8 @@ Resolved FDA guidance and ICH targets cited by at least 2 letters, plus every ci
 
 | id | title | citing letters |
 | --- | --- | --- |
+| Q3B(R2) | Impurities in New Drug Products | 11 |
 | Q1A(R2) | Stability Testing of New Drug Substances and Products | 7 |
-| Q3B(R2) | Impurities in New Drug Products | 6 |
 | E14 | The Clinical Evaluation of QT/QTc Interval Prolongation and Proarrhythmic Potential for Non-Antiarrhythmic Drugs | 3 |
 | E1 | The Extent of Population Exposure to Assess Clinical Safety for Drugs Intended for Long-Term Treatment of Non-Life-Threatening Conditions | 2 |
 | Q1B | Photostability Testing of New Drug Substances and Products | 2 |

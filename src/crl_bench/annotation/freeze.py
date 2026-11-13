@@ -4,7 +4,9 @@ Refuses (nothing written) unless all of these hold (D-016):
 
 * every file passes the GoldLetter schema; each letter's ``text_sha256`` equals the canonical
   letter's (which is itself anchored to the committed extraction manifest); every deficiency and
-  FDA-request span matches its quote in the canonical text;
+  FDA-request span matches its quote in the canonical text and neither starts nor ends on a page
+  header/footer line; deficiencies are in letter order and do not overlap (the importer's rules,
+  re-checked because the adjudicated file is hand-edited);
 * the canonical-text anchor is intact: the extraction meta pins the quality manifest, and the
   extracted rows carry the meta's extractor version;
 * the gold sample was drawn from this split (sha) and every sample letter is in A1 and in the
@@ -33,11 +35,13 @@ import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Iterable
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
+from crl_bench.annotation.presegment import furniture_edge, furniture_spans
 from crl_bench.annotation.sample import sample_path
 from crl_bench.annotation.split import load_split, load_split_letters, split_path
 from crl_bench.annotation.tasks import CanonicalLetter, committed_text_hashes, load_canonical
@@ -147,6 +151,7 @@ def _check_text(golds: list[GoldLetter], label: str, canon: dict[str, CanonicalL
                 f"{c.letter.text_sha256}"
             )
         text = c.letter.text
+        furniture = furniture_spans(text)
         for n, d in enumerate(g.deficiencies, start=1):
             spans = [(f"{g.letter_id}#d{n}", d.span, d.quote)]
             spans += [(f"{g.letter_id}#d{n} request", r.span, r.quote) for r in d.fda_requests]
@@ -159,6 +164,25 @@ def _check_text(golds: list[GoldLetter], label: str, canon: dict[str, CanonicalL
                         f"{label}: {name} [{span.start}:{span.end}] does not match its quote "
                         "in the canonical text"
                     )
+                hit = furniture_edge(text, span.start, span.end, furniture)
+                if hit is not None:
+                    raise FreezeError(
+                        f"{label}: {name} [{span.start}:{span.end}] {hit[0]} on a page "
+                        f"header/footer line ({text[hit[1] : hit[1] + 40]!r})"
+                    )
+        # the importer's structural rules, re-applied because the adjudicated file is hand-edited
+        for n, (a, b) in enumerate(pairwise(g.deficiencies), start=1):
+            if (b.span.start, b.span.end) < (a.span.start, a.span.end):
+                raise FreezeError(
+                    f"{label}: {g.letter_id}#d{n + 1} [{b.span.start}:{b.span.end}] is listed "
+                    f"after #d{n} [{a.span.start}:{a.span.end}]; deficiencies must be in letter "
+                    "order (gold item ids follow file position)"
+                )
+            if b.span.start < a.span.end:
+                raise FreezeError(
+                    f"{label}: {g.letter_id}#d{n + 1} [{b.span.start}:{b.span.end}] overlaps "
+                    f"#d{n} [{a.span.start}:{a.span.end}]; one item, one deficiency"
+                )
 
 
 def _category_counts(golds: list[GoldLetter]) -> dict[str, int]:

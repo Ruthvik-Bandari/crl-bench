@@ -526,6 +526,9 @@ PR 5 (annotation). Items 1 to 9 are the sample, split and freeze rules; "Scoring
    sorted (letter_id, text_sha256) pairs, and refuses if the meta no longer pins the manifest.
    The manifest hash in the letters manifest is of the RAW openFDA text and is never compared
    (D-013).
+   Note 2026-11-13: the freeze also re-applies the importer's structural rules to every gold file
+   (deficiencies in letter order, no overlap, no span edge on page furniture), because the
+   adjudicated file is hand-edited and gold item ids follow file position.
    Remediation: the D-013 recount changed one `openfda_redactions` value (no `text_sha256`), so
    `split-2026-10-05.json` was rewritten with `gold split --force` at the same seed and fraction;
    only `inputs_sha256.extraction_manifest` changed (every letter keeps its split).

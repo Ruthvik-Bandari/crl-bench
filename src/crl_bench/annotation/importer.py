@@ -22,7 +22,7 @@ from typing import Any, cast
 
 from pydantic import ValidationError
 
-from crl_bench.annotation.presegment import furniture_spans
+from crl_bench.annotation.presegment import furniture_edge, furniture_spans
 from crl_bench.annotation.tasks import (
     ABSTAIN,
     DEFICIENCY_LABELS,
@@ -194,17 +194,15 @@ def _check_span(reg: _Region, text: str, letter: str, furniture: list[tuple[int,
             f"(letter has {text[reg.start : reg.end][:60]!r}, export has {reg.quote[:60]!r}). "
             'If the quote is empty, the Text tag lacks saveTextResult="yes"',
         )
-    body = text[reg.start : reg.end]
-    first = reg.start + (len(body) - len(body.lstrip()))
-    last = reg.end - 1 - (len(body) - len(body.rstrip()))
-    for pos, edge in ((first, "starts"), (last, "ends")):
-        if any(a <= pos < b for a, b in furniture):
-            raise _fail(
-                letter,
-                name,
-                "no page headers or footers",
-                f"span {edge} on a page header/footer line ({text[pos : pos + 40]!r})",
-            )
+    hit = furniture_edge(text, reg.start, reg.end, furniture)
+    if hit is not None:
+        edge, pos = hit
+        raise _fail(
+            letter,
+            name,
+            "no page headers or footers",
+            f"span {edge} on a page header/footer line ({text[pos : pos + 40]!r})",
+        )
 
 
 def _baseline(
@@ -476,6 +474,10 @@ def parse_task(
     if abstain is not None:
         if not abstain.startswith("ABSTAIN:"):
             raise _fail(letter, "", "abstain note", 'the note must start with "ABSTAIN:"')
+        if not abstain.removeprefix("ABSTAIN:").strip():
+            raise _fail(
+                letter, "", "abstain note", '"ABSTAIN:" needs one sentence giving the reason'
+            )
         if golds:
             raise _fail(
                 letter,

@@ -507,6 +507,21 @@ def test_abstain_requires_prefix(run: Run) -> None:
         run(t)
 
 
+def test_abstain_needs_a_reason_sentence(run: Run) -> None:
+    t = next(t for t in export() if t["data"]["letter_id"] == B)
+    t["annotations"][0]["result"][:] = [
+        {
+            "id": "abs",
+            "from_name": "ABSTAIN",
+            "to_name": "text",
+            "type": "textarea",
+            "value": {"text": ["ABSTAIN:  "]},
+        }
+    ]
+    with pytest.raises(AnnotationImportError, match="needs one sentence"):
+        run(t)
+
+
 def test_relation_in_either_direction_is_accepted(run: Run) -> None:
     t = task_a()
     for r in results(t):

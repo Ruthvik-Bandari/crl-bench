@@ -44,6 +44,7 @@ from typing import Final, Literal
 
 from pydantic import ValidationError
 
+from crl_bench.annotation.freeze import labels_line
 from crl_bench.evaluation.agreement import (
     N_RESAMPLES,
     BootstrapCI,
@@ -907,7 +908,9 @@ def run_score_remediation(
         doc_targets=doc_targets or {}, index=index,
     )  # fmt: skip
     gold_label = (
-        f"{len(resolved.golds)} gold letters" if resolved.golds else "none (model inputs only)"
+        f"{len(resolved.golds)} letters; {labels_line(resolved.golds)}"
+        if resolved.golds
+        else "none (model inputs only)"
     )
     info = ScoreInfo(
         matrix=m.name, split=m.split, model=model, model_version=version, gold_label=gold_label,

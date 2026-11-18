@@ -7,6 +7,7 @@ Aggregates only: no letter text, no quotes, no per-item labels. All CIs are perc
 ## Setup
 
 - gold: dev file gold.jsonl, split `dev`; not a headline result
+- Labels: human gold (A1/A2, adjudicated; D-016)
 - model: `recorded` @ `recorded@sha256:57b7c0d85d859c034747532e6747a3f8222d00a283648298dbb02bf82a8f57e3`; condition `closed_book` (T1 is always scored closed-book: the T1 call has no context)
 - T1 prompt: `t1_extraction.v2` (sha256 72b698cf8d8d7173643012a5df4ff4f80d3f2e7b999160fd766bc52be36dd5f4)
 - T2+T3 prompt: `t2t3_classify_map_closed.v1` (sha256 5eeaf7d2e700fa299f74c5f53759ccc0b88a0e8e29aa1c9cbba185bfa8ebd6a2)

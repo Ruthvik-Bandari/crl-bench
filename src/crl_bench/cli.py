@@ -24,9 +24,26 @@ from crl_bench.annotation.assist import (
 from crl_bench.annotation.assist import merge as assist_merge
 from crl_bench.annotation.assist_stats import compute_stats
 from crl_bench.annotation.assist_stats import render as render_stats
-from crl_bench.annotation.freeze import FreezeError, GoldError, freeze
+from crl_bench.annotation.freeze import (
+    FreezeError,
+    GoldError,
+    freeze,
+    freeze_silver,
+    labels_line,
+)
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sample
+from crl_bench.annotation.silver import (
+    CHECK_N,
+    CHECK_SEED,
+    SilverError,
+    build_silver,
+    check_ids,
+    load_check,
+    subset_tasks,
+    write_check,
+)
+from crl_bench.annotation.silver_check import check_report
 from crl_bench.annotation.split import SPLIT_DEFAULT_SEED, SplitError, split_path, write_split
 from crl_bench.annotation.tasks import (
     DEFAULT_OUT,
@@ -878,7 +895,7 @@ def retrieval_eval(
                 f"dev gold version {gold}"
                 if gold
                 else f"dev gold file {dev_gold.name if dev_gold else '?'}"
-            )
+            ) + f"; {labels_line(golds)}"
         ctx = report_context(
             cfg, cfg_sha, manifest_dir=manifest_dir, version=corpus, gold_label=label,
             silver=silver, r=built,
@@ -1870,7 +1887,15 @@ def annotate_export_tasks(
         str | None,
         typer.Option(
             help="dev or test (the split from `gold split`); sample (the test letters Ruthvik "
-            "annotates, from `gold sample`) or double (the sample subset both annotators label)."
+            "annotates, from `gold sample`), double (the sample subset both annotators label) or "
+            "check (D-024: the silver check sample; needs --assisted-from)."
+        ),
+    ] = None,
+    assisted_from: Annotated[
+        Path | None,
+        typer.Option(
+            help="With --split check: the assisted tasks JSON (assist-merge output) to filter; "
+            "--out must then be git-ignored and under annotation/assist/."
         ),
     ] = None,
     out: Annotated[Path, typer.Option(help="Tasks JSON (git-ignored by default).")] = DEFAULT_OUT,
@@ -1885,6 +1910,30 @@ def annotate_export_tasks(
 ) -> None:
     """Write Label Studio tasks: letter text plus rule-based predictions (never annotations)."""
     ids = [i for arg in letters or [] for i in arg.split(",") if i]
+    if (split == "check") != (assisted_from is not None):
+        typer.echo("annotate export-tasks: --split check and --assisted-from go together", err=True)
+        raise typer.Exit(code=1)
+    if split == "check" and assisted_from is not None:
+        if ids:
+            typer.echo("annotate export-tasks: pass --split or --letters, not both", err=True)
+            raise typer.Exit(code=1)
+        try:
+            _require_assist_out(out, assisted_from)
+            require_ignored_output(out, git_ignored)
+            subset = subset_tasks(
+                load_tasks(assisted_from), load_check(manifest_dir, export)["letter_ids"]
+            )
+            atomic_write_text(out, json.dumps(subset, ensure_ascii=False, indent=1) + "\n")
+        except (
+            SilverError,
+            AssistError,
+            UnignoredOutputError,
+            FileNotFoundError,
+            ValueError,
+        ) as exc:
+            _fail(exc, "annotate export-tasks")
+        typer.echo(f"wrote {len(subset)} assisted check tasks to {out}")
+        return
     if split is not None:
         if ids:
             typer.echo("annotate export-tasks: pass --split or --letters, not both", err=True)
@@ -1961,6 +2010,7 @@ def annotate_import(
             lambda text, on: resolve_text(text, on, catalogs),
             load_silver_refs(manifest_dir, export),
             load_guidance_titles(manifest_dir),
+            check_ids(manifest_dir, export),
         )
     except (
         AnnotationImportError,
@@ -2054,6 +2104,123 @@ def annotate_assist_stats(
     typer.echo(f"wrote {out} ({len(stats.per_letter)} letters)")
 
 
+@annotate_app.command("assist-silver")
+def annotate_assist_silver(
+    tasks: Annotated[Path, typer.Option(help="The assisted tasks JSON (assist-merge output).")],
+    out: Annotated[Path, typer.Option(help="Silver letters JSONL; must be git-ignored.")],
+    catalog_dir: CatalogDir = Path("data/catalogs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: Annotated[Path, typer.Option(help="Canonical letter text.")] = Path(
+        "data/interim"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+    force: Annotated[bool, typer.Option("--force", help="Replace an existing --out.")] = False,
+) -> None:
+    """D-024: the shown claude-assist-v1 suggestions as SILVER letters (AI labels, not gold).
+
+    Spans are validated against the canonical letters as `annotate import` does and references
+    are resolved the same way; every reference gets origin `ai_suggested` (no annotator accepted,
+    edited or added it)."""
+    try:
+        require_ignored_output(out, git_ignored)
+        if out.exists() and not force:
+            raise SilverError(f"{out} already exists; pass --force to replace it")
+        data = load_tasks(tasks)
+        canonical = load_canonical(
+            manifest_dir, interim_dir, export, {str(t["data"]["letter_id"]) for t in data}
+        )
+        catalogs = load_catalogs(manifest_dir, catalog_dir)
+        silver_letters, rep = build_silver(
+            data, canonical, lambda text, on: resolve_text(text, on, catalogs)
+        )
+    except (
+        SilverError,
+        AssistError,
+        UnignoredOutputError,
+        TaskExportError,
+        CatalogsMissingError,
+        SnapshotError,
+        FileNotFoundError,
+        KeyError,
+        ValueError,
+    ) as exc:
+        _fail(exc, "annotate assist-silver")
+    write_jsonl(out, silver_letters)
+    typer.echo(
+        f"wrote {rep.letters} silver letters to {out}: {rep.deficiencies} deficiencies, "
+        f"{rep.requests} requests, {rep.references} references; abstained: {len(rep.abstained)}"
+    )
+    if rep.unassisted:
+        typer.echo(
+            "no silver label (no claude-assist-v1 suggestions): " + ", ".join(rep.unassisted),
+            err=True,
+        )
+
+
+@annotate_app.command("silver-sample")
+def annotate_silver_sample(
+    n: Annotated[int, typer.Option(help="Letters to check.")] = CHECK_N,
+    seed: Annotated[int, typer.Option(help="Seed recorded in D-024.")] = CHECK_SEED,
+    force: Annotated[
+        bool, typer.Option("--force", help="Redraw over a different manifest.")
+    ] = False,
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+    manifest_dir: ManifestDir = Path("data/manifests"),
+) -> None:
+    """D-024: draw the seeded sample of gold-sample letters both reviewers check (ids only)."""
+    try:
+        path, result = write_check(manifest_dir, export, n=n, seed=seed, force=force)
+    except (SilverError, SplitError, FileNotFoundError, KeyError, ValueError) as exc:
+        _fail(exc, "annotate silver-sample")
+    typer.echo(f"wrote {path}: {result['n']} letters, seed {result['seed']}")
+    for lid in result["letter_ids"]:
+        typer.echo(f"  {lid}")
+
+
+@annotate_app.command("silver-check")
+def annotate_silver_check(
+    silver: Annotated[Path, typer.Option(help="Silver letters (assist-silver output).")],
+    a1: Annotated[Path, typer.Option(help="A1's `annotate import` of the check export.")],
+    a2: Annotated[Path, typer.Option(help="A2's `annotate import` of the check export.")],
+    out: Annotated[Path, typer.Option(help="Text-free report.")] = Path("reports/silver-check.md"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """D-024: measure the silver labels against the two reviewers (aggregates and ids only)."""
+    try:
+
+        def load(path: Path) -> list[GoldLetter]:
+            return [
+                GoldLetter.model_validate_json(x) for x in path.read_text("utf-8").splitlines() if x
+            ]
+
+        ids = load_check(manifest_dir, export)["letter_ids"]
+        manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
+        family_of = {
+            r.letter_id: r.family_id
+            for r in (
+                LetterRecord.model_validate_json(x)
+                for x in manifest.read_text("utf-8").splitlines()
+            )
+        }
+        text = check_report(
+            load(silver),
+            load(a1),
+            load(a2),
+            check_ids=ids,
+            family_of=family_of,
+            shas={
+                "silver": file_sha256(silver),
+                "A1 check": file_sha256(a1),
+                "A2 check": file_sha256(a2),
+            },
+        )
+    except (SilverError, FileNotFoundError, ValueError, UnicodeDecodeError) as exc:
+        _fail(exc, "annotate silver-check")
+    atomic_write_text(out, text)
+    typer.echo(f"wrote {out} ({len(ids)} check letters)")
+
+
 gold_app = typer.Typer(no_args_is_help=True, help="Dev/test split and the gold freeze.")
 app.add_typer(gold_app, name="gold")
 
@@ -2137,9 +2304,24 @@ def gold_sample(
 
 @gold_app.command("freeze")
 def gold_freeze(
-    a1: Annotated[Path, typer.Option(help="A1's gold letters (pre-adjudication).")],
-    adjudicated: Annotated[Path, typer.Option(help="Adjudicated final gold letters.")],
     version: Annotated[str, typer.Option(help="Gold version, e.g. v1.")],
+    a1: Annotated[Path | None, typer.Option(help="A1's gold letters (pre-adjudication).")] = None,
+    adjudicated: Annotated[
+        Path | None, typer.Option(help="Adjudicated final gold letters.")
+    ] = None,
+    silver: Annotated[
+        Path | None,
+        typer.Option(help="D-024 silver mode: the AI-assisted silver letters (assist-silver)."),
+    ] = None,
+    check_a1: Annotated[
+        Path | None, typer.Option(help="Silver mode: A1's import of the check export.")
+    ] = None,
+    check_a2: Annotated[
+        Path | None, typer.Option(help="Silver mode: A2's import of the check export.")
+    ] = None,
+    check_report_path: Annotated[
+        Path, typer.Option("--check-report", help="Silver mode: `annotate silver-check` output.")
+    ] = Path("reports/silver-check.md"),
     out: Annotated[Path, typer.Option(help="Gold directory.")] = Path("data/gold"),
     a2: Annotated[Path | None, typer.Option(help="A2's gold letters (pre-adjudication).")] = None,
     dev_gold: Annotated[
@@ -2157,21 +2339,47 @@ def gold_freeze(
     ),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
 ) -> None:
-    """Validate and freeze the gold set. Refuses on any gap; never tags (prints the command)."""
+    """Validate and freeze the gold set. Refuses on any gap; never tags (prints the command).
+
+    Human mode: --a1, --adjudicated (and --a2). Silver mode (D-024): --silver, --check-a1 and
+    --check-a2 instead; the labels are then AI-assisted silver, not expert gold."""
     try:
-        meta = freeze(
-            a1=a1,
-            a2=a2,
-            adjudicated=adjudicated,
-            version=version,
-            out_dir=out,
-            manifest_dir=manifest_dir,
-            interim_dir=interim_dir,
-            export=export,
-            adjudication_log=adjudication_log,
-            codebook=codebook,
-            dev_gold=dev_gold,
-        )
+        if silver is not None:
+            if any(x is not None for x in (a1, a2, adjudicated)):
+                raise FreezeError("--silver excludes --a1, --a2 and --adjudicated")
+            if check_a1 is None or check_a2 is None:
+                raise FreezeError("silver mode needs --check-a1 and --check-a2")
+            meta = freeze_silver(
+                silver=silver,
+                check_a1=check_a1,
+                check_a2=check_a2,
+                check_report=check_report_path,
+                version=version,
+                out_dir=out,
+                manifest_dir=manifest_dir,
+                interim_dir=interim_dir,
+                export=export,
+                codebook=codebook,
+                dev_gold=dev_gold,
+            )
+        else:
+            if a1 is None or adjudicated is None:
+                raise FreezeError("give --a1 and --adjudicated, or --silver with the check files")
+            if check_a1 is not None or check_a2 is not None:
+                raise FreezeError("--check-a1 and --check-a2 belong to --silver mode")
+            meta = freeze(
+                a1=a1,
+                a2=a2,
+                adjudicated=adjudicated,
+                version=version,
+                out_dir=out,
+                manifest_dir=manifest_dir,
+                interim_dir=interim_dir,
+                export=export,
+                adjudication_log=adjudication_log,
+                codebook=codebook,
+                dev_gold=dev_gold,
+            )
     except (
         FreezeError,
         SplitError,
@@ -2185,8 +2393,9 @@ def gold_freeze(
     files = f"{out}/{version}/gold-{version}-test.jsonl"
     if c["dev_gold_letters"]:
         files += f" and {out}/{version}/gold-{version}-dev.jsonl"
+    kind = "AI-assisted silver (D-024)" if meta.get("label_source") else "gold"
     typer.echo(
-        f"froze {c['test_gold_letters']} test and {c['dev_gold_letters']} dev gold letters as "
+        f"froze {c['test_gold_letters']} test and {c['dev_gold_letters']} dev {kind} letters as "
         f"{files}"
     )
     typer.echo(f"commit (git add -f {out}/{version}) and then run: git tag gold-{version}")

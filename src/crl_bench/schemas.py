@@ -776,8 +776,13 @@ class ReferencesMeta(_Model):
 # --- Gold annotations (human labels; never produced by code) --------------------------------
 
 ReferenceSource = Literal["named_in_letter", "annotator_chosen"]
-ReferenceOrigin = Literal["prediction_accepted", "prediction_edited", "annotator_added"]
-AnnotatorAlias = Literal["A1", "A2"]
+# ``ai_suggested`` (D-024) marks a reference taken verbatim from the claude-assist-v1 suggestions of
+# a SILVER file: no annotator accepted, edited or added it, so none of the other three is true.
+ReferenceOrigin = Literal[
+    "prediction_accepted", "prediction_edited", "annotator_added", "ai_suggested"
+]
+# SILVER (D-024) is a machine annotator: AI-assisted silver labels, never a human or expert alias.
+AnnotatorAlias = Literal["A1", "A2", "SILVER"]
 
 
 class GoldReference(_Model):

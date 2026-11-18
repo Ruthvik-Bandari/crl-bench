@@ -25,6 +25,8 @@ from crl_bench.annotation.tasks import (
     PRIMARY,
     REFERENCES,
     REQUEST_LABELS,
+    SECONDARY,
+    UNREADABLE,
 )
 from crl_bench.schemas import GoldLetter
 
@@ -115,6 +117,9 @@ class Shown:
     requests: list[tuple[int, int]]
     primary: str | None
     refs: list[tuple[str, str]]
+    secondary: str | None = None
+    unreadable: bool = False
+    note: str | None = None
 
 
 def shown_suggestions(task: dict[str, Any]) -> list[Shown]:
@@ -140,6 +145,13 @@ def shown_suggestions(task: dict[str, Any]) -> list[Shown]:
         lines: list[str] = next(
             (r["value"]["text"] for r in own if r.get("from_name") == REFERENCES), []
         )
+        secondary = next(
+            (r["value"]["choices"][0] for r in own if r.get("from_name") == SECONDARY), None
+        )
+        unreadable = any(r.get("from_name") == UNREADABLE for r in own)
+        note_lines: list[str] = next(
+            (r["value"]["text"] for r in own if r.get("from_name") == NOTE), []
+        )
         out.append(
             Shown(
                 d["value"]["start"],
@@ -147,6 +159,9 @@ def shown_suggestions(task: dict[str, Any]) -> list[Shown]:
                 sorted(reqs[did]),
                 primary,
                 parse_ref_lines(lines),
+                secondary,
+                unreadable,
+                "\n".join(note_lines) or None,
             )
         )
     return sorted(out, key=lambda x: x.start)

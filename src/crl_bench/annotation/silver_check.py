@@ -13,7 +13,14 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from crl_bench.annotation.silver import LABELS_LINE, SilverError
+from crl_bench.annotation.silver import (
+    AI_CHECK,
+    AI_DISCLOSURE,
+    HUMAN_CHECK,
+    LABELS_LINE,
+    LABELS_LINE_AI,
+    SilverError,
+)
 from crl_bench.evaluation.agreement import (
     AgreementError,
     AgreementResult,
@@ -24,7 +31,20 @@ from crl_bench.evaluation.agreement import (
 from crl_bench.hashing import sha256_file
 from crl_bench.schemas import GoldDeficiency, GoldLetter
 
-REVIEWERS = ("A1", "A2")
+REVIEWERS = HUMAN_CHECK
+
+
+def check_aliases(check1: Sequence[GoldLetter], check2: Sequence[GoldLetter]) -> tuple[str, str]:
+    """The reviewer aliases of the two check files: (A1, A2) for human reviewers, (AI1, AI2) for
+    the blind AI re-annotators (D-024 amendment). Anything else, or a mix, is refused."""
+    got = ({g.annotator for g in check1}, {g.annotator for g in check2})
+    for want in (HUMAN_CHECK, AI_CHECK):
+        if got == ({want[0]}, {want[1]}):
+            return want
+    raise SilverError(
+        f"check files must hold A1 and A2 (human) or AI1 and AI2 (AI); got "
+        f"{sorted(got[0])} and {sorted(got[1])}"
+    )
 
 
 def _norm(s: str) -> str:
@@ -150,48 +170,56 @@ def _vs_silver(res: AgreementResult, who: str) -> list[str]:
     ]
 
 
-def check_report(
-    silver: Sequence[GoldLetter],
-    a1: Sequence[GoldLetter],
-    a2: Sequence[GoldLetter],
-    *,
-    check_ids: Sequence[str],
-    family_of: Mapping[str, str],
-    shas: Mapping[str, str],
-) -> str:
-    """The text-free measurement report; refuses unless both reviewers cover the whole check
-    sample and the silver file holds every check letter."""
-    want = set(check_ids)
-    sv = _index(silver, "silver", "SILVER")
-    rev = {"A1": _index(a1, "A1", "A1"), "A2": _index(a2, "A2", "A2")}
-    miss = sorted(want - sv.keys())
-    if miss:
-        raise SilverError(f"silver is missing check letters {miss}")
-    for who, rows in rev.items():
-        if set(rows) != want:
-            raise SilverError(
-                f"{who} must hold exactly the check sample; missing {sorted(want - rows.keys())}, "
-                f"not on the list {sorted(rows.keys() - want)}"
-            )
-    sil = [sv[i] for i in sorted(want)]
-    out = [
-        "# Silver label check (D-024)",
-        "",
-        f"Labels: {LABELS_LINE}. The silver labels are the claude-assist-v1 suggestions exactly as "
-        "merged into the assisted task file. This report measures them; it changes none.",
-        "",
-        "**The reviewers are non-experts.** Neither A1 nor A2 has regulatory domain knowledge and "
-        "no outside expert was available. Agreement of silver with a reviewer is evidence of "
-        "consistency with a careful non-expert reading, not of regulatory correctness.",
-        "",
-        "Text-free: letter ids, counts and rates only. Spans match one-to-one at character "
-        "IoU >= 0.5 (the agreement code of D-001).",
-        "",
+def _head(ai: bool, who: tuple[str, str], want: set[str], shas: Mapping[str, str]) -> list[str]:
+    inputs = [
         "## Inputs",
         "",
         f"- check sample: {len(want)} letters: " + ", ".join(sorted(want)),
         *[f"- sha256 {k}: `{v}`" for k, v in sorted(shas.items())],
         "",
+    ]
+    if ai:
+        return [
+            "# Silver label check: AI-to-AI agreement (D-024 amendment)",
+            "",
+            f"Labels: {LABELS_LINE_AI}. The silver labels are the final AI labels (after the "
+            "multi-agent review). This report measures them; it changes none.",
+            "",
+            f"**{AI_DISCLOSURE}**",
+            "",
+            f"**The annotators are AI reviewers.** {who[0]} and {who[1]} are fresh AI agents that "
+            "re-annotated the check letters independently from scratch, without access to the "
+            "silver labels. This measures AI-to-AI agreement, not accuracy: no human and no "
+            "expert checked any label.",
+            "",
+            "Text-free: letter ids, counts and rates only. Spans match one-to-one at character "
+            "IoU >= 0.5 (the agreement code of D-001).",
+            "",
+            *inputs,
+            "## How each AI reviewer's labels compare with silver",
+            "",
+            "`accepted`: identical to silver in span, categories, UNREADABLE, references and "
+            "request spans. `edited`: matched but different. `deleted`: in silver, not found by "
+            "the reviewer. `added`: the reviewer's own, not in silver. The reviewers were blind, "
+            "so these counts are agreement, not review actions. Rates divide by the silver items, "
+            "except `added per final item`, which divides by the reviewer's final items.",
+            "",
+        ]
+    return [
+        "# Silver label check (D-024)",
+        "",
+        f"Labels: {LABELS_LINE}. The silver labels are the claude-assist-v1 suggestions exactly "
+        "as merged into the assisted task file. This report measures them; it changes none.",
+        "",
+        "**The reviewers are non-expert human reviewers.** Neither A1 nor A2 has regulatory "
+        "domain knowledge and no outside expert was available. Agreement of silver with a "
+        "reviewer is evidence of consistency with a careful non-expert reading, not of "
+        "regulatory correctness.",
+        "",
+        "Text-free: letter ids, counts and rates only. Spans match one-to-one at character "
+        "IoU >= 0.5 (the agreement code of D-001).",
+        "",
+        *inputs,
         "## What each reviewer did to the AI suggestions",
         "",
         "`accepted`: identical in span, categories, UNREADABLE, references and request spans. "
@@ -200,26 +228,56 @@ def check_report(
         "divides by the reviewer's final items.",
         "",
     ]
+
+
+def check_report(
+    silver: Sequence[GoldLetter],
+    check1: Sequence[GoldLetter],
+    check2: Sequence[GoldLetter],
+    *,
+    check_ids: Sequence[str],
+    family_of: Mapping[str, str],
+    shas: Mapping[str, str],
+) -> str:
+    """The text-free measurement report; refuses unless both reviewers cover the whole check
+    sample and the silver file holds every check letter. The wording follows the reviewer
+    aliases: A1/A2 are non-expert humans, AI1/AI2 are blind AI agents (never called human)."""
+    want = set(check_ids)
+    who = check_aliases(check1, check2)
+    ai = who == AI_CHECK
+    sv = _index(silver, "silver", "SILVER")
+    rev = {who[0]: _index(check1, who[0], who[0]), who[1]: _index(check2, who[1], who[1])}
+    miss = sorted(want - sv.keys())
+    if miss:
+        raise SilverError(f"silver is missing check letters {miss}")
+    for name, rows in rev.items():
+        if set(rows) != want:
+            raise SilverError(
+                f"{name} must hold exactly the check sample; missing {sorted(want - rows.keys())}, "
+                f"not on the list {sorted(rows.keys() - want)}"
+            )
+    sil = [sv[i] for i in sorted(want)]
+    out = _head(ai, who, want, shas)
     counts: dict[str, dict[str, Counter[str]]] = {}
-    for who in REVIEWERS:
-        counts[who] = {i: suggestion_counts(sv[i], rev[who][i]) for i in sorted(want)}
+    for name in who:
+        counts[name] = {i: suggestion_counts(sv[i], rev[name][i]) for i in sorted(want)}
         total: Counter[str] = Counter()
-        for c in counts[who].values():
+        for c in counts[name].values():
             total.update(c)
-        out += [f"### {who}", "", *_sug_table(counts[who], total), ""]
+        out += [f"### {name}", "", *_sug_table(counts[name], total), ""]
     out += ["## Silver quality against each reviewer", ""]
     try:
-        for who in REVIEWERS:
+        for name in who:
             res = compute_agreement(
                 [_as(g, "A1") for g in sil],
-                [_as(rev[who][i], "A2") for i in sorted(want)],
+                [_as(rev[name][i], "A2") for i in sorted(want)],
                 family_of,
                 n_resamples=2,
             )
-            out += _vs_silver(res, who)
+            out += _vs_silver(res, name)
         pair = compute_agreement(
-            [rev["A1"][i] for i in sorted(want)],
-            [rev["A2"][i] for i in sorted(want)],
+            [_as(rev[who[0]][i], "A1") for i in sorted(want)],
+            [_as(rev[who[1]][i], "A2") for i in sorted(want)],
             family_of,
             n_resamples=2,
         )
@@ -227,30 +285,47 @@ def check_report(
         raise SilverError(f"agreement could not be computed: {exc}") from exc
     ex, cl = pair.extraction.b_vs_a, pair.classification
     out += [
-        "## A1 against A2 on the check sample",
+        f"## {who[0]} against {who[1]} on the check sample",
         "",
-        "Both reviewed the same AI suggestions, so this is not independent annotation.",
+        (
+            "Both are blind AI annotators of the same model family, so their errors are "
+            "correlated. This is AI-to-AI agreement, not accuracy."
+            if ai
+            else "Both reviewed the same AI suggestions, so this is not independent annotation."
+        ),
         "",
-        f"- Deficiency level: A1 items {ex.n_a}, A2 items {ex.n_b}, matched {ex.matched}; "
-        f"A2 against A1: precision {fmt_metric(ex.precision)}, recall {fmt_metric(ex.recall)}, "
-        f"F1 {fmt_metric(ex.f1)}.",
+        f"- Deficiency level: {who[0]} items {ex.n_a}, {who[1]} items {ex.n_b}, matched "
+        f"{ex.matched}; {who[1]} against {who[0]}: precision {fmt_metric(ex.precision)}, recall "
+        f"{fmt_metric(ex.recall)}, F1 {fmt_metric(ex.f1)}.",
         f"- Primary category on matched items: {cl.kappa.n} compared; raw agreement "
         f"{fmt_metric(cl.kappa.raw_agreement)}; Cohen's kappa {fmt_metric(cl.kappa.kappa)}"
         + ("" if cl.kappa.reason is None else f" ({cl.kappa.reason})")
         + ".",
-        f"- FDA requests inside matched deficiencies: A1 {pair.requests.prf.n_a}, "
-        f"A2 {pair.requests.prf.n_b}, matched {pair.requests.prf.matched}; "
+        f"- FDA requests inside matched deficiencies: {who[0]} {pair.requests.prf.n_a}, "
+        f"{who[1]} {pair.requests.prf.n_b}, matched {pair.requests.prf.matched}; "
         f"F1 {fmt_metric(pair.requests.prf.f1)}.",
         "",
         "## Caveats",
         "",
-        "- The reviewers are non-experts; no expert reviewed any label (D-024).",
+    ]
+    if ai:
+        out += [
+            "- AI-only labels: no human validation (D-024 amendment).",
+            "- The reviewers and annotators are the same model family as the labeler, so their "
+            "errors are correlated and agreement overstates accuracy.",
+            "- The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude.",
+        ]
+    else:
+        out += [
+            "- The reviewers are non-experts; no expert reviewed any label (D-024).",
+            "- Both reviewers saw the AI suggestions, which anchors them toward accepting. "
+            "Acceptance rates therefore overstate quality relative to independent annotation.",
+        ]
+    out += [
         f"- The sample is {len(want)} letters. Rates are descriptive; no confidence interval is "
         "claimed and no threshold is tested.",
         "- Full double annotation and its agreement milestones (M1 pilot kappa, M2 kappa on the "
         "double list) are dropped (D-024 item 7). The kappa above is descriptive only.",
-        "- Both reviewers saw the AI suggestions, which anchors them toward accepting. Acceptance "
-        "rates therefore overstate quality relative to independent annotation.",
         "- The check changes no silver label: no correction is applied (D-024 item 2).",
         "",
     ]

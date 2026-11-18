@@ -45,6 +45,7 @@ from typing import Final, Literal
 from pydantic import ValidationError
 
 from crl_bench.annotation.freeze import labels_line
+from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI
 from crl_bench.evaluation.agreement import (
     N_RESAMPLES,
     BootstrapCI,
@@ -909,6 +910,7 @@ def run_score_remediation(
     )  # fmt: skip
     gold_label = (
         f"{len(resolved.golds)} letters; {labels_line(resolved.golds)}"
+        + (f". {AI_DISCLOSURE}" if LABELS_LINE_AI in labels_line(resolved.golds) else "")
         if resolved.golds
         else "none (model inputs only)"
     )

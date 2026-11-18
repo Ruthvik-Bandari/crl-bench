@@ -391,3 +391,196 @@ def test_cli_export_check_tasks_and_assist_silver_need_ignored_paths(
     )
     assert res.exit_code == 1
     assert not silver_out.exists()
+
+
+# --- D-024 amendment: AI-only labels --------------------------------------------------------------
+
+AI_LINE = "AI-only silver (D-024 amendment), no human validation"
+
+
+def test_build_silver_alias_ai1(assisted_task: dict[str, Any], real_catalogs: Catalogs) -> None:
+    rows, _ = build_silver(
+        [assisted_task], canonical(), lambda x, on: resolve_text(x, on, real_catalogs), "AI1"
+    )
+    assert rows[0].annotator == "AI1"
+    assert all(r.origin == "ai_suggested" for d in rows[0].deficiencies for r in d.references)
+
+
+def make_ai_report(repo: Repo, ids: list[str]) -> tuple[str, Path, Path, Path]:
+    sv = silver_rows(repo)
+    ai1 = reviewer(sv, "AI1", ids)
+    ai2 = [
+        gold(g.letter_id, g.text_sha256, "AI2", Category.NONCLINICAL) if i == 0 else g
+        for i, g in enumerate(reviewer(sv, "AI2", ids))
+    ]
+    paths = (
+        dump(repo.tmp / "silver.jsonl", sv),
+        dump(repo.tmp / "cai1.jsonl", ai1),
+        dump(repo.tmp / "cai2.jsonl", ai2),
+    )
+    text = check_report(
+        sv, ai1, ai2, check_ids=ids, family_of={i: f"fam-{i}" for i in repo.sample_ids},
+        shas={f"s{n}": sha256_file(p) for n, p in enumerate(paths)},
+    )  # fmt: skip
+    return text, *paths
+
+
+def test_ai_check_report_never_says_human_for_ai_reviewers(repo: Repo) -> None:
+    ids = write_check(repo.man, EXPORT, n=3, seed=1)[1]["letter_ids"]
+    text, *_ = make_ai_report(repo, ids)
+    assert f"Labels: {AI_LINE}" in text
+    assert "AI-only labels: no human validation (D-024 amendment)" in text
+    assert "same model family as the labeler" in text
+    assert "are not Claude" in text
+    assert "AI-to-AI agreement, not accuracy" in text
+    assert "AI reviewer" in text
+    for bad in ("non-expert human", "non-experts", "A1", "A2", "careful non-expert"):
+        assert bad not in text
+    assert "| deficiencies | 3 | 2 | 1 | 0 | 0 |" in text
+    human, *_ = make_report(repo, ids)
+    assert "non-expert human reviewer" in human
+    assert "AI reviewer" not in human
+
+
+def test_check_report_refuses_mixed_or_wrong_aliases(repo: Repo) -> None:
+    ids = write_check(repo.man, EXPORT, n=3, seed=1)[1]["letter_ids"]
+    sv = silver_rows(repo)
+    for a, b in (("A1", "AI2"), ("AI1", "A2"), ("AI2", "AI1"), ("SILVER", "A2")):
+        with pytest.raises(SilverError, match=r"A1 and A2 \(human\) or AI1 and AI2"):
+            check_report(
+                sv, reviewer(sv, a, ids), reviewer(sv, b, ids), check_ids=ids,
+                family_of={}, shas={},
+            )  # fmt: skip
+
+
+def run_ai_freeze(repo: Repo) -> dict[str, Any]:
+    ids = load_check(repo.man, EXPORT)["letter_ids"]
+    text, silver_f, c1, c2 = make_ai_report(repo, ids)
+    report = repo.tmp / "silver-check-ai.md"
+    report.write_text(text)
+    return freeze_silver(
+        silver=silver_f, check_a1=c1, check_a2=c2, check_report=report, version="v1",
+        out_dir=repo.out, manifest_dir=repo.man, interim_dir=repo.interim, export=EXPORT,
+        codebook=repo.codebook,
+    )  # fmt: skip
+
+
+def test_freeze_silver_with_ai_checks_records_ai_only(repo: Repo) -> None:
+    write_check(repo.man, EXPORT, n=3, seed=1)
+    meta = run_ai_freeze(repo)
+    assert meta["label_source"] == "ai_only_silver"
+    assert meta["label_source_statement"] == f"Labels: {AI_LINE}"
+    assert meta["annotator_aliases"] == ["AI1", "AI2", "SILVER"]
+    assert (repo.out / "v1" / "check" / "AI1.jsonl").is_file()
+    test = load_gold("v1", "test", gold_dir=repo.out, manifest_dir=repo.man)
+    assert labels_line(test, frozen_meta("v1", repo.out)) == f"Labels: {AI_LINE}"
+
+
+def test_freeze_silver_refuses_mixed_check_aliases(repo: Repo) -> None:
+    write_check(repo.man, EXPORT, n=3, seed=1)
+    ids = load_check(repo.man, EXPORT)["letter_ids"]
+    mixed = dump(repo.tmp / "mixed.jsonl", reviewer(silver_rows(repo), "AI2", ids))
+    with pytest.raises(FreezeError, match=r"A1 and A2 \(human\) or AI1 and AI2"):
+        run_silver(repo, check_a2=mixed)  # A1 + AI2
+
+
+def test_cli_ai_check_report_and_freeze(repo: Repo) -> None:
+    common = ["--manifest-dir", str(repo.man), "--export", EXPORT]
+    write_check(repo.man, EXPORT, n=3, seed=1)
+    ids = load_check(repo.man, EXPORT)["letter_ids"]
+    _, silver_f, c1, c2 = make_ai_report(repo, ids)
+    out = repo.tmp / "reports" / "silver-check.md"
+    res = runner.invoke(
+        cli.app,
+        ["annotate", "silver-check", "--silver", str(silver_f), "--check1", str(c1),
+         "--check2", str(c2), "--out", str(out), *common],
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    assert f"Labels: {AI_LINE}" in out.read_text()
+    res = runner.invoke(
+        cli.app,
+        ["gold", "freeze", "--version", "v1", "--out", str(repo.out), "--interim-dir",
+         str(repo.interim), "--codebook", str(repo.codebook), "--silver", str(silver_f),
+         "--check-a1", str(c1), "--check-a2", str(c2), "--check-report", str(out), *common],
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    assert "AI-only silver (D-024 amendment)" in res.output
+
+
+def test_cli_assist_silver_rejects_unknown_alias(repo: Repo) -> None:
+    res = runner.invoke(
+        cli.app,
+        ["annotate", "assist-silver", "--tasks", "x.json", "--out", "y.jsonl", "--alias", "A1"],
+    )
+    assert res.exit_code == 1
+    assert "SILVER, AI1 or AI2" in res.output
+
+
+def test_assist_merge_accepts_a_ten_letter_task_subset() -> None:
+    tasks = [task(), {**task(), "data": {**task()["data"], "letter_id": "crl-other"}}]
+    out, rep = merge(tasks, {A: sug()})
+    assert [t["data"]["letter_id"] for t in out] == [A, "crl-other"]
+    assert rep.assisted == [A]
+    assert rep.rule_based == ["crl-other"]
+
+
+def write_log(path: Path, rows: list[dict[str, Any]]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+def log_row(**over: Any) -> dict[str, Any]:
+    return {"letter_id": "crl-a", "def": 1, "action": "edit_category", "rule": "R3",
+            "decision": "accepted", **over}  # fmt: skip
+
+
+def test_review_report_counts_and_never_prints_rationales(tmp_path: Path) -> None:
+    prose = "the sponsor quoted SECRET PROSE"
+    log = write_log(
+        tmp_path / "log.jsonl",
+        [
+            log_row(rationale=prose),
+            log_row(decision="rejected", rationale=prose),
+            log_row(letter_id="crl-b", action="delete", rule="R1"),
+            log_row(letter_id="crl-b", action="delete", rule="R1", rationale=prose),
+            log_row(letter_id="crl-c", action="add", rule="R2", decision="rejected"),
+        ],
+    )
+    out = tmp_path / "reports" / "silver-review-log.md"
+    res = runner.invoke(
+        cli.app, ["annotate", "silver-review-report", "--log", str(log), "--out", str(out)]
+    )
+    assert res.exit_code == 0, res.output
+    text = out.read_text()
+    assert "SECRET" not in text
+    assert "SECRET" not in res.output
+    assert "- proposals: 5; accepted 3; rejected 2; accept rate 0.600" in text
+    assert "| delete | 2 | 2 | 0 | 1.000 |" in text
+    assert "| edit_category | 2 | 1 | 1 | 0.500 |" in text
+    assert "| R2 | 1 | 0 | 1 | 0.000 |" in text
+    assert "| crl-b | 2 | 2 | 0 | 1.000 |" in text
+    assert "AI-only labels: no human validation (D-024 amendment)" in text
+    assert sha256_file(log) in text
+
+
+def test_review_report_refuses_bad_rows(tmp_path: Path) -> None:
+    for bad in (
+        log_row(rule="the letter says the process is inadequate"),
+        log_row(decision="maybe"),
+        {"letter_id": "crl-a"},
+    ):
+        log = write_log(tmp_path / "bad.jsonl", [bad])
+        res = runner.invoke(
+            cli.app,
+            [
+                "annotate",
+                "silver-review-report",
+                "--log",
+                str(log),
+                "--out",
+                str(tmp_path / "o.md"),
+            ],
+        )
+        assert res.exit_code == 1
+        assert "inadequate" not in res.output
+    assert not (tmp_path / "o.md").exists()

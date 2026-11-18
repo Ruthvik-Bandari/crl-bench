@@ -782,7 +782,8 @@ ReferenceOrigin = Literal[
     "prediction_accepted", "prediction_edited", "annotator_added", "ai_suggested"
 ]
 # SILVER (D-024) is a machine annotator: AI-assisted silver labels, never a human or expert alias.
-AnnotatorAlias = Literal["A1", "A2", "SILVER"]
+# AI1 and AI2 (D-024 amendment) are the two blind AI re-annotators of the check letters.
+AnnotatorAlias = Literal["A1", "A2", "SILVER", "AI1", "AI2"]
 
 
 class GoldReference(_Model):

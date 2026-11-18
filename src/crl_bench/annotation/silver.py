@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 
@@ -48,8 +48,21 @@ from crl_bench.schemas import (
 
 LABEL_SOURCE = "ai_assisted_silver"
 LABELS_LINE = "AI-assisted silver (D-024), not expert gold"
+# D-024 amendment (2026-11-18): the human check is dropped; the labels are AI-only.
+LABEL_SOURCE_AI = "ai_only_silver"
+LABELS_LINE_AI = "AI-only silver (D-024 amendment), no human validation"
+AI_DISCLOSURE = (
+    "AI-only labels: no human validation (D-024 amendment). The reviewers and annotators are the "
+    "same model family as the labeler, so their errors are correlated and agreement overstates "
+    "accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude."
+)
+HUMAN_CHECK = ("A1", "A2")
+AI_CHECK = ("AI1", "AI2")
 CHECK_SEED = 20261118  # the date of D-024; recorded in protocols/decisions.md
 CHECK_N = 10
+
+
+SilverAlias = Literal["SILVER", "AI1", "AI2"]
 
 
 class SilverError(ValueError):
@@ -81,7 +94,12 @@ def _abstain(task: dict[str, Any]) -> str | None:
     return None
 
 
-def silver_letter(task: dict[str, Any], canon: CanonicalLetter, resolver: Resolver) -> GoldLetter:
+def silver_letter(
+    task: dict[str, Any],
+    canon: CanonicalLetter,
+    resolver: Resolver,
+    alias: SilverAlias = "SILVER",
+) -> GoldLetter:
     """One assisted task to a SILVER ``GoldLetter``; every span is checked as the importer does."""
     data = task["data"]
     lid = canon.letter.letter_id
@@ -147,14 +165,17 @@ def silver_letter(task: dict[str, Any], canon: CanonicalLetter, resolver: Resolv
     return GoldLetter(
         letter_id=lid,
         text_sha256=sha,
-        annotator="SILVER",
+        annotator=alias,
         deficiencies=items,
         abstain_note=abstain,
     )
 
 
 def build_silver(
-    tasks: list[dict[str, Any]], canonical: Mapping[str, CanonicalLetter], resolver: Resolver
+    tasks: list[dict[str, Any]],
+    canonical: Mapping[str, CanonicalLetter],
+    resolver: Resolver,
+    alias: SilverAlias = "SILVER",
 ) -> tuple[list[GoldLetter], SilverReport]:
     """Silver letters for every assisted task; tasks without suggestions are only reported."""
     out: list[GoldLetter] = []
@@ -166,7 +187,7 @@ def build_silver(
         if not is_assisted(task):
             unassisted.append(lid)
             continue
-        out.append(silver_letter(task, canonical[lid], resolver))
+        out.append(silver_letter(task, canonical[lid], resolver, alias))
     ids = [g.letter_id for g in out]
     if len(ids) != len(set(ids)):
         raise SilverError("a letter appears twice in the assisted tasks")

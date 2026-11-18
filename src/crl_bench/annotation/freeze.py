@@ -43,7 +43,16 @@ from pydantic import ValidationError
 
 from crl_bench.annotation.presegment import furniture_edge, furniture_spans
 from crl_bench.annotation.sample import sample_path
-from crl_bench.annotation.silver import LABEL_SOURCE, LABELS_LINE, SilverError, load_check
+from crl_bench.annotation.silver import (
+    AI_CHECK,
+    HUMAN_CHECK,
+    LABEL_SOURCE,
+    LABEL_SOURCE_AI,
+    LABELS_LINE,
+    LABELS_LINE_AI,
+    SilverError,
+    load_check,
+)
 from crl_bench.annotation.split import load_split, load_split_letters, split_path
 from crl_bench.annotation.tasks import (
     CanonicalLetter,
@@ -587,7 +596,8 @@ def freeze_silver(
     """Freeze AI-assisted silver labels (D-024). Final test labels = the silver file; there is no
     A1/A2/adjudication requirement. The two check imports and the check report are recorded, not
     applied: no correction changes a silver label. Same layout, version rules and tag mechanics
-    (``gold-<v>``) as ``freeze``; the meta states ``label_source: "ai_assisted_silver"``."""
+    (``gold-<v>``) as ``freeze``; the meta states ``label_source: "ai_assisted_silver"`` (human
+    check files A1/A2) or ``"ai_only_silver"`` (blind AI check files AI1/AI2; D-024 amendment)."""
     if not _VERSION.match(version):
         raise FreezeError(f"--version must look like v1 or v1.1, got {version!r}")
     final_dir = version_dir(out_dir, version)
@@ -612,8 +622,20 @@ def freeze_silver(
     anchor = _anchor(manifest_dir, export)
 
     gs = _load_gold(silver, "silver", "SILVER")
-    g1 = _load_gold(check_a1, "check A1", "A1")
-    g2 = _load_gold(check_a2, "check A2", "A2")
+    # Human check files (A1, A2) or blind AI re-annotation files (AI1, AI2; D-024 amendment).
+    g1 = _load_gold(check_a1, "check 1", None)
+    g2 = _load_gold(check_a2, "check 2", None)
+    got = ({g.annotator for g in g1}, {g.annotator for g in g2})
+    kind = next(
+        (w for w in (HUMAN_CHECK, AI_CHECK) if got == ({w[0]}, {w[1]})),
+        None,
+    )
+    if kind is None:
+        raise FreezeError(
+            "check files must be annotated A1 and A2 (human) or AI1 and AI2 (AI); got "
+            f"{sorted(got[0])} and {sorted(got[1])}"
+        )
+    ai = kind == AI_CHECK
     gdev = _load_gold(dev_gold, "dev gold", None) if dev_gold is not None else []
     if {g.letter_id for g in gs} != in_sample:
         have = {g.letter_id for g in gs}
@@ -622,7 +644,7 @@ def freeze_silver(
             f"missing {_ids(sorted(in_sample - have))}, "
             f"not in the sample {_ids(sorted(have - in_sample))}"
         )
-    for golds, label in ((g1, "check A1"), (g2, "check A2")):
+    for golds, label in ((g1, "check 1"), (g2, "check 2")):
         if {g.letter_id for g in golds} != check_set:
             raise FreezeError(
                 f"{label} must hold exactly the check sample ({len(check_set)} letters)"
@@ -635,7 +657,7 @@ def freeze_silver(
             f"check report {check_report} does not exist; run `annotate silver-check`"
         )
     report_text = check_report.read_text("utf-8")
-    for name, path in (("silver", silver), ("check A1", check_a1), ("check A2", check_a2)):
+    for name, path in (("silver", silver), ("check 1", check_a1), ("check 2", check_a2)):
         if sha256_file(path) not in report_text:
             raise FreezeError(
                 f"the check report was not made from this {name} file (sha256 absent)"
@@ -644,7 +666,7 @@ def freeze_silver(
     canonical = load_canonical(
         manifest_dir, interim_dir, export, {g.letter_id for g in (*gs, *g1, *g2, *gdev)}
     )
-    for golds, label in ((gs, "silver"), (g1, "check A1"), (g2, "check A2"), (gdev, "dev gold")):
+    for golds, label in ((gs, "silver"), (g1, "check 1"), (g2, "check 2"), (gdev, "dev gold")):
         _check_text(golds, label, canonical)
     stale = sorted(
         i
@@ -670,9 +692,9 @@ def freeze_silver(
     meta: dict[str, Any] = {
         "version": version,
         "export": export,
-        "label_source": LABEL_SOURCE,
-        "label_source_statement": f"Labels: {LABELS_LINE}",
-        "decision": "D-024",
+        "label_source": LABEL_SOURCE_AI if ai else LABEL_SOURCE,
+        "label_source_statement": f"Labels: {LABELS_LINE_AI if ai else LABELS_LINE}",
+        "decision": "D-024 amendment" if ai else "D-024",
         "codebook_version": codebook_version(codebook),
         "annotator_aliases": sorted({g.annotator for g in (*gs, *g1, *g2, *gdev)}),
         "anchor": anchor,
@@ -699,8 +721,8 @@ def freeze_silver(
     tmp = Path(tempfile.mkdtemp(dir=out_dir, prefix=f".freeze-{version}-"))
     try:
         (tmp / "check").mkdir()
-        atomic_write_bytes(tmp / "check" / "A1.jsonl", check_a1.read_bytes())
-        atomic_write_bytes(tmp / "check" / "A2.jsonl", check_a2.read_bytes())
+        atomic_write_bytes(tmp / "check" / f"{kind[0]}.jsonl", check_a1.read_bytes())
+        atomic_write_bytes(tmp / "check" / f"{kind[1]}.jsonl", check_a2.read_bytes())
         atomic_write_bytes(tmp / "check" / "silver-check.md", check_report.read_bytes())
         atomic_write_bytes(tmp / f"gold-{version}-test.jsonl", silver.read_bytes())
         if dev_gold is not None:
@@ -722,9 +744,10 @@ def labels_line(golds: Iterable[GoldLetter], version_meta: dict[str, Any] | None
     gold made only of SILVER letters (an unfrozen dev file), reads as silver; anything else is human
     gold (D-016)."""
     rows = list(golds)
-    silver = (version_meta or {}).get("label_source") == LABEL_SOURCE or (
-        bool(rows) and all(g.annotator == "SILVER" for g in rows)
-    )
+    source = (version_meta or {}).get("label_source")
+    if source == LABEL_SOURCE_AI:
+        return f"Labels: {LABELS_LINE_AI}"
+    silver = source == LABEL_SOURCE or (bool(rows) and all(g.annotator == "SILVER" for g in rows))
     return f"Labels: {LABELS_LINE}" if silver else "Labels: human gold (A1/A2, adjudicated; D-016)"
 
 

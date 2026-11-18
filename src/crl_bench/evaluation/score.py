@@ -90,6 +90,7 @@ from typing import Final
 from pydantic import ValidationError
 
 from crl_bench.annotation.freeze import frozen_meta, labels_line, load_gold
+from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI
 from crl_bench.annotation.tasks import committed_text_hashes, load_canonical
 from crl_bench.corpus.build import corpus_paths
 from crl_bench.evaluation.agreement import (
@@ -1492,6 +1493,7 @@ def render_score(
         f"- gold: {setup.gold_version}, split `{setup.split}`; "
         + ("headline-eligible (test split)" if setup.headline else "not a headline result"),
         *([f"- {setup.labels}"] if setup.labels else []),
+        *([f"- {AI_DISCLOSURE}"] if LABELS_LINE_AI in setup.labels else []),
         f"- model: `{setup.model}` @ `{setup.model_version}`; condition `{setup.condition}` "
         "(T1 is always scored closed-book: the T1 call has no context)",
         f"- T1 prompt: `{setup.t1_prompt}` (sha256 {setup.t1_prompt_sha256})",

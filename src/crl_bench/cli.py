@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Literal, NoReturn, cast
 
 import typer
 
@@ -36,6 +36,7 @@ from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sam
 from crl_bench.annotation.silver import (
     CHECK_N,
     CHECK_SEED,
+    SilverAlias,
     SilverError,
     build_silver,
     check_ids,
@@ -43,7 +44,8 @@ from crl_bench.annotation.silver import (
     subset_tasks,
     write_check,
 )
-from crl_bench.annotation.silver_check import check_report
+from crl_bench.annotation.silver_check import check_aliases, check_report
+from crl_bench.annotation.silver_review import report_from_file
 from crl_bench.annotation.split import SPLIT_DEFAULT_SEED, SplitError, split_path, write_split
 from crl_bench.annotation.tasks import (
     DEFAULT_OUT,
@@ -2115,6 +2117,13 @@ def annotate_assist_silver(
     ),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
     force: Annotated[bool, typer.Option("--force", help="Replace an existing --out.")] = False,
+    alias: Annotated[
+        str,
+        typer.Option(
+            help="Annotator alias: SILVER (final labels) or AI1/AI2 (blind AI re-annotators of "
+            "the check letters; D-024 amendment)."
+        ),
+    ] = "SILVER",
 ) -> None:
     """D-024: the shown claude-assist-v1 suggestions as SILVER letters (AI labels, not gold).
 
@@ -2122,6 +2131,8 @@ def annotate_assist_silver(
     are resolved the same way; every reference gets origin `ai_suggested` (no annotator accepted,
     edited or added it)."""
     try:
+        if alias not in ("SILVER", "AI1", "AI2"):
+            raise SilverError("--alias must be SILVER, AI1 or AI2")
         require_ignored_output(out, git_ignored)
         if out.exists() and not force:
             raise SilverError(f"{out} already exists; pass --force to replace it")
@@ -2131,7 +2142,10 @@ def annotate_assist_silver(
         )
         catalogs = load_catalogs(manifest_dir, catalog_dir)
         silver_letters, rep = build_silver(
-            data, canonical, lambda text, on: resolve_text(text, on, catalogs)
+            data,
+            canonical,
+            lambda text, on: resolve_text(text, on, catalogs),
+            cast("SilverAlias", alias),
         )
     except (
         SilverError,
@@ -2180,13 +2194,30 @@ def annotate_silver_sample(
 @annotate_app.command("silver-check")
 def annotate_silver_check(
     silver: Annotated[Path, typer.Option(help="Silver letters (assist-silver output).")],
-    a1: Annotated[Path, typer.Option(help="A1's `annotate import` of the check export.")],
-    a2: Annotated[Path, typer.Option(help="A2's `annotate import` of the check export.")],
+    check1: Annotated[
+        Path,
+        typer.Option(
+            "--check1",
+            "--a1",
+            help="Check file 1: A1 (human, `annotate import`) or AI1 (blind AI, assist-silver).",
+        ),
+    ],
+    check2: Annotated[
+        Path,
+        typer.Option(
+            "--check2",
+            "--a2",
+            help="Check file 2: A2 (human, `annotate import`) or AI2 (blind AI, assist-silver).",
+        ),
+    ],
     out: Annotated[Path, typer.Option(help="Text-free report.")] = Path("reports/silver-check.md"),
     manifest_dir: ManifestDir = Path("data/manifests"),
     export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
 ) -> None:
-    """D-024: measure the silver labels against the two reviewers (aggregates and ids only)."""
+    """D-024: measure the silver labels against the two check files (aggregates and ids only).
+
+    A1/A2 files are non-expert human reviewers; AI1/AI2 files are blind AI re-annotators
+    (D-024 amendment) and are measured as AI-to-AI agreement, never called human."""
     try:
 
         def load(path: Path) -> list[GoldLetter]:
@@ -2203,22 +2234,43 @@ def annotate_silver_check(
                 for x in manifest.read_text("utf-8").splitlines()
             )
         }
+        rows1, rows2 = load(check1), load(check2)
+        names = check_aliases(rows1, rows2)
         text = check_report(
             load(silver),
-            load(a1),
-            load(a2),
+            rows1,
+            rows2,
             check_ids=ids,
             family_of=family_of,
             shas={
                 "silver": file_sha256(silver),
-                "A1 check": file_sha256(a1),
-                "A2 check": file_sha256(a2),
+                f"{names[0]} check": file_sha256(check1),
+                f"{names[1]} check": file_sha256(check2),
             },
         )
     except (SilverError, FileNotFoundError, ValueError, UnicodeDecodeError) as exc:
         _fail(exc, "annotate silver-check")
     atomic_write_text(out, text)
     typer.echo(f"wrote {out} ({len(ids)} check letters)")
+
+
+@annotate_app.command("silver-review-report")
+def annotate_silver_review_report(
+    log: Annotated[
+        Path,
+        typer.Option(help="Adjudicator decisions JSONL: {letter_id, def, action, rule, decision}."),
+    ],
+    out: Annotated[Path, typer.Option(help="Text-free report.")] = Path(
+        "reports/silver-review-log.md"
+    ),
+) -> None:
+    """D-024 amendment: text-free counts of the multi-agent review proposals and decisions."""
+    try:
+        text = report_from_file(log)
+    except (SilverError, FileNotFoundError, ValueError, UnicodeDecodeError) as exc:
+        _fail(exc, "annotate silver-review-report")
+    atomic_write_text(out, text)
+    typer.echo(f"wrote {out}")
 
 
 gold_app = typer.Typer(no_args_is_help=True, help="Dev/test split and the gold freeze.")
@@ -2314,10 +2366,10 @@ def gold_freeze(
         typer.Option(help="D-024 silver mode: the AI-assisted silver letters (assist-silver)."),
     ] = None,
     check_a1: Annotated[
-        Path | None, typer.Option(help="Silver mode: A1's import of the check export.")
+        Path | None, typer.Option(help="Silver mode: check file 1 (A1 human or AI1 blind AI).")
     ] = None,
     check_a2: Annotated[
-        Path | None, typer.Option(help="Silver mode: A2's import of the check export.")
+        Path | None, typer.Option(help="Silver mode: check file 2 (A2 human or AI2 blind AI).")
     ] = None,
     check_report_path: Annotated[
         Path, typer.Option("--check-report", help="Silver mode: `annotate silver-check` output.")
@@ -2393,7 +2445,10 @@ def gold_freeze(
     files = f"{out}/{version}/gold-{version}-test.jsonl"
     if c["dev_gold_letters"]:
         files += f" and {out}/{version}/gold-{version}-dev.jsonl"
-    kind = "AI-assisted silver (D-024)" if meta.get("label_source") else "gold"
+    kind = {
+        "ai_only_silver": "AI-only silver (D-024 amendment)",
+        "ai_assisted_silver": "AI-assisted silver (D-024)",
+    }.get(meta.get("label_source", ""), "gold")
     typer.echo(
         f"froze {c['test_gold_letters']} test and {c['dev_gold_letters']} dev {kind} letters as "
         f"{files}"

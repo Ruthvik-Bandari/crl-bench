@@ -115,6 +115,7 @@ Confidence intervals: cluster bootstrap over application families (D-006).
 
 ## 5. Evaluation data
 
+- **Labels (D-024):** AI-assisted silver, checked by non-experts on a seeded sample; not expert gold.
 - **Test:** the gold sample, 78 letters in 61 families from the 220 test letters
   (`data/manifests/gold-sample-2026-10-05.json`); gold items `TBD at gold freeze (D-016)`. Gold-free
   metrics (such as citation validity) may use all 220 test letters (D-016 item 6).
@@ -193,5 +194,7 @@ conditions. These numbers say the pipeline runs and parses. They say nothing abo
 - Guidance catalogs are current-only; older cited guidance may be `unverifiable`, not wrong (D-003, D-014).
 - Results depend on one letter snapshot, one corpus version and a handful of open-weight models.
   Do not extend them to other models or later letters without a new run.
-- The BUILD_PLAN "no claim of expert-validated correctness" rule holds: the labels were made by
-  two annotators and an adjudicator, not by a panel of regulatory experts.
+- The BUILD_PLAN "no claim of expert-validated correctness" rule holds. The test labels are **AI-assisted silver
+  labels, checked by non-experts on a seeded sample (D-024)**: they are Claude's suggestions, not human or expert gold, and
+  two non-expert reviewers checked 10 of the 78 letters (`reports/silver-check.md`). Every score is agreement with those
+  labels. The labels may favour LLM-style segmentation, and no Claude model is evaluated (D-023 item 6).

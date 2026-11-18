@@ -120,6 +120,14 @@ needs the same Tesseract, traineddata, PDFium and OS; these are recorded in the 
 its sub-items. Fields: exact deficiency span, linked FDA-request spans, an UNREADABLE flag, a
 primary category (one of 11), an optional secondary category, up to 3 references, a note.
 
+**Label provenance (D-024).** The test labels are **AI-assisted silver labels, checked by non-experts on a seeded sample
+(D-024)**. They are the `claude-assist-v1` suggestions (Claude, following codebook v1.3) exactly as merged, not human or expert
+gold: neither annotator has regulatory expertise and no expert was available before the deadline. Two non-experts (A1 and A2)
+independently reviewed the AI suggestions on a seeded sample of 10 of the 78 letters; their reviews measure silver quality
+(`reports/silver-check.md`) and changed no label. Frozen meta: `label_source: "ai_assisted_silver"`. The Annotators table and the
+process, agreement and adjudication paragraphs below describe the superseded D-001/D-016 plan; full double annotation, kappa
+milestones and adjudication were dropped.
+
 **Annotators.**
 
 | Role | Person | Scope |

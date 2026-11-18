@@ -1294,3 +1294,42 @@ round (78 letters, about 60-80 h unassisted) does not fit before the 2026-11-30 
 6. **Consequence for the matrix.** Because Claude shaped the gold, no Claude model is evaluated: the optional exploratory Claude arm
    of D-021 is dropped. The evaluated models (Qwen2.5, Mistral) are from other families; the risk that the gold favours
    LLM-style segmentation remains and is stated as a limitation.
+
+### D-024 · 2026-11-18 · adopted: AI-assisted silver labels with a seeded non-expert check (supersedes parts of D-023)
+Adopted before any evaluation result was seen. Reason (user decision, 2026-11-18): neither team member has regulatory domain
+knowledge, and the outside expert (Dr. Romi) is unavailable before the 2026-11-30 deadline. The project goes ahead without expert
+or full human gold. This supersedes D-023 items 2 (A1 reviews every suggestion), 3 (A2 double-annotates 16 letters blind and
+unassisted) and 5 (the description "LLM-assisted, human-verified") as far as they conflict with the items below; D-016 item 8's
+A1/A2/adjudication route is not used for the test labels. The human-gold freeze code path is kept and still works.
+
+1. **Labels are "silver", not gold.** The final labels of the 78 gold-sample letters are the `claude-assist-v1` suggestions exactly
+   as merged into the assisted task file (`annotation/assist/sample-assisted.json`), converted by `crl-bench annotate assist-silver`
+   into `GoldLetter` rows with annotator `SILVER`. Every report, the datasheet and the model card say "AI-assisted silver labels,
+   checked by non-experts on a seeded sample (D-024)" and never call these labels human or expert gold. Score and baseline report
+   headers print `Labels: AI-assisted silver (D-024), not expert gold` when the frozen meta says silver (`label_source:
+   "ai_assisted_silver"`). References in a silver file carry origin `ai_suggested` (no annotator accepted, edited or added them).
+2. **Human check.** `crl-bench annotate silver-sample --n 10 --seed 20261118` draws, by code, 10 letters of the 78 (seed = the date
+   of this decision; `random.Random("20261118/silver-check").sample(sorted(sample ids), 10)`), and writes the ids-only manifest
+   `data/manifests/silver-check-2026-10-05.json`. A1 (Ruthvik) and A2 (Anish) each independently review the AI suggestions on
+   those same 10 letters, each in their own Label Studio project (accept, edit, delete, add), and export. Their imports measure
+   silver quality. They do not change the silver labels: no correction is applied, so the labels' provenance stays pure.
+3. **Measurement report.** `crl-bench annotate silver-check` writes the committed, text-free `reports/silver-check.md` (aggregates
+   and ids only): per reviewer, suggestion-level accepted / edited / deleted / added counts and rates; deficiency-level precision,
+   recall and F1 of silver against each reviewer (the span matching of the agreement code: one-to-one, character IoU at least 0.5);
+   primary-category agreement on matched items; FDA-request precision and recall; and A1-versus-A2 agreement on the 10 letters.
+   The report states that the reviewers are non-experts and that both saw the AI suggestions (which anchors them toward accepting).
+4. **Dev labels.** The 5 D-022 pilot dev letters also get silver labels later, from a suggestions JSONL in the format of
+   `annotation/assist/suggestions-v1.jsonl`, through `assist-merge` and `assist-silver`. Every tool that accepts dev gold
+   (`--dev-gold`, `load_dev_gold`, `gold freeze --dev-gold`) accepts that SILVER file; reports then print the silver label line.
+5. **Freeze.** `crl-bench gold freeze --silver <file> --check-a1 <file> --check-a2 <file> [--dev-gold <file>] --version v1`. Final
+   test labels = the silver file, which must hold exactly the gold sample. There is no A1/A2/adjudication requirement; the two
+   check imports and the check report are recorded (`check_report_sha256` in the meta) and the report must have been made from
+   exactly these files. The meta records `label_source: "ai_assisted_silver"`. Layout, version rules and the `gold-<v>` tag
+   mechanics (so the test-split lock works) are unchanged; the human-gold path and its tests are unchanged.
+6. **Blindness.** Anish now sees the AI suggestions for the 10 check letters, by design (`annotation/assist/check-A2.json` holds
+   only those 10). He still must not see model outputs or anything listed in `annotation/README.md` section 5, including the rest
+   of `annotation/assist/` and `annotation/gold/silver.jsonl`. The importer rule that refused assisted exports as A2 now allows it
+   only for letters in the committed check manifest (and refuses otherwise). Pilot letters are still refused as test labels.
+7. **Dropped.** Full double annotation and its agreement milestones (M1 pilot kappa 0.5, M2 kappa 0.6 on the double list) are
+   dropped. The A1-versus-A2 kappa in the check report is descriptive on 10 letters and is not a milestone. D-023 item 6 stands
+   (no Claude model is evaluated), and the limitation that the labels favour LLM-style segmentation is stated with the silver caveat.

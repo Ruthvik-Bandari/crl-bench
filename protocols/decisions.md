@@ -1333,3 +1333,28 @@ A1/A2/adjudication route is not used for the test labels. The human-gold freeze 
 7. **Dropped.** Full double annotation and its agreement milestones (M1 pilot kappa 0.5, M2 kappa 0.6 on the double list) are
    dropped. The A1-versus-A2 kappa in the check report is descriptive on 10 letters and is not a milestone. D-023 item 6 stands
    (no Claude model is evaluated), and the limitation that the labels favour LLM-style segmentation is stated with the silver caveat.
+
+#### D-024a · 2026-11-18 · Amendment to D-024: the human check is dropped; the labels are AI-only
+Adopted before any evaluation result was seen. User decision, 2026-11-18: the human check on 10 letters (D-024 item 2) is dropped.
+The labels become **AI-only** and this is disclosed everywhere. This amends D-024 items 2, 3, 5 and 6 as far as they conflict with
+the items below; D-024 otherwise stands.
+
+1. **AI review of all 78 letters replaces the human check.** Four independent AI reviewer agents each review a quarter of the 78
+   silver letters against the codebook and propose corrections, each proposal citing a codebook rule. An adjudicator agent accepts
+   or rejects each proposal. The accepted corrections produce `suggestions-v2.jsonl`, which is re-merged into the assisted task
+   file (`assist-merge`) and then turned into silver (`assist-silver`). The counts of proposals and decisions per action type, rule
+   and letter are recorded in the text-free log report `reports/silver-review-log.md`, made by
+   `crl-bench annotate silver-review-report --log <decisions.jsonl> --out reports/silver-review-log.md`. The decisions JSONL has
+   `{letter_id, def, action, rule, decision: accepted|rejected}` per proposal; rationales may quote text and are never printed.
+2. **Blind AI re-annotation of the 10 check letters.** Two fresh AI agents, R1 and R2, independently re-annotate the 10 seeded check
+   letters (D-024 item 2 sample, unchanged) from scratch, without access to the silver labels. Their suggestions become files with
+   annotator aliases `AI1` and `AI2` (`assist-merge` on the 10-letter tasks file, then `assist-silver --alias AI1|AI2`). The
+   `annotate silver-check` report compares each with the final silver labels and with each other. This measures **AI-to-AI
+   agreement, not accuracy**. The report never calls AI1/AI2 human (aliases A1/A2 still read "non-expert human reviewer").
+3. **Disclosure.** Every report, the datasheet and the model card say "AI-only labels: no human validation (D-024 amendment)"; that
+   the reviewers and annotators are the same model family as the labeler, so their errors are correlated and agreement overstates
+   accuracy; and that the evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude.
+4. **Freeze.** `gold freeze --silver` accepts AI1/AI2 check files and then records `label_source: "ai_only_silver"`; score,
+   baseline and T4 report headers read `Labels: AI-only silver (D-024 amendment), no human validation`. With human check files
+   (A1/A2) the meta stays `ai_assisted_silver`.
+5. **Anish.** He no longer annotates. He still must not see model outputs before the freeze, for blind PR review.

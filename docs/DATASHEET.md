@@ -128,6 +128,14 @@ independently reviewed the AI suggestions on a seeded sample of 10 of the 78 let
 process, agreement and adjudication paragraphs below describe the superseded D-001/D-016 plan; full double annotation, kappa
 milestones and adjudication were dropped.
 
+**Amendment (D-024a, 2026-11-18): the labels are AI-only.** The human check on 10 letters was dropped. **AI-only labels: no human
+validation (D-024 amendment).** Four independent AI reviewer agents each reviewed a quarter of the 78 letters against the codebook
+and proposed corrections; an adjudicator agent accepted or rejected each (`reports/silver-review-log.md`, counts only), and the
+accepted corrections produced the final silver. Two fresh AI agents re-annotated the 10 check letters blind to the silver labels;
+`reports/silver-check.md` reports AI-to-AI agreement, not accuracy. The reviewers and annotators are the same model family as
+the labeler, so their errors are correlated and agreement overstates accuracy. The evaluated models (Qwen2.5-14B,
+Mistral-Small-24B) are not Claude. Frozen meta: `label_source: "ai_only_silver"`.
+
 **Annotators.**
 
 | Role | Person | Scope |

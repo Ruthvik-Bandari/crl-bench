@@ -79,6 +79,7 @@ git-ignored (`annotation/exports/`); do not commit them.
 - Nobody picks letters for annotation or double annotation; use `crl-bench gold sample` (the
   gold sample, ~80 letters) and its double list (20% of the sample).
 - If a rule seems wrong, write a note (rule id E1 to E9) rather than improvising.
+- D-024a (2026-11-18): Anish no longer annotates and sees no AI suggestions or check files. The bullet below is superseded.
 - D-024: Anish sees AI suggestions only for the 10 check-sample letters (`annotation/assist/check-A2.json`). He still never opens
   `annotation/assist/sample-assisted.json`, `annotation/assist/suggestions-v1.jsonl`, `annotation/gold/silver.jsonl` or A1's check
   files, and the rest of this list applies unchanged (no model outputs, no `reports/` before the freeze tag).
@@ -280,3 +281,39 @@ uv run crl-bench gold freeze --silver annotation/gold/silver.jsonl --check-a1 an
 Dev letters (the 5 pilot letters) get silver labels the same way from a suggestions JSONL: export the letters with `--split dev` or
 `--letters`, `assist-merge` the suggestions, `assist-silver --out annotation/gold/dev-silver.jsonl`, and pass that as `--dev-gold`.
 Full double annotation, adjudication and the M1/M2 kappa milestones are dropped (D-024 item 7).
+
+### 7a. AI-only path (D-024 amendment, 2026-11-18)
+
+The human check (steps 3 to 6) is dropped; **AI-only labels: no human validation (D-024 amendment)**. The reviewers and annotators
+are the same model family as the labeler, so their errors are correlated and agreement overstates accuracy; the evaluated models
+(Qwen2.5-14B, Mistral-Small-24B) are not Claude. Anish does not annotate and must not see model outputs before the freeze.
+
+```bash
+# A. 4 AI reviewer agents (a quarter of the 78 letters each) propose corrections with a codebook rule; an adjudicator agent
+#    accepts or rejects each. Accepted corrections give annotation/assist/suggestions-v2.jsonl; decisions go to a JSONL
+#    {letter_id, def, action, rule, decision: accepted|rejected} (git-ignored; rationales stay out of reports).
+# B. v2 merge -> silver (replaces annotation/gold/silver.jsonl).
+uv run crl-bench annotate assist-merge --tasks annotation/tasks/sample.json \
+    --suggestions annotation/assist/suggestions-v2.jsonl --out annotation/assist/sample-assisted-v2.json
+uv run crl-bench annotate assist-silver --tasks annotation/assist/sample-assisted-v2.json \
+    --out annotation/gold/silver.jsonl --force
+# C. Blind R1/R2 re-annotate the 10 check letters from scratch (they never see silver). Rule-based tasks of just those 10 letters:
+uv run crl-bench annotate export-tasks --out annotation/tasks/check.json \
+    --letters "$(python3 -c "import json;print(','.join(json.load(open('data/manifests/silver-check-2026-10-05.json'))['letter_ids']))")"
+uv run crl-bench annotate assist-merge --tasks annotation/tasks/check.json \
+    --suggestions annotation/assist/suggestions-R1.jsonl --out annotation/assist/check-R1.json
+uv run crl-bench annotate assist-merge --tasks annotation/tasks/check.json \
+    --suggestions annotation/assist/suggestions-R2.jsonl --out annotation/assist/check-R2.json
+uv run crl-bench annotate assist-silver --tasks annotation/assist/check-R1.json --alias AI1 \
+    --out annotation/gold/check-AI1.jsonl
+uv run crl-bench annotate assist-silver --tasks annotation/assist/check-R2.json --alias AI2 \
+    --out annotation/gold/check-AI2.jsonl
+# D. AI-to-AI agreement report (--a1/--a2 are accepted as aliases of --check1/--check2) and the review log report (commit both).
+uv run crl-bench annotate silver-check --silver annotation/gold/silver.jsonl \
+    --check1 annotation/gold/check-AI1.jsonl --check2 annotation/gold/check-AI2.jsonl --out reports/silver-check.md
+uv run crl-bench annotate silver-review-report --log annotation/assist/review-decisions.jsonl \
+    --out reports/silver-review-log.md
+# E. Freeze: records label_source "ai_only_silver" (never tags; prints the tag command).
+uv run crl-bench gold freeze --silver annotation/gold/silver.jsonl --check-a1 annotation/gold/check-AI1.jsonl \
+    --check-a2 annotation/gold/check-AI2.jsonl --check-report reports/silver-check.md --version v1
+```

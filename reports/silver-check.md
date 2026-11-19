@@ -2,7 +2,7 @@
 
 Labels: AI-only silver (D-024 amendment), no human validation. The silver labels are the final AI labels (after the multi-agent review). This report measures them; it changes none.
 
-**AI-only labels: no human validation (D-024 amendment). The reviewers and annotators are the same model family as the labeler, so their errors are correlated and agreement overstates accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude.**
+**AI-only labels: no human validation (D-024 amendment). The reviewers and annotators are the same model family as the labeler, so their errors are correlated and agreement overstates accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude. Every metric computed against these labels is agreement with AI-only silver labels, not accuracy.**
 
 **The annotators are AI reviewers.** AI1 and AI2 are fresh AI agents that re-annotated the check letters independently from scratch, without access to the silver labels. This measures AI-to-AI agreement, not accuracy: no human and no expert checked any label.
 
@@ -59,7 +59,7 @@ Text-free: letter ids, counts and rates only. Spans match one-to-one at characte
 | crl-nda214429-20201112 | 1 | 1 | 0 | 0 | 0 |
 | crl-nda215344-20220606 | 1 | 1 | 0 | 0 | 0 |
 
-## Silver quality against each reviewer
+## Agreement of silver with each AI annotator
 
 ### Silver against AI1
 
@@ -78,7 +78,7 @@ Text-free: letter ids, counts and rates only. Spans match one-to-one at characte
 Both are blind AI annotators of the same model family, so their errors are correlated. This is AI-to-AI agreement, not accuracy.
 
 - Deficiency level: AI1 items 19, AI2 items 18, matched 18; AI2 against AI1: precision 1.000, recall 0.947, F1 0.973.
-- Primary category on matched items: 16 compared; raw agreement 1.000; Cohen's kappa 1.000.
+- Primary category on matched items: 16 compared (UNREADABLE pairs excluded: 2); raw agreement 1.000; Cohen's kappa 1.000.
 - FDA requests inside matched deficiencies: AI1 35, AI2 31, matched 26; F1 0.788.
 
 ## Caveats

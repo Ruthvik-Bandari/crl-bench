@@ -2,7 +2,7 @@
 
 Labels: AI-only silver (D-024 amendment), no human validation.
 
-**AI-only labels: no human validation (D-024 amendment). The reviewers and annotators are the same model family as the labeler, so their errors are correlated and agreement overstates accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude.**
+**AI-only labels: no human validation (D-024 amendment). The reviewers and annotators are the same model family as the labeler, so their errors are correlated and agreement overstates accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude. Every metric computed against these labels is agreement with AI-only silver labels, not accuracy.**
 
 Process: four independent AI reviewer agents each reviewed a quarter of the 78 silver letters against the codebook and proposed corrections, each with a codebook rule. An adjudicator agent accepted or rejected every proposal. The accepted corrections produce `suggestions-v2.jsonl`, which is re-merged into the assisted task file and turned into silver. This is AI review of AI labels, not human validation.
 

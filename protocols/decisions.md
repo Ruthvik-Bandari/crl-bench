@@ -1270,13 +1270,15 @@ exception to the entry rule above, recorded here so the report can state it.
    --structured-outputs-config {"backend":"guidance"}'`. `--tokenizer-mode mistral` uses the model's own tokenizer (the
    Hugging Face tokenizer loads with a tokenizer-regex warning in this vLLM build). This configuration (run 3 below) is adopted
    because it had the fewest format failures overall (T4 0 against 5 in run 1); it does **not** fix the closed-book T2 padding
-   (31.8% against 34.4% in run 1). `vllm-qwen2.5-14b` keeps the default backend, with which it had no format failures. The backend is a serving setting, not a protocol parameter: temperature, seed, prompts,
-   schemas and token caps are unchanged and identical to Qwen's.
+   (31.8% against 34.4% in run 1). `vllm-qwen2.5-14b` keeps the default backend, with which it had no format failures. The
+   backend is a serving setting, not a protocol parameter: temperature, seed, prompts, schemas and token caps are unchanged and
+   identical to Qwen's.
 2. **Dev smoke runs** (matrices `smoke-dev` and `smoke-dev-t4`, 10 dev pilot letters, 3 trials, code `e2551ef`):
    - Run 1 (default tokenizer and backend): T1 0/30 format failures; T2 closed-book 63/183 (34.4%, above M3); T2 retrieval
      1/180; T4 3/183 closed-book, 2/180 retrieval.
    - Run 2 (xgrammar with `disable_any_whitespace`): T1 returned far fewer deficiencies (72 `#d` items, against 183 and 129 in
-     runs 1 and 3), and every T4 request was rejected by the server with HTTP 400. Not usable.
+     runs 1 and 3), and the server rejected every T4 request with HTTP 400 (144 of 144 in the vLLM log of job 11971031; the run report lists
+     those cells as absent, because error records are not results). Not usable.
    - Run 3, the adopted configuration (item 1): T1 0/30; T2 closed-book 41/129 (31.8%, **above M3**); T2 retrieval 1/129
      (0.8%); T4 0/129 closed-book and 0/129 retrieval. Reports `reports/run-smoke-dev-vllm-mistral-small-24b.md` (sha256
      `c4acdca9…`) and `reports/run-smoke-dev-t4-vllm-mistral-small-24b.md` (`c9091c0f…`).

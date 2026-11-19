@@ -34,7 +34,7 @@ university cluster; no hosted model is configured.
 
 Sampling: temperature 0.7, seed 0; effective seed is seed plus trial id; 3 trials per item
 (`configs/models.yaml`, `configs/runs.yaml`). A model version must be pinned before any call; the
-version string is stored on every record. The headline matrix is open-weight only: `vllm-qwen2.5-14b` and `vllm-mistral-small-24b` (D-021, amended). Mistral enters it only after its own dev smoke passes (JSON-schema decoding works, format failures below 5%); that smoke has not run yet.
+version string is stored on every record. The headline matrix is open-weight only: `vllm-qwen2.5-14b` and `vllm-mistral-small-24b` (D-021, amended). Mistral's dev smoke ran on 2026-11-18: JSON-schema decoding works and T1, T2 with retrieval and T4 are below the 5% format-failure gate, but closed-book T2 is above it (31.8%: the model pads with whitespace after `"references": [` until the token cap). By user decision Mistral stays in the headline matrix and those failures count as wrong answers (D-021, amended 2026-11-19). It is served with `--tokenizer-mode mistral` and the `guidance` structured-output backend; Qwen uses vLLM's default backend.
 
 **Retrieval stack** (`configs/retrieval.yaml`; D-017).
 

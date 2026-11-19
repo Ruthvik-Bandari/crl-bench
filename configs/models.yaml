@@ -87,8 +87,10 @@ vllm-qwen2.5-14b:
   task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}
 
 # Second open-weight model (a different family from Qwen): Apache-2.0, not gated, bf16 ~48 GB, one H200.
-# Same protocol params as the Qwen alias (temperature 0.7, D-015 item 3), served the same way with
-# VLLM_ARGS='--max-model-len 32768'. supports_json_schema is confirmed by its dev smoke before any matrix relies on it.
+# Same protocol params as the Qwen alias (temperature 0.7, D-015 item 3). Served with (D-021, amended 2026-11-19)
+# VLLM_ARGS='--max-model-len 32768 --gpu-memory-utilization 0.92 --enforce-eager --tokenizer-mode mistral
+#   --structured-outputs-config {"backend":"guidance"}'. Dev smoke done: JSON-schema decoding works; closed-book T2 is
+# above the 5% M3 gate (31.8%) and is kept in the matrix by user decision, failures counted wrong.
 vllm-mistral-small-24b:
   provider: openai_compatible
   base_url: http://localhost:18917/v1

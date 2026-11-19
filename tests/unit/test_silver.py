@@ -561,14 +561,27 @@ def test_assist_merge_accepts_a_ten_letter_task_subset() -> None:
     assert rep.rule_based == ["crl-other"]
 
 
+LOG_A, LOG_B, LOG_C = "crl-nda214429-20201112", "crl-bla761427-20251212", "crl-nda210605-20200304"
+
+
 def write_log(path: Path, rows: list[dict[str, Any]]) -> Path:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    manifest = path.with_name("gold-sample.json")
+    manifest.write_text(json.dumps({"letter_ids": [LOG_A, LOG_B, LOG_C]}))
     return path
 
 
 def log_row(**over: Any) -> dict[str, Any]:
-    return {"letter_id": "crl-a", "def": 1, "action": "edit_category", "rule": "R3",
+    return {"letter_id": LOG_A, "def": 1, "action": "edit_category", "rule": "E5",
             "decision": "accepted", **over}  # fmt: skip
+
+
+def review_cli(log: Path, out: Path) -> Any:
+    return runner.invoke(
+        cli.app,
+        ["annotate", "silver-review-report", "--log", str(log), "--out", str(out),
+         "--sample-manifest", str(log.with_name("gold-sample.json"))],
+    )  # fmt: skip
 
 
 def test_review_report_counts_and_never_prints_rationales(tmp_path: Path) -> None:
@@ -578,15 +591,19 @@ def test_review_report_counts_and_never_prints_rationales(tmp_path: Path) -> Non
         [
             log_row(rationale=prose),
             log_row(decision="rejected", rationale=prose),
-            log_row(letter_id="crl-b", action="delete", rule="R1"),
-            log_row(letter_id="crl-b", action="delete", rule="R1", rationale=prose),
-            log_row(letter_id="crl-c", action="add", rule="R2", decision="rejected"),
+            log_row(letter_id=LOG_B, action="delete", rule="S2-request"),
+            log_row(letter_id=LOG_B, action="delete", rule="S2-request", rationale=prose),
+            log_row(
+                letter_id=LOG_C,
+                action="consistency",
+                rule="E9",
+                **{"def": "letter"},
+                decision="rejected",
+            ),
         ],
     )
     out = tmp_path / "reports" / "silver-review-log.md"
-    res = runner.invoke(
-        cli.app, ["annotate", "silver-review-report", "--log", str(log), "--out", str(out)]
-    )
+    res = review_cli(log, out)
     assert res.exit_code == 0, res.output
     text = out.read_text()
     assert "SECRET" not in text
@@ -594,8 +611,8 @@ def test_review_report_counts_and_never_prints_rationales(tmp_path: Path) -> Non
     assert "- proposals: 5; accepted 3; rejected 2; accept rate 0.600" in text
     assert "| delete | 2 | 2 | 0 | 1.000 |" in text
     assert "| edit_category | 2 | 1 | 1 | 0.500 |" in text
-    assert "| R2 | 1 | 0 | 1 | 0.000 |" in text
-    assert "| crl-b | 2 | 2 | 0 | 1.000 |" in text
+    assert "| E9 | 1 | 0 | 1 | 0.000 |" in text
+    assert f"| {LOG_B} | 2 | 2 | 0 | 1.000 |" in text
     assert "AI-only labels: no human validation (D-024 amendment)" in text
     assert sha256_file(log) in text
 
@@ -603,21 +620,31 @@ def test_review_report_counts_and_never_prints_rationales(tmp_path: Path) -> Non
 def test_review_report_refuses_bad_rows(tmp_path: Path) -> None:
     for bad in (
         log_row(rule="the letter says the process is inadequate"),
+        # Anish's repro: hyphen-joined prose passes a "no spaces" guard
+        log_row(letter_id="Hepatotoxicity-observed-in-Study-301", rule="QTc-prolongation:450ms"),
+        log_row(letter_id="crl-nda999999-20990101"),  # well formed, not in the gold sample
+        log_row(action="rewrite_everything"),
+        log_row(rule="R3"),  # not a codebook rule nor one the real log uses
+        log_row(**{"def": "free text about the letter"}),
+        log_row(**{"def": 0}),
         log_row(decision="maybe"),
-        {"letter_id": "crl-a"},
+        {"letter_id": LOG_A},
     ):
         log = write_log(tmp_path / "bad.jsonl", [bad])
-        res = runner.invoke(
-            cli.app,
-            [
-                "annotate",
-                "silver-review-report",
-                "--log",
-                str(log),
-                "--out",
-                str(tmp_path / "o.md"),
-            ],
-        )
-        assert res.exit_code == 1
+        res = review_cli(log, tmp_path / "o.md")
+        assert res.exit_code == 1, bad
         assert "inadequate" not in res.output
-    assert not (tmp_path / "o.md").exists()
+        assert "Traceback" not in res.output
+        assert not (tmp_path / "o.md").exists()
+
+
+def test_review_report_accepts_every_real_shaped_row(tmp_path: Path) -> None:
+    from crl_bench.annotation.silver_review import ACTIONS, RULES, load_log
+
+    rows = [
+        log_row(action=a, rule=r, **{"def": d})
+        for a, r, d in zip(ACTIONS, RULES, [1, "letter", 11, 2, 3, 4, 5], strict=False)
+    ]
+    log = write_log(tmp_path / "ok.jsonl", rows)
+    got = load_log(log, {LOG_A, LOG_B, LOG_C})
+    assert len(got) == len(rows)

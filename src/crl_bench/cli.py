@@ -2262,11 +2262,14 @@ def annotate_silver_review_report(
     out: Annotated[Path, typer.Option(help="Text-free report.")] = Path(
         "reports/silver-review-log.md"
     ),
+    sample_manifest: Annotated[
+        Path, typer.Option(help="Gold-sample manifest: every log letter id must be in it.")
+    ] = Path("data/manifests/gold-sample-2026-10-05.json"),
 ) -> None:
     """D-024 amendment: text-free counts of the multi-agent review proposals and decisions."""
     try:
-        text = report_from_file(log)
-    except (SilverError, FileNotFoundError, ValueError, UnicodeDecodeError) as exc:
+        text = report_from_file(log, sample_manifest)
+    except (SilverError, FileNotFoundError, ValueError, KeyError, UnicodeDecodeError) as exc:
         _fail(exc, "annotate silver-review-report")
     atomic_write_text(out, text)
     typer.echo(f"wrote {out}")

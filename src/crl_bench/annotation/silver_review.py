@@ -7,8 +7,9 @@ proposal with the fields ``letter_id``, ``def``, ``action``, ``rule`` and ``deci
 (``accepted`` or ``rejected``), into counts per action, per rule and per letter.
 
 Rationales may quote letter text, so they are never read into the report: any other field of a row
-is ignored, and ``letter_id``, ``def``, ``action`` and ``rule`` must be short identifiers (a value
-that looks like prose is refused rather than printed).
+is ignored. Every printed field is checked against a closed set, so prose cannot get through:
+``letter_id`` must be a letter id of the gold sample, ``action`` and ``rule`` must be in the fixed
+tuples below, ``def`` a deficiency number or ``letter``.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -24,19 +25,43 @@ from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI, SilverErr
 from crl_bench.hashing import sha256_file
 
 DECISIONS = ("accepted", "rejected")
-_IDENT = re.compile(r"[A-Za-z0-9_.:/#+-]{1,48}")
+# The values the real decisions log uses (the 54 rows behind reports/silver-review-log.md).
+ACTIONS = (
+    "consistency", "delete", "edit_category", "edit_flags", "edit_refs", "edit_requests",
+    "edit_span",
+)  # fmt: skip
+# The codebook's rule ids (E1-E9) and the non-codebook ids the real log uses.
+RULES = (
+    *(f"E{i}" for i in range(1, 10)),
+    "E5-E7-Q1", "E9-S1", "S1-boilerplate-Q4", "S2-deficiency-E7", "S2-references",
+    "S2-request", "S2-request-Q2", "S2-request-Q3", "S3", "anchor-only", "format",
+)  # fmt: skip
+# openFDA letter ids are built as crl-<application number or file stem>-<YYYYMMDD|undated>[-n]
+# (ingest/openfda.py); the manifest membership below is the real guard.
+LETTER_ID = re.compile(r"crl-[a-z0-9]{1,40}-(?:\d{8}|undated)(?:-\d+)?")
+_DEF = re.compile(r"[1-9]\d{0,2}|letter")
 
 
-def _ident(row: Mapping[str, Any], key: str, n: int) -> str:
+def sample_letter_ids(path: Path) -> frozenset[str]:
+    """Letter ids of the gold-sample manifest (ids only)."""
+    return frozenset(json.loads(path.read_text("utf-8"))["letter_ids"])
+
+
+def _ident(row: Mapping[str, Any], key: str, n: int, allowed: Container[str]) -> str:
     v = row.get(key)
     s = str(v) if isinstance(v, (str, int)) and not isinstance(v, bool) else ""
-    if not _IDENT.fullmatch(s):
-        raise SilverError(f"log line {n}: `{key}` is missing or not a short identifier")
+    ok = bool(_DEF.fullmatch(s)) if key == "def" else s in allowed
+    if key == "letter_id":
+        ok = ok and bool(LETTER_ID.fullmatch(s))
+    if not ok:
+        raise SilverError(f"log line {n}: `{key}` is missing or not an allowed value")
     return s
 
 
-def load_log(path: Path) -> list[dict[str, str]]:
-    """The decisions, reduced to the five identifier fields (nothing else is kept)."""
+def load_log(path: Path, letter_ids: Container[str]) -> list[dict[str, str]]:
+    """The decisions, reduced to the five identifier fields (nothing else is kept). ``letter_ids``
+    are the gold sample's; any other value in a printed field is refused."""
+    allowed = {"letter_id": letter_ids, "def": (), "action": ACTIONS, "rule": RULES}
     out: list[dict[str, str]] = []
     for n, line in enumerate(path.read_text("utf-8").splitlines(), start=1):
         if not line.strip():
@@ -47,7 +72,7 @@ def load_log(path: Path) -> list[dict[str, str]]:
             raise SilverError(f"log line {n}: not valid JSON") from None
         if not isinstance(row, dict):
             raise SilverError(f"log line {n}: expected a JSON object")
-        rec = {k: _ident(row, k, n) for k in ("letter_id", "def", "action", "rule")}
+        rec = {k: _ident(row, k, n, a) for k, a in allowed.items()}
         if row.get("decision") not in DECISIONS:
             raise SilverError(f"log line {n}: `decision` must be accepted or rejected")
         rec["decision"] = row["decision"]
@@ -121,5 +146,6 @@ def review_report(rows: list[dict[str, str]], *, log_sha256: str) -> str:
     )
 
 
-def report_from_file(path: Path) -> str:
-    return review_report(load_log(path), log_sha256=sha256_file(path))
+def report_from_file(path: Path, sample_manifest: Path) -> str:
+    rows = load_log(path, sample_letter_ids(sample_manifest))
+    return review_report(rows, log_sha256=sha256_file(path))

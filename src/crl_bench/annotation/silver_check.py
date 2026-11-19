@@ -265,7 +265,12 @@ def check_report(
         for c in counts[name].values():
             total.update(c)
         out += [f"### {name}", "", *_sug_table(counts[name], total), ""]
-    out += ["## Silver quality against each reviewer", ""]
+    out += [
+        "## Agreement of silver with each AI annotator"
+        if ai
+        else "## Silver quality against each reviewer",
+        "",
+    ]
     try:
         for name in who:
             res = compute_agreement(
@@ -297,7 +302,8 @@ def check_report(
         f"- Deficiency level: {who[0]} items {ex.n_a}, {who[1]} items {ex.n_b}, matched "
         f"{ex.matched}; {who[1]} against {who[0]}: precision {fmt_metric(ex.precision)}, recall "
         f"{fmt_metric(ex.recall)}, F1 {fmt_metric(ex.f1)}.",
-        f"- Primary category on matched items: {cl.kappa.n} compared; raw agreement "
+        f"- Primary category on matched items: {cl.kappa.n} compared (UNREADABLE pairs excluded: "
+        f"{cl.n_excluded_unreadable}); raw agreement "
         f"{fmt_metric(cl.kappa.raw_agreement)}; Cohen's kappa {fmt_metric(cl.kappa.kappa)}"
         + ("" if cl.kappa.reason is None else f" ({cl.kappa.reason})")
         + ".",

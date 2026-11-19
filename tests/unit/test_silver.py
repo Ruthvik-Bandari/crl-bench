@@ -462,6 +462,10 @@ def test_ai_check_report_never_says_human_for_ai_reviewers(repo: Repo) -> None:
     for bad in ("non-expert human", "non-experts", "A1", "A2", "careful non-expert"):
         assert bad not in text
     assert "| deficiencies | 3 | 2 | 1 | 0 | 0 |" in text
+    assert "## Agreement of silver with each AI annotator" in text
+    assert "quality" not in text.lower()
+    pair = text.split("## AI1 against AI2")[1].split("## Caveats")[0]
+    assert "(UNREADABLE pairs excluded: 0)" in pair
     human, *_ = make_report(repo, ids)
     assert "non-expert human reviewer" in human
     assert "AI reviewer" not in human

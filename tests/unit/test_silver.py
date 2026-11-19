@@ -459,6 +459,10 @@ def test_ai_check_report_never_says_human_for_ai_reviewers(repo: Repo) -> None:
     assert "are not Claude" in text
     assert "AI-to-AI agreement, not accuracy" in text
     assert "AI reviewer" in text
+    assert (
+        "Every metric computed against these labels is agreement with AI-only silver labels, "
+        "not accuracy."
+    ) in text
     for bad in ("non-expert human", "non-experts", "A1", "A2", "careful non-expert"):
         assert bad not in text
     assert "| deficiencies | 3 | 2 | 1 | 0 | 0 |" in text

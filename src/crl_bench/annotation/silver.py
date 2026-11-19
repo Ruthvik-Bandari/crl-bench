@@ -54,7 +54,9 @@ LABELS_LINE_AI = "AI-only silver (D-024 amendment), no human validation"
 AI_DISCLOSURE = (
     "AI-only labels: no human validation (D-024 amendment). The reviewers and annotators are the "
     "same model family as the labeler, so their errors are correlated and agreement overstates "
-    "accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude."
+    "accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude. "
+    "Every metric computed against these labels is agreement with AI-only silver labels, "
+    "not accuracy."
 )
 HUMAN_CHECK = ("A1", "A2")
 AI_CHECK = ("AI1", "AI2")

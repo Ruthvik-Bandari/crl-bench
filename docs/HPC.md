@@ -107,6 +107,11 @@ Uncomment and adjust the `vllm-*` example in `configs/models.yaml`:
   is reported as an error instead. Set `task_max_tokens: {T1: 8192, T2: 1024}` as well: the
   longest letter needs about 10.4k input tokens and a T1 answer can exceed 4096 tokens.
 - `supports_json_schema`: verify per server before enabling it.
+- `vllm-mistral-small-24b` needs two more flags in `VLLM_ARGS` (D-021, amended 2026-11-19):
+  `--tokenizer-mode mistral --structured-outputs-config {"backend":"guidance"}` (no spaces inside the JSON, because
+  `VLLM_ARGS` is split on whitespace). The dev smoke used, on one H200,
+  `VLLM_ARGS='--max-model-len 32768 --gpu-memory-utilization 0.92 --enforce-eager --tokenizer-mode mistral --structured-outputs-config {"backend":"guidance"}'`.
+  Do not use `disable_any_whitespace` with it: T1 then returns far fewer deficiencies and every T4 request is rejected (HTTP 400).
 - Seeds: vLLM honours a per-request `seed`, and the runner sends `seed + trial_id` on every
   request, so multi-trial runs are independent, and reproducible on the same server build and
   hardware (not across vLLM versions or GPUs). Keep `temperature` at 0.7 for

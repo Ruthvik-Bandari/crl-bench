@@ -1259,6 +1259,38 @@ tools) on the user's subscription, at no API cost. It would be reported separate
 the CLI exposes no temperature or seed (trials are not comparable to temperature 0.7, seed 0) and the served model can change under
 the same id. It needs a provider adapter and its own dev smoke first; until then it is not part of any matrix.
 
+Amended 2026-11-19 (user decision, after the Mistral dev smoke and before the gold freeze; no test-set result exists): Mistral
+**enters the headline matrix although its closed-book T2 cell fails the M3 gate**, and its format failures count as wrong answers
+like any other model's (D-015 item 4; `score.py` counts `format_failure` as incorrect on readable items). This is a deliberate
+exception to the entry rule above, recorded here so the report can state it.
+
+1. **Serving.** One H200 (`scripts/slurm/vllm_serve_and_run.sbatch` with the H200 partition and GPU type filled in), vLLM 0.31.0
+   (CUDA 12.9 build),
+   `VLLM_ARGS='--max-model-len 32768 --gpu-memory-utilization 0.92 --enforce-eager --tokenizer-mode mistral
+   --structured-outputs-config {"backend":"guidance"}'`. `--tokenizer-mode mistral` uses the model's own tokenizer (the
+   Hugging Face tokenizer loads with a tokenizer-regex warning in this vLLM build). This configuration (run 3 below) is adopted
+   because it had the fewest format failures overall (T4 0 against 5 in run 1); it does **not** fix the closed-book T2 padding
+   (31.8% against 34.4% in run 1). `vllm-qwen2.5-14b` keeps the default backend, with which it had no format failures. The backend is a serving setting, not a protocol parameter: temperature, seed, prompts,
+   schemas and token caps are unchanged and identical to Qwen's.
+2. **Dev smoke runs** (matrices `smoke-dev` and `smoke-dev-t4`, 10 dev pilot letters, 3 trials, code `e2551ef`):
+   - Run 1 (default tokenizer and backend): T1 0/30 format failures; T2 closed-book 63/183 (34.4%, above M3); T2 retrieval
+     1/180; T4 3/183 closed-book, 2/180 retrieval.
+   - Run 2 (xgrammar with `disable_any_whitespace`): T1 returned far fewer deficiencies (72 `#d` items, against 183 and 129 in
+     runs 1 and 3), and every T4 request was rejected by the server with HTTP 400. Not usable.
+   - Run 3, the adopted configuration (item 1): T1 0/30; T2 closed-book 41/129 (31.8%, **above M3**); T2 retrieval 1/129
+     (0.8%); T4 0/129 closed-book and 0/129 retrieval. Reports `reports/run-smoke-dev-vllm-mistral-small-24b.md` (sha256
+     `c4acdca9…`) and `reports/run-smoke-dev-t4-vllm-mistral-small-24b.md` (`c9091c0f…`).
+3. **Failure mechanism (verified).** All 41 run-3 closed-book T2 failures end with `finish_reason=length` at the 1,024-token T2 cap,
+   with the text stopping after `"references": [`. A replay of the same 41 calls with token logprobs and special tokens kept
+   (Explorer job 11987387, on a copy of the cache) failed 41/41 again; every token after the `[` was whitespace (tabs and spaces),
+   and no reference was started. The run-3 retrieval failure is different: malformed citation ids that fail validation. So the
+   model pads instead of naming a reference from memory, and does not do so when passages are supplied. This is reported as a
+   finding of the closed-book condition, not hidden. Array caps (D-019, T4 only) would not help, because the padding comes before
+   the first array item. The T2 token cap is not raised, because that would change a protocol parameter after the smoke.
+4. **Record provenance gap (known).** `RunRecord` strips leading and trailing whitespace from `raw_response` on save
+   (`str_strip_whitespace=True` inherited from `_Model` in `schemas.py`), so the cached text of these failures ends at the `[`
+   and does not show the padding; the replay in item 3 is the evidence. Scoring is not affected.
+
 ### D-022 · 2026-11-11 · adopted: Pilot round uses 5 development letters
 The pilot round (codebook section 6 item 1, which names the 3 gold-template letters) uses the 5 development letters in the pilot
 task file sent to both annotators on 2026-10-29: `crl-bla761427-20251212`, `crl-bla761451-20251010`, `crl-nda210605-20180517`,

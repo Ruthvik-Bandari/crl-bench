@@ -268,14 +268,6 @@ def load_check(manifest_dir: Path, export: str) -> dict[str, Any]:
     return data
 
 
-def check_ids(manifest_dir: Path, export: str) -> frozenset[str]:
-    """Check-sample letter ids, or none when no manifest exists yet (the importer then refuses
-    every assisted A2 export)."""
-    if not check_path(manifest_dir, export).is_file():
-        return frozenset()
-    return frozenset(load_check(manifest_dir, export)["letter_ids"])
-
-
 def subset_tasks(
     tasks: list[dict[str, Any]], ids: frozenset[str] | set[str] | list[str]
 ) -> list[dict[str, Any]]:

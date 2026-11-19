@@ -38,7 +38,6 @@ from crl_bench.annotation.silver import (
     SilverAlias,
     SilverError,
     build_silver,
-    check_ids,
     load_check,
     subset_tasks,
     write_check,
@@ -2013,7 +2012,6 @@ def annotate_import(
             lambda text, on: resolve_text(text, on, catalogs),
             load_silver_refs(manifest_dir, export),
             load_guidance_titles(manifest_dir),
-            check_ids(manifest_dir, export),
         )
     except (
         AnnotationImportError,

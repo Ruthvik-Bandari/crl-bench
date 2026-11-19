@@ -535,30 +535,22 @@ def import_export(
     resolver: Resolver,
     silver: Mapping[str, list[LetterReference]],
     titles: Mapping[str, str],
-    check_letters: frozenset[str] = frozenset(),
 ) -> tuple[list[GoldLetter], int]:
     """All annotated tasks as gold letters, plus the number of tasks without an annotation.
 
-    An assisted export is refused for a pilot letter (D-022) and for A2, except (D-024) A2 on a
-    letter of the committed check-sample manifest (``check_letters``): there A2 reviews the AI
-    suggestions on purpose."""
+    An assisted export is refused for a pilot letter (D-022) and for A2 on every letter: D-024a
+    dropped the human check, so A2 stays unassisted and blind."""
     if not isinstance(export, list) or not all(isinstance(t, dict) for t in export):
         raise AnnotationImportError("malformed Label Studio export: expected a JSON list of tasks")
     if not export:
         raise AnnotationImportError("the Label Studio export is empty ([]): nothing to import")
     for task in export:
         lid = _task_letter(task)
-        if not is_assisted(task):
-            continue
-        if lid in PILOT_LETTERS:
+        if is_assisted(task) and (alias == "A2" or lid in PILOT_LETTERS):
             raise AnnotationImportError(
-                f"letter {lid}: assisted export (D-023) cannot be imported as a pilot letter "
-                "(D-022); the pilot stays unassisted"
-            )
-        if alias == "A2" and lid not in check_letters:
-            raise AnnotationImportError(
-                f"letter {lid}: assisted export (D-023) cannot be imported as A2 unless the "
-                "letter is in the check-sample manifest (D-024); A2 stays unassisted elsewhere"
+                f"letter {lid}: assisted export (D-023) cannot be imported as "
+                f"{'A2' if alias == 'A2' else 'a pilot letter (D-022)'}; "
+                "A2 and the pilot stay unassisted"
             )
     out: list[GoldLetter] = []
     skipped = 0

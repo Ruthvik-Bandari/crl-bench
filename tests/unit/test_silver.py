@@ -23,7 +23,6 @@ from crl_bench.annotation.importer import AnnotationImportError, import_export
 from crl_bench.annotation.silver import (
     SilverError,
     build_silver,
-    check_ids,
     draw_check,
     load_check,
     subset_tasks,
@@ -124,15 +123,10 @@ def test_check_manifest_is_ids_only_fixed_and_verified(repo: Repo) -> None:
     assert write_check(repo.man, EXPORT, n=4, seed=3)[1] == res  # same inputs: unchanged
     with pytest.raises(SilverError, match="is fixed"):
         write_check(repo.man, EXPORT, n=4, seed=4)
-    assert check_ids(repo.man, EXPORT) == frozenset(res["letter_ids"])
     sp = repo.man / f"gold-sample-{EXPORT}.json"
     sp.write_text(sp.read_text() + " ")
     with pytest.raises(SilverError, match="different gold sample"):
         load_check(repo.man, EXPORT)
-
-
-def test_check_ids_is_empty_without_a_manifest(tmp_path: Path) -> None:
-    assert check_ids(tmp_path, EXPORT) == frozenset()
 
 
 def test_subset_tasks_needs_every_check_letter_assisted(assisted_task: dict[str, Any]) -> None:
@@ -143,32 +137,43 @@ def test_subset_tasks_needs_every_check_letter_assisted(assisted_task: dict[str,
         subset_tasks([task()], [A])
 
 
-def test_importer_allows_assisted_a2_only_on_check_letters(
-    assisted_task: dict[str, Any], real_catalogs: Catalogs, monkeypatch: pytest.MonkeyPatch
+def test_importer_refuses_assisted_a2_even_for_a_check_manifest_letter(
+    assisted_task: dict[str, Any],
+    real_catalogs: Catalogs,
+    monkeypatch: pytest.MonkeyPatch,
+    repo: Repo,
 ) -> None:
-    export = reviewed_export(assisted_task)
+    """D-024a dropped the human check: an assisted export is refused as A2 for every letter, also
+    a check-manifest one (that letter can sit on the gold sample's double_annotate list)."""
+    import inspect
 
-    def imp(alias: Any, check: frozenset[str]) -> Any:
+    assert "check_letters" not in inspect.signature(import_export).parameters
+    write_check(repo.man, EXPORT, n=3, seed=1)
+    check_letter = load_check(repo.man, EXPORT)["letter_ids"][0]
+    export = reviewed_export(assisted_task)
+    export["data"]["letter_id"] = check_letter
+
+    def imp(alias: Any, letter: str = check_letter) -> Any:
         return import_export(
-            [export],
+            [{**export, "data": {**export["data"], "letter_id": letter}}],
             canonical(),
             alias,
             lambda t, on: resolve_text(t, on, real_catalogs),
             silver(),
             load_guidance_titles(MANIFESTS),
-            check,
         )
 
     with pytest.raises(AnnotationImportError, match="cannot be imported as A2"):
-        imp("A2", frozenset())
+        imp("A2")
+    export["data"]["letter_id"] = A
+    assert imp("A1", A)[0][0].annotator == "A1"  # A1 assisted imports stay allowed
     with pytest.raises(AnnotationImportError, match="cannot be imported as A2"):
-        imp("A2", frozenset({"crl-other"}))
-    assert imp("A2", frozenset({A}))[0][0].annotator == "A2"
+        imp("A2", A)
     monkeypatch.setattr(importer, "PILOT_LETTERS", frozenset({A}))
     with pytest.raises(AnnotationImportError, match="pilot letter"):
-        imp("A2", frozenset({A}))
-    with pytest.raises(AnnotationImportError, match="pilot letter"):
-        imp("A1", frozenset({A}))
+        imp("A1", A)
+    with pytest.raises(AnnotationImportError, match="cannot be imported as A2"):
+        imp("A2", A)  # a pilot letter is refused as A2 too
 
 
 # --- the check report and the freeze on the on-disk fixture ---------------------------------------

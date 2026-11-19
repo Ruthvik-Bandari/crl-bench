@@ -29,7 +29,6 @@ from crl_bench.annotation.freeze import (
     GoldError,
     freeze,
     freeze_silver,
-    labels_line,
 )
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sample
@@ -132,6 +131,7 @@ from crl_bench.evaluation.retrieval_eval import (
     RetrievalEvalError,
     build_retrievers,
     eval_queries,
+    gold_source_label,
     guard_dev_letters,
     load_dev_gold,
     load_letter_meta,
@@ -865,7 +865,12 @@ def retrieval_eval(
             )
         if not silver and not golds and (gold is not None or dev_gold is not None):
             raise RetrievalEvalError("the explicit gold source yields 0 dev letters")
-        labels = labels_line(golds) if golds else ""  # refuses a human/AI mix before any work
+        # names the label source and refuses a human/AI mix, before any corpus work
+        label = (
+            gold_source_label(golds, gold=gold, dev_gold=dev_gold, gold_dir=gold_dir)
+            if golds
+            else ""
+        )
         if not silver and not golds:
             line = not_evaluated_line(len(pilot))
             ctx = report_context(
@@ -894,11 +899,6 @@ def retrieval_eval(
             label = "SILVER: letter-cited resolved references of the pilot letters (not gold)"
         else:
             queries = eval_queries(golds, store, cfg, letters=wanted, meta=meta)
-            label = (
-                f"dev gold version {gold}"
-                if gold
-                else f"dev gold file {dev_gold.name if dev_gold else '?'}"
-            ) + f"; {labels}"
         ctx = report_context(
             cfg, cfg_sha, manifest_dir=manifest_dir, version=corpus, gold_label=label,
             silver=silver, r=built,

@@ -898,3 +898,25 @@ def test_cli_dev_gold_mixing_human_and_ai_annotators_is_a_clean_error(tmp_path: 
     assert "SILVER" in res.output
     assert "Traceback" not in res.output
     assert not out.exists()
+
+
+def test_gold_source_label_reads_the_frozen_meta_and_discloses_ai_only(tmp_path: Path) -> None:
+    from crl_bench.annotation.freeze import version_dir
+    from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI
+    from crl_bench.evaluation.retrieval_eval import gold_source_label
+
+    gold_dir = tmp_path / "gold"
+    vdir = version_dir(gold_dir, "v1")
+    vdir.mkdir(parents=True)
+    (vdir / "gold-v1.meta.json").write_text(json.dumps({"label_source": "ai_only_silver"}))
+    golds = [
+        _letter("D1", _def("q", _ref("21 CFR 314.50"))).model_copy(update={"annotator": "SILVER"})
+    ]
+    got = gold_source_label(golds, gold="v1", dev_gold=None, gold_dir=gold_dir)
+    assert got == f"dev gold version v1; Labels: {LABELS_LINE_AI}. {AI_DISCLOSURE}"
+    f = tmp_path / "dev.jsonl"
+    got = gold_source_label(golds, gold=None, dev_gold=f, gold_dir=gold_dir)
+    assert got == f"dev gold file dev.jsonl; Labels: {LABELS_LINE_AI}. {AI_DISCLOSURE}"
+    human = [golds[0].model_copy(update={"annotator": "A1"})]
+    got = gold_source_label(human, gold=None, dev_gold=f, gold_dir=gold_dir)
+    assert AI_DISCLOSURE not in got

@@ -27,8 +27,9 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from crl_bench.annotation.freeze import load_gold
+from crl_bench.annotation.freeze import frozen_meta, labels_line, load_gold
 from crl_bench.annotation.sample import sample_path
+from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI
 from crl_bench.annotation.split import load_split
 from crl_bench.corpus.build import corpus_paths
 from crl_bench.evaluation.agreement import BootstrapCI, cluster_bootstrap, fmt_ci
@@ -137,6 +138,20 @@ def load_dev_gold(
         golds = load_gold(str(gold_version), "dev", gold_dir=gold_dir, manifest_dir=manifest_dir)
     guard_dev_letters((g.letter_id for g in golds), manifest_dir, export, purpose=purpose)
     return golds
+
+
+def gold_source_label(
+    golds: Sequence[GoldLetter], *, gold: str | None, dev_gold: Path | None, gold_dir: Path
+) -> str:
+    """The report's gold line: the source, and what the labels are (a frozen version says so in
+    its meta). The AI-only line always carries the disclosure. Refuses a human/AI mix."""
+    source = (
+        f"dev gold version {gold}"
+        if gold
+        else f"dev gold file {dev_gold.name if dev_gold else '?'}"
+    )
+    line = labels_line(golds, frozen_meta(gold, gold_dir) if gold else None)
+    return f"{source}; {line}" + (f". {AI_DISCLOSURE}" if LABELS_LINE_AI in line else "")
 
 
 def _read_gold_file(path: Path) -> list[GoldLetter]:

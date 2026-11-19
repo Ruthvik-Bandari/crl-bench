@@ -496,6 +496,18 @@ def test_freeze_silver_with_ai_checks_records_ai_only(repo: Repo) -> None:
     assert labels_line(test, frozen_meta("v1", repo.out)) == f"Labels: {AI_LINE}"
 
 
+def test_t4_header_after_an_ai_only_freeze_says_ai_only_and_discloses(repo: Repo) -> None:
+    from crl_bench.annotation.silver import AI_DISCLOSURE
+    from crl_bench.evaluation.t4 import gold_label
+
+    write_check(repo.man, EXPORT, n=3, seed=1)
+    run_ai_freeze(repo)
+    test = load_gold("v1", "test", gold_dir=repo.out, manifest_dir=repo.man)
+    got = gold_label(test, "v1", repo.out)
+    assert got == f"{len(test)} letters; Labels: {AI_LINE}. {AI_DISCLOSURE}"
+    assert gold_label([], "v1", repo.out) == "none (model inputs only)"
+
+
 def test_freeze_silver_refuses_mixed_check_aliases(repo: Repo) -> None:
     write_check(repo.man, EXPORT, n=3, seed=1)
     ids = load_check(repo.man, EXPORT)["letter_ids"]

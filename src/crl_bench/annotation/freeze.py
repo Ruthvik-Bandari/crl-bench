@@ -739,16 +739,30 @@ def freeze_silver(
     return meta
 
 
+_HUMAN_ANNOTATORS = frozenset({"A1", "A2"})
+_AI_ANNOTATORS = frozenset({"SILVER", "AI1", "AI2"})
+
+
 def labels_line(golds: Iterable[GoldLetter], version_meta: dict[str, Any] | None = None) -> str:
-    """The label-source statement a score report header prints. A frozen meta that says silver, or
-    gold made only of SILVER letters (an unfrozen dev file), reads as silver; anything else is human
-    gold (D-016)."""
-    rows = list(golds)
+    """The label-source statement a score report header prints; AI labels are never called human.
+
+    A frozen meta decides first. Without one the annotators decide: A1/A2 only is human gold
+    (D-016); SILVER, AI1 and AI2 only is AI-only silver (D-024a); a mix is refused."""
     source = (version_meta or {}).get("label_source")
     if source == LABEL_SOURCE_AI:
         return f"Labels: {LABELS_LINE_AI}"
-    silver = source == LABEL_SOURCE or (bool(rows) and all(g.annotator == "SILVER" for g in rows))
-    return f"Labels: {LABELS_LINE}" if silver else "Labels: human gold (A1/A2, adjudicated; D-016)"
+    if source == LABEL_SOURCE:
+        return f"Labels: {LABELS_LINE}"
+    found = {g.annotator for g in golds}
+    humans, machines = found & _HUMAN_ANNOTATORS, found & _AI_ANNOTATORS
+    if humans and machines:
+        raise GoldError(
+            f"gold mixes human and AI annotators: {sorted(found)}; "
+            "a score report cannot name one label source"
+        )
+    if machines:
+        return f"Labels: {LABELS_LINE_AI}"
+    return "Labels: human gold (A1/A2, adjudicated; D-016)"
 
 
 def frozen_meta(version: str, gold_dir: Path = Path("data/gold")) -> dict[str, Any] | None:

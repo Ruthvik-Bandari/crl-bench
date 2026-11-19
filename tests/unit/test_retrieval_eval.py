@@ -874,3 +874,27 @@ def test_cli_silver_refuses_the_gate_report_name(tmp_path: Path) -> None:
         assert res.exit_code == 1
         assert "retrieval-m1" in res.output
         assert not (tmp_path / name).exists()
+
+
+def test_cli_dev_gold_mixing_human_and_ai_annotators_is_a_clean_error(tmp_path: Path) -> None:
+    man = _cli_manifests(tmp_path)
+    path = tmp_path / "dev.jsonl"
+    rows = [_letter("D1", _def("q", _ref("21 CFR 314.50"))), _letter("D2", _def("q"))]
+    path.write_text(
+        "".join(
+            g.model_copy(update={"annotator": a}).model_dump_json() + "\n"
+            for g, a in zip(rows, ("A1", "SILVER"), strict=True)
+        )
+    )
+    out = tmp_path / "r.md"
+    res = runner.invoke(
+        app,
+        ["retrieval", "eval", "--dev-gold", str(path), "--manifest-dir", str(man),
+         "--corpus-dir", str(tmp_path / "nope"), "--out", str(out)],
+    )  # fmt: skip
+    assert res.exit_code == 1
+    assert "mixes human and AI annotators" in res.output
+    assert "A1" in res.output
+    assert "SILVER" in res.output
+    assert "Traceback" not in res.output
+    assert not out.exists()

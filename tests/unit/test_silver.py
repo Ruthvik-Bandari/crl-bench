@@ -13,6 +13,7 @@ from crl_bench.annotation import importer
 from crl_bench.annotation.assist import merge
 from crl_bench.annotation.freeze import (
     FreezeError,
+    GoldError,
     freeze_silver,
     frozen_meta,
     labels_line,
@@ -320,9 +321,28 @@ def test_a_silver_dev_file_is_accepted_wherever_dev_gold_is(repo: Repo) -> None:
     f = dump(repo.tmp / "dev-silver.jsonl", repo.g(repo.dev[:2], "SILVER"))
     got = load_dev_gold(gold_version=None, dev_gold_path=f, manifest_dir=repo.man, export=EXPORT)
     assert {g.annotator for g in got} == {"SILVER"}
-    assert labels_line(got) == "Labels: AI-assisted silver (D-024), not expert gold"
+    assert labels_line(got) == f"Labels: {AI_LINE}"  # D-024a: every silver file is AI-only
     human = repo.g(repo.dev[:2])
     assert labels_line(human).startswith("Labels: human gold")
+
+
+def test_labels_line_by_annotators_without_a_frozen_meta(repo: Repo) -> None:
+    ai1 = repo.g(repo.dev[:2], "AI1")
+    assert labels_line(ai1) == f"Labels: {AI_LINE}"
+    assert labels_line(repo.g(repo.dev[:2], "A1") + repo.g(repo.dev[2:3], "A2")).startswith(
+        "Labels: human gold"
+    )
+    with pytest.raises(GoldError, match=r"\['A1', 'SILVER'\]"):
+        labels_line(repo.g(repo.dev[:1], "SILVER") + repo.g(repo.dev[1:2], "A1"))
+    with pytest.raises(GoldError, match="AI2"):
+        labels_line(repo.g(repo.dev[:1], "AI2") + repo.g(repo.dev[1:2], "A2"))
+
+
+def test_labels_line_honours_the_frozen_meta_over_annotators() -> None:
+    assert labels_line([], {"label_source": "ai_assisted_silver"}) == (
+        "Labels: AI-assisted silver (D-024), not expert gold"
+    )
+    assert labels_line([], {"label_source": "ai_only_silver"}) == f"Labels: {AI_LINE}"
 
 
 # --- CLI ------------------------------------------------------------------------------------------

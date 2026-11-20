@@ -46,6 +46,19 @@
   "additionalProperties": false,
   "description": "T2 + T3 in one call.",
   "properties": {
+    "abstain_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "One sentence on why not classifiable; needs confidence <= 0.2.",
+      "title": "Abstain Reason"
+    },
     "confidence": {
       "maximum": 1.0,
       "minimum": 0.0,

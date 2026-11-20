@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from http.client import HTTPMessage
@@ -15,7 +15,15 @@ from urllib.parse import urlparse
 from crl_bench import __version__
 from crl_bench.hashing import sha256_file
 
-ALLOWED_HOSTS = frozenset({"api.fda.gov", "download.open.fda.gov"})
+ALLOWED_HOSTS = frozenset(
+    {
+        "api.fda.gov",
+        "download.open.fda.gov",
+        "www.fda.gov",
+        "www.ecfr.gov",
+        "database.ich.org",
+    }
+)
 _CHUNK = 1 << 20
 _TIMEOUT_S = 120
 
@@ -24,6 +32,10 @@ Opener = Callable[[str], AbstractContextManager[IO[bytes]]]
 
 class DownloadError(RuntimeError):
     pass
+
+
+class ShaMismatchError(DownloadError):
+    """The downloaded bytes do not hash to the pinned sha256 (upstream changed)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,9 +68,13 @@ class CheckedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def https_open(url: str) -> AbstractContextManager[IO[bytes]]:
+def https_open(
+    url: str, headers: Mapping[str, str] | None = None
+) -> AbstractContextManager[IO[bytes]]:
     check_url(url)
-    headers = {"User-Agent": f"crl-bench/{__version__}"}
+    # A caller-supplied Host would let a request to an allowlisted URL reach another host.
+    headers = {k: v for k, v in (headers or {}).items() if k.lower() != "host"}
+    headers["User-Agent"] = f"crl-bench/{__version__}"
     request = urllib.request.Request(url, headers=headers)  # noqa: S310 (scheme checked above)
     director = urllib.request.build_opener(CheckedRedirectHandler)
     response = director.open(request, timeout=_TIMEOUT_S)  # ``Any`` in typeshed
@@ -107,6 +123,6 @@ def download(
         raise DownloadError(f"{url} returned an empty body")
     if expected_sha256 is not None and sha != expected_sha256:
         part.unlink()
-        raise DownloadError(f"{url}: sha256 {sha} != expected {expected_sha256}")
+        raise ShaMismatchError(f"{url}: sha256 {sha} != expected {expected_sha256}")
     part.replace(dest)
     return Downloaded(dest, sha, size, reused=False)

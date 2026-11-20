@@ -11,15 +11,44 @@ authors = [
     { name = "Anish Indurthy" },
 ]
 dependencies = [
+    "bm25s==0.3.11",
+    "httpx2>=2.13",
+    "numpy>=2.5.4",
+    "openai>=3.28,<4",
     "pillow>=12.3.0",
     "pydantic>=2.9,<3",
     "pypdfium2>=5.14.0",
+    "PyStemmer==3.1.0",
     "pytesseract>=0.3.13",
+    "pyyaml>=6.0.3",
+    "scipy>=1.18.1",
     "typer>=0.12",
 ]
 
 [project.scripts]
 crl-bench = "crl_bench.cli:app"
+
+[project.optional-dependencies]
+dense = [
+    "sentence-transformers==6.1.0",
+    "torch==2.14.0",
+    "transformers==5.17.0",
+]
+
+# The support verifier (MiniCheck-Flan-T5-Large); same torch/transformers pins as `dense`.
+# CI never installs it.
+verify = [
+    "torch==2.14.0",
+    "transformers==5.17.0",
+]
+
+# The read-only demo API (`crl-bench demo serve`). CI never installs it; httpx is for the
+# FastAPI TestClient used by its tests.
+api = [
+    "fastapi>=0.162,<1",
+    "uvicorn>=0.54,<1",
+    "httpx>=0.28,<1",
+]
 
 [dependency-groups]
 dev = [
@@ -30,6 +59,7 @@ dev = [
     "pytest-cov>=5.0",
     "reportlab>=5.0.1",
     "ruff>=0.6",
+    "types-pyyaml>=6.0.12.20260906",
 ]
 
 [build-system]
@@ -61,7 +91,24 @@ plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["pytesseract", "reportlab.*", "pypdfium2", "pypdfium2.*"]
+module = [
+    "pytesseract",
+    "reportlab.*",
+    "pypdfium2",
+    "pypdfium2.*",
+    "bm25s",
+    "bm25s.*",
+    "Stemmer",
+    "sentence_transformers",
+    "sentence_transformers.*",
+    "huggingface_hub",
+    "torch",
+    "transformers",
+    "transformers.*",
+    "fastapi",
+    "fastapi.*",
+    "uvicorn",
+]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
@@ -76,6 +123,7 @@ xfail_strict = true
 filterwarnings = ["error"]
 markers = [
     "network: test needs network access (never run in CI)",
+    "live: test calls a real local model; needs CRL_BENCH_LIVE=1 (never run in CI)",
     "ocr: test needs a Tesseract binary (skipped when absent)",
 ]
 

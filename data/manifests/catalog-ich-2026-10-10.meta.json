@@ -1,0 +1,43 @@
+{
+  "source": "ich_seed",
+  "discovery": "seed list verified against database.ich.org PDFs; admin.ich.org API probed (9 requests): bundles guideline, guideline_item, accordion and basic_page are empty, /nodes?bundle=page lists 121 pages capped at 10 per response with the guideline lists inside nested paragraphs, so it was not used",
+  "seed_sha256": "5c1e1ac99f104323da10e078ed5b375b284cf3111e130a074174019ca50486da",
+  "fetch_date": "2026-10-10",
+  "letters_export_date": "2026-10-05",
+  "cited_codes": [
+    "E1",
+    "E14",
+    "M7",
+    "M7(R1)",
+    "Q1(R2)",
+    "Q1A",
+    "Q1A(R2)",
+    "Q1B",
+    "Q1D",
+    "Q1E",
+    "Q2",
+    "Q2(R1)",
+    "Q3B",
+    "Q3B(R1)",
+    "Q3B(R2)",
+    "Q3C",
+    "Q3C(R5)",
+    "Q3D",
+    "Q5A",
+    "Q5C",
+    "Q5E",
+    "Q6B",
+    "S7B"
+  ],
+  "record_count": 90,
+  "verified_count": 84,
+  "unverified": {
+    "E20": "ICH_E20_Step2_Draft_Guideline_2025_0625.pdf: HTTP Error 404: Not Found",
+    "E2B(R3)": "E2B_R3__Guideline.pdf: HTTP Error 404: Not Found",
+    "M4(R4)": "M4_R4__Guideline.pdf: code M4(R4) not on page 1",
+    "Q1(R2)": "no candidate PDF in the seed",
+    "Q3B(R1)": "no candidate PDF in the seed",
+    "Q3C(R5)": "Q3C_R5_Guideline.pdf: HTTP Error 404: Not Found"
+  },
+  "manifest_sha256": "9a32c968ccce66373ae83ce64194686b40b3dc1ce463ed95141269b8fe4a2f96"
+}

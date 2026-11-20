@@ -1,0 +1,46 @@
+# Never in the image: local envs, caches, secrets (.git is kept: code sha + check-ignore guards)
+.venv
+.env
+.env.*
+!.env.example
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.hypothesis
+.coverage
+htmlcov
+.DS_Store
+.gstack
+.context
+.superpowers
+.claude
+
+# Letter text, corpus text, indexes, model outputs (git-ignored; rebuilt from upstream)
+data/raw
+data/interim
+data/corpus
+data/indexes
+data/contexts
+data/gold/*
+!data/gold/README.md
+runs
+cache
+indexes
+
+# Annotation packets, exports, gold and audit material (letter text, labels, keys)
+annotation/tasks
+annotation/exports
+annotation/gold
+annotation/adjudication
+annotation/assist
+annotation/verifier
+annotation/audit
+
+# Root-level task/export files (Label Studio pilot.json, double.json, ...): the repo tracks no root JSON
+/*.json
+
+# Raw PDFs, except the synthetic test fixtures
+**/*.pdf
+!tests/fixtures/pdfs/*.pdf

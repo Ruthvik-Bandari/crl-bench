@@ -40,7 +40,7 @@ ollama-crl-qwen2.5-14b-16k:
   supports_json_schema: true
   version_probe: ollama_digest
   context_window: 16384
-  task_max_tokens: {T1: 4096, T2: 1024}  # T2 covers the T2+T3 call
+  task_max_tokens: {T1: 4096, T2: 1024, T4: 2048}  # T2 covers the T2+T3 call
 
 # Full runs: 32k context (the longest letter needs about 10.4k input tokens and a T1 answer can
 # exceed 4096 tokens), so T1 gets 8192 output tokens. Create the model once with
@@ -56,7 +56,7 @@ ollama-crl-qwen2.5-14b-32k:
   supports_json_schema: true
   version_probe: ollama_digest
   context_window: 32768
-  task_max_tokens: {T1: 8192, T2: 1024}
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}
 
 # vLLM on the university SLURM cluster (full open-weight runs); uncomment and adjust.
 # vllm-qwen3-8b:
@@ -69,3 +69,37 @@ ollama-crl-qwen2.5-14b-32k:
 #   max_retries: 2
 #   supports_json_schema: false  # verify json_schema support live per server before enabling
 #   revision: null  # pin the HF revision/commit here
+
+# vLLM on Northeastern Explorer (docs/HPC.md, "Northeastern Explorer"): bf16 weights pinned by
+# Hugging Face commit; served with VLLM_ARGS='--max-model-len 32768' so context_window matches.
+# supports_json_schema is verified by the Week 2 smoke job before any matrix run relies on it.
+vllm-qwen2.5-14b:
+  provider: openai_compatible
+  base_url: http://localhost:18917/v1  # not vLLM's default 8000: shared GPU nodes run other users' servers
+  model: Qwen/Qwen2.5-14B-Instruct
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  revision: cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}
+
+# Second open-weight model (a different family from Qwen): Apache-2.0, not gated, bf16 ~48 GB, one H200.
+# Same protocol params as the Qwen alias (temperature 0.7, D-015 item 3). Served with (D-021, amended 2026-11-19)
+# VLLM_ARGS='--max-model-len 32768 --gpu-memory-utilization 0.92 --enforce-eager --tokenizer-mode mistral
+#   --structured-outputs-config {"backend":"guidance"}'. Dev smoke done: JSON-schema decoding works; closed-book T2 is
+# above the 5% M3 gate (31.8%) and is kept in the matrix by user decision, failures counted wrong.
+vllm-mistral-small-24b:
+  provider: openai_compatible
+  base_url: http://localhost:18917/v1
+  model: mistralai/Mistral-Small-24B-Instruct-2501
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  revision: 9527884be6e5616bdd54de542f9ae13384489724
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}

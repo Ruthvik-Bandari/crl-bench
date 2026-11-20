@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from crl_bench.providers.base import ProviderError
+
+DEFAULT_MODELS_PATH: Final = Path("configs/models.yaml")
 
 
 class ModelParams(BaseModel):
@@ -62,7 +64,12 @@ class ModelConfig(BaseModel):
 
 def load_models(path: Path) -> dict[str, ModelConfig]:
     """Load ``models.yaml`` (a mapping of alias -> entry) with ``yaml.safe_load`` only."""
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:  # one line, never the offending value
+        raise ProviderError(
+            f"{path}: invalid YAML ({getattr(exc, 'problem', None) or 'syntax'})"
+        ) from None
     if not isinstance(raw, dict):
         raise ProviderError(f"{path}: expected a mapping of model aliases")
     models: dict[str, ModelConfig] = {}

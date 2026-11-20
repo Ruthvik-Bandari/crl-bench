@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from scipy.stats import chisquare  # type: ignore[import-untyped]
 
-from crl_bench.corpus.chunk import ChunkWithText
+from crl_bench.corpus.chunk import INDEX_VIEW_VERSION, ChunkWithText
 from crl_bench.hashing import sha256_text
 from crl_bench.prompts import PromptError, load_prompt, render_with_passages
 from crl_bench.providers.config import ModelConfig
@@ -400,6 +400,7 @@ def test_context_item_covers_passages_and_records_params(
     assert ri.key_params == {
         "corpus_version": "v1",
         "retrieval_config_sha256": r.retrieval_config_sha256,
+        "index_view_version": INDEX_VIEW_VERSION,
     }
     cfg = ModelConfig.model_validate(
         {

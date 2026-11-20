@@ -98,7 +98,25 @@ A release asset is not published yet (the PI decides, D-017 item 2). When one ex
 uv run crl-bench retrieval eval --gold v1 --letters pilot --out /tmp/retrieval-m1.md      # bm25, dense, hybrid
 ```
 Needs the `[dense]` extra (to encode queries) and the embeddings. Without them dense and hybrid are listed as skipped and the gate reads `NOT EVALUATED`.
-`retrieval eval` has no split option and refuses any letter outside the dev split. There is no `retrieval contexts` command yet (D-017 open items).
+`retrieval eval` has no split option and refuses any letter outside the dev split.
+
+### 8. Condition contexts (`retrieval contexts`, PR 7, D-018)
+```bash
+uv run crl-bench retrieval contexts --matrix smoke-dev --condition retrieval          # #d bundles of the matrix's model
+uv run crl-bench retrieval contexts --items dev-gold:<path> --condition oracle --retriever bm25   # #g bundles from a dev gold file
+```
+It writes the passages of each item (text-free) and a `.meta.json` with the corpus, chunk and docs manifest shas, the dense index meta sha,
+`index_view_version`, the retriever, `retrieval_config_sha256` and the config file sha, the items' source and the bundles sha256. The meta
+freezes the file: a rerun with the same inputs is a no-op, anything else refuses ("delete the meta to re-freeze deliberately"). Each bundle
+carries `input_sha256`, the hash of what the run will send (the quote plus the passage block), so a run refuses a bundle whose hash differs
+and the scorer counts a record made from other passages as stale.
+
+- Locations (C1): only **dev `#d`** bundles are committed, in `data/manifests/contexts/`; every `#g` and every test bundle is written
+  under the git-ignored `data/contexts/`, and the command asserts through `git check-ignore` that it is ignored before writing.
+- ORACLE is built on `#g` items only; a `--model` with ORACLE refuses. Test needs the frozen gold and its tag, and default inputs.
+- BM25 needs no extra; dense and hybrid need `[dense]` and the embeddings (one line naming `uv sync --extra dense` otherwise).
+- A `#d` file is tied to the T1 cache it was made from (`items_source` = model, version and the T1 prompt sha256); after T1 or its prompt changes,
+  rebuild it (delete the meta first). A bundle built from another quote than the current one reads as "no bundle: quote changed".
 
 ## How Anish verifies PR 6
 

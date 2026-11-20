@@ -22,7 +22,7 @@ USER_MARKER: Final = "---USER---"
 _NAME_RE = re.compile(r"^(?P<stem>.+)\.(?P<version>v\d+)$")
 # Opening or closing delimiter tags, any case. Group 1 is the "<" (plus optional "/").
 _OPEN: Final = chr(0x2039)  # single left-pointing angle quotation mark
-_TAGS: Final = ("letter", "deficiency", "passages", "passage")
+_TAGS: Final = ("letter", "deficiency", "fda_requests", "passages", "passage")
 PASSAGES_FIELD: Final = "passages_block"
 _GAP = "[\\s\u200b-\u200d\u2060]*"
 # "<" or its fullwidth / small-form lookalikes, optional gap, optional "/", optional gap, tag name.

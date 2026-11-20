@@ -92,9 +92,14 @@ def _read_ids(path: Path, key: str) -> list[str]:
 
 
 def guard_dev_letters(
-    letter_ids: Iterable[str], manifest_dir: Path, export: str = DEFAULT_EXPORT
+    letter_ids: Iterable[str],
+    manifest_dir: Path,
+    export: str = DEFAULT_EXPORT,
+    *,
+    purpose: str = "retrieval eval",
 ) -> None:
-    """Refuse any letter that is not in the split's dev list or that is in the gold sample."""
+    """Refuse any letter that is not in the split's dev list or that is in the gold sample.
+    ``purpose`` only words the message (``"run"``, ``"retrieval eval"``)."""
     dev = set(load_split(manifest_dir, export)["letter_ids"]["dev"])
     sample_file = sample_path(manifest_dir, export)
     sample = set(_read_ids(sample_file, "")) if sample_file.is_file() else set()
@@ -107,7 +112,7 @@ def guard_dev_letters(
             parts.append(f"not in the dev split: {outside}")
         if in_sample:
             parts.append(f"in the gold sample: {in_sample}")
-        raise RetrievalEvalError("retrieval eval is dev only; refusing letters " + "; ".join(parts))
+        raise RetrievalEvalError(f"{purpose} is dev only; refusing letters " + "; ".join(parts))
 
 
 def load_dev_gold(
@@ -117,6 +122,7 @@ def load_dev_gold(
     manifest_dir: Path,
     export: str = DEFAULT_EXPORT,
     gold_dir: Path = Path("data/gold"),
+    purpose: str = "retrieval eval",
 ) -> list[GoldLetter]:
     """Dev gold from exactly one source, with every letter checked against the dev split.
 
@@ -129,7 +135,7 @@ def load_dev_gold(
         golds = _read_gold_file(dev_gold_path)
     else:
         golds = load_gold(str(gold_version), "dev", gold_dir=gold_dir, manifest_dir=manifest_dir)
-    guard_dev_letters((g.letter_id for g in golds), manifest_dir, export)
+    guard_dev_letters((g.letter_id for g in golds), manifest_dir, export, purpose=purpose)
     return golds
 
 

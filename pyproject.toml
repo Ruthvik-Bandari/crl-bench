@@ -35,6 +35,21 @@ dense = [
     "transformers==5.17.0",
 ]
 
+# The support verifier (MiniCheck-Flan-T5-Large); same torch/transformers pins as `dense`.
+# CI never installs it.
+verify = [
+    "torch==2.14.0",
+    "transformers==5.17.0",
+]
+
+# The read-only demo API (`crl-bench demo serve`). CI never installs it; httpx is for the
+# FastAPI TestClient used by its tests.
+api = [
+    "fastapi>=0.162,<1",
+    "uvicorn>=0.54,<1",
+    "httpx>=0.28,<1",
+]
+
 [dependency-groups]
 dev = [
     "hypothesis>=6.100",
@@ -88,6 +103,11 @@ module = [
     "sentence_transformers.*",
     "huggingface_hub",
     "torch",
+    "transformers",
+    "transformers.*",
+    "fastapi",
+    "fastapi.*",
+    "uvicorn",
 ]
 ignore_missing_imports = true
 

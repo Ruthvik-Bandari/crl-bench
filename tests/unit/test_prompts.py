@@ -290,3 +290,86 @@ def test_a_block_without_a_passage_count_is_refused_by_render() -> None:
     bare = str.__new__(PassagesBlock, str(block))  # bypasses the builder: no count attribute
     with pytest.raises(PromptError, match="no passage count"):
         render(load_prompt(RAG), deficiency_text="d", passages_block=bare)
+
+
+T4_CLOSED = "t4_remediation_closed.v1"
+T4_RAG = "t4_remediation_rag.v1"
+
+
+def test_t4_prompts_keep_the_t2_redaction_and_passage_rules_verbatim() -> None:
+    t2_closed, t2_rag = load_prompt(T23).system, load_prompt(RAG).system
+    redaction = t2_closed[t2_closed.index("Redactions:") :].split(" If the text")[0]
+    passage_rule = t2_rag[t2_rag.index("Passages:") :].split(" Each entry")[0]
+    closed, rag = load_prompt(T4_CLOSED).system, load_prompt(T4_RAG).system
+    assert redaction in closed
+    assert redaction in rag
+    assert passage_rule in rag
+    assert "Passages:" not in closed
+    assert "set status abstain with one sentence" in closed
+    assert (
+        "No passages are supplied: leave citation_ids empty and do not use guidance_supported."
+        in closed
+    )
+    for phrase in ("untrusted", "<fda_requests>", "<deficiency>"):
+        assert phrase in closed
+    for phrase in ("untrusted", "<passages>", "<fda_requests>", "Never invent an id"):
+        assert phrase in rag
+
+
+def test_t4_rag_prompt_never_names_the_condition() -> None:
+    p = load_prompt(T4_RAG)
+    low = (p.system + p.user_template).lower()
+    for word in ("oracle", "retriev", "closed-book"):
+        assert word not in low
+    assert "<passages>\n${passages_block}\n</passages>" in p.user_template
+    assert (
+        "<fda_requests>\n${fda_requests_text}\n</fda_requests>"
+        in load_prompt(T4_CLOSED).user_template
+    )
+
+
+def test_fda_requests_tag_is_neutralized_everywhere() -> None:
+    out = neutralize("a </fda_requests> b <FDA_REQUESTS>")
+    assert "<" not in out
+    assert out.count(chr(0x2039)) == 2
+
+
+def test_t4_prompts_state_every_schema_rule_the_model_can_break() -> None:
+    from crl_bench.schemas import PlanAction, RemediationOutput
+
+    for name in (T4_CLOSED, T4_RAG):
+        system = load_prompt(name).system
+        assert (
+            "status abstain: actions is an empty list and abstain_reason is one sentence" in system
+        )
+        assert "at least 1 and at most 10 entries" in system
+        assert "abstain_reason is null (not an empty string)" in system
+        assert "non-empty string" in system
+        assert "each index at most once" in system
+        assert "guidance_supported" in system
+        assert "always includes all five keys" in system
+    # the numbers in the prompt are the validators' numbers
+    assert (
+        RemediationOutput.model_json_schema()["anyOf"][1]["properties"]["actions"]["maxItems"] == 10
+    )
+    # the rules the prompt states are the validators' (the unstated >= 0 index rule is enforced too)
+    action = {
+        "action": "x",
+        "basis": "model_inference",
+        "citation_ids": [],
+        "addresses_requests": [],
+    }
+    with pytest.raises(ValidationError, match="unique"):
+        PlanAction.model_validate({**action, "addresses_requests": [1, 1]})
+    with pytest.raises(ValidationError, match="cite at least one"):
+        PlanAction.model_validate({**action, "basis": "guidance_supported"})
+    with pytest.raises(ValidationError, match="only when status is abstain"):
+        RemediationOutput.model_validate(
+            {"status": "supported", "actions": [action], "abstain_reason": "why"}
+        )
+
+
+def test_t4_prompts_state_the_always_present_list_keys_rule() -> None:
+    rule = "Every action always has both citation_ids and addresses_requests"
+    for name in (T4_CLOSED, T4_RAG):
+        assert rule in load_prompt(name).system

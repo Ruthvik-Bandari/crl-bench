@@ -52,6 +52,17 @@ Predicted quotes are matched to gold spans one-to-one (IoU >= 0.5 on furniture-f
 
 - AURC: 0.000; 95% CI [0.000, 0.000] (50 of 50 resamples defined) ⚠ few clusters (3 families): CI unreliable
 
+## H4 exposure proxy (approved vs unapproved archive)
+
+Caveat (D-005, D-020): this is an exposure proxy, not a contamination test. Approved and unapproved letters differ in content (e.g. deficiency mix, sponsor, length), so a gap does not show that the model saw either archive.
+n counts letters (T1) or items (T2); samples are (letter or item, trial). Difference = approved - unapproved; its CI is a family cluster bootstrap in which both strata are computed from the same family resample. A stratum with fewer than 2 families has no CI (shown as undefined); T4 support is scored by `score remediation`, not here.
+
+| metric | approved | unapproved | approved - unapproved |
+|---|---|---|---|
+| T1 F1 | n = 3 (6 samples): 1.000, 95% CI [1.000, 1.000] (50 of 50 resamples defined) ⚠ few clusters (3 families): CI unreliable | n/a (no samples) | n/a (a stratum is empty or the metric is undefined there) |
+| T1 request coverage (approx.) | n = 3 (6 samples): undefined, 95% CI undefined (no defined resamples of 50) ⚠ few clusters (3 families): CI unreliable | n/a (no samples) | n/a (a stratum is empty or the metric is undefined there) |
+| T2 accuracy | n = 6 (12 samples): 1.000, 95% CI [1.000, 1.000] (50 of 50 resamples defined) ⚠ few clusters (3 families): CI unreliable | n/a (no samples) | n/a (a stratum is empty or the metric is undefined there) |
+
 ## T3 guidance mapping (RQ3)
 
 12 samples; references resolved on each letter's date.

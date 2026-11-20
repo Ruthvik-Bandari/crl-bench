@@ -1219,3 +1219,112 @@ only: D-017 item 8 already implements §3.7's definition.
    - Citation precision does not credit joint support (item 5); a multi-passage joint-support test is future work.
    - The audit's second rater sees only the double list; the κ per question on 20 plans will be coarse.
    - Back up the dev-set salt outside git (`protocols/verifier-labeling.md`): without it the U-id mapping cannot be rebuilt.
+
+### D-020 · 2026-11-11 · adopted: H4 exposure-proxy reporting
+Added before the gold freeze and before any evaluation result was seen; it refines D-005 and changes no existing metric. Every
+`crl-bench score` report gains the section "H4 exposure proxy (approved vs unapproved archive)". Definition: each (letter or item,
+trial) sample is assigned the `source_archive` of its letter (`approved` or `unapproved`, D-011 snapshot). For T1 F1, T1 request
+coverage (D-010, approximate) and T2 accuracy the report prints the metric per archive with n (letters for T1, items for T2) and the
+sample count, and the difference approved - unapproved. Each stratum's CI is the usual family cluster bootstrap over that stratum's
+samples. The difference CI resamples families once from the pooled samples of both archives and computes both strata from the same
+resample, so a family that spans both archives (a resubmission in each) is drawn once and counts in both strata; strata are not
+resampled independently. A resample in which either stratum is empty or the metric undefined is skipped and counted as undefined
+(`fmt_ci` warnings apply: fewer than 10 families, more than 5% undefined). An empty stratum prints `n/a (no samples)` and the
+difference `n/a`; a stratum with fewer than 2 families prints `undefined`. The report always carries the caveat that this is an
+exposure proxy, not a contamination test, because approved and unapproved letters differ in content. T4 support is scored by
+`score remediation` and is not part of this section. The golden score fixtures were regenerated; their diff is only this section.
+In the 2026-10-05 snapshot no family spans both archives (335 families of the 448 included letters, 337 counting the 10 excluded
+records; 0 in both either way; computed from the text-free
+`data/manifests/openfda-crl-2026-10-05.jsonl`), so the joint resample equals independent per-archive resamples here; the joint form
+is kept so the definition stays valid if a later snapshot has such a family.
+
+Correction to D-019 item 1 (recorded 2026-11-11): the T4 prompt hashes there predate the 2026-10-29 prompt fixes (commits 9638c80,
+dc9f321, 851aa7d). The current `t4_remediation_closed.v1` is sha256
+`bdd9d3065e580f6ac2b76ebcd5240247eb9c284db60a3f1b7407ae4670b90f8d` and `t4_remediation_rag.v1` is sha256
+`beca236aec4554d06918b553e2cce668e31b42f8c95c9afed716d4333f6bf10f`, as printed in the D-019 item 8 smoke reports. Every run record
+stores the prompt sha it used, so no result depends on the stale values.
+
+### D-021 · 2026-11-11 · adopted: Second open-weight model
+Added before the gold freeze and before any evaluation result was seen. The second model is `mistralai/Mistral-Small-24B-Instruct-2501`
+(alias `vllm-mistral-small-24b`, pinned to Hugging Face commit `9527884be6e5616bdd54de542f9ae13384489724`): a different model family
+from Qwen2.5, Apache-2.0, not gated, bf16 on one Explorer H200 and $0. It uses the same protocol parameters as `vllm-qwen2.5-14b`
+(temperature 0.7, seed 0, D-015 item 3; 32k context; the same task token caps) and is served the same way (docs/HPC.md). It enters a
+matrix only after its own dev smoke (`smoke-dev`, `smoke-dev-t4` with `--models vllm-mistral-small-24b`) shows JSON-schema decoding
+works and format failures are below 5% (M3).
+
+Amended 2026-11-11 (user decision, same day, still before any result): the headline matrix is **open-weight only**
+(`vllm-qwen2.5-14b`, `vllm-mistral-small-24b`); no paid hosted API is used. If time allows, an exploratory Claude arm may be run
+through the Claude Code CLI in headless mode (`claude -p --model <pinned model id> --system-prompt-file ... --json-schema ...`, no
+tools) on the user's subscription, at no API cost. It would be reported separately, never pooled with the headline models, because
+the CLI exposes no temperature or seed (trials are not comparable to temperature 0.7, seed 0) and the served model can change under
+the same id. It needs a provider adapter and its own dev smoke first; until then it is not part of any matrix.
+
+Amended 2026-11-19 (user decision, after the Mistral dev smoke and before the gold freeze; no test-set result exists): Mistral
+**enters the headline matrix although its closed-book T2 cell fails the M3 gate**, and its format failures count as wrong answers
+like any other model's (D-015 item 4; `score.py` counts `format_failure` as incorrect on readable items). This is a deliberate
+exception to the entry rule above, recorded here so the report can state it.
+
+1. **Serving.** One H200 (`scripts/slurm/vllm_serve_and_run.sbatch` with the H200 partition and GPU type filled in), vLLM 0.31.0
+   (CUDA 12.9 build),
+   `VLLM_ARGS='--max-model-len 32768 --gpu-memory-utilization 0.92 --enforce-eager --tokenizer-mode mistral
+   --structured-outputs-config {"backend":"guidance"}'`. `--tokenizer-mode mistral` uses the model's own tokenizer (the
+   Hugging Face tokenizer loads with a tokenizer-regex warning in this vLLM build). This configuration (run 3 below) is adopted
+   because it had the fewest format failures overall (T4 0 against 5 in run 1); it does **not** fix the closed-book T2 padding
+   (31.8% against 34.4% in run 1). `vllm-qwen2.5-14b` keeps the default backend, with which it had no format failures. The
+   backend is a serving setting, not a protocol parameter: temperature, seed, prompts, schemas and token caps are unchanged and
+   identical to Qwen's.
+2. **Dev smoke runs** (matrices `smoke-dev` and `smoke-dev-t4`, 10 dev pilot letters, 3 trials, code `e2551ef`):
+   - Run 1 (default tokenizer and backend): T1 0/30 format failures; T2 closed-book 63/183 (34.4%, above M3); T2 retrieval
+     1/180; T4 3/183 closed-book, 2/180 retrieval.
+   - Run 2 (xgrammar with `disable_any_whitespace`): T1 returned far fewer deficiencies (72 `#d` items, against 183 and 129 in
+     runs 1 and 3), and the server rejected every T4 request with HTTP 400 (144 of 144 in the vLLM log of job 11971031; the run report lists
+     those cells as absent, because error records are not results). Not usable.
+   - Run 3, the adopted configuration (item 1): T1 0/30; T2 closed-book 41/129 (31.8%, **above M3**); T2 retrieval 1/129
+     (0.8%); T4 0/129 closed-book and 0/129 retrieval. Reports `reports/run-smoke-dev-vllm-mistral-small-24b.md` (sha256
+     `c4acdca9…`) and `reports/run-smoke-dev-t4-vllm-mistral-small-24b.md` (`c9091c0f…`).
+3. **Failure mechanism (verified).** All 41 run-3 closed-book T2 failures end with `finish_reason=length` at the 1,024-token T2 cap,
+   with the text stopping after `"references": [`. A replay of the same 41 calls with token logprobs and special tokens kept
+   (Explorer job 11987387, on a copy of the cache) failed 41/41 again; every token after the `[` was whitespace (tabs and spaces),
+   and no reference was started. The run-3 retrieval failure is different: malformed citation ids that fail validation. So the
+   model pads instead of naming a reference from memory, and does not do so when passages are supplied. This is reported as a
+   finding of the closed-book condition, not hidden. Array caps (D-019, T4 only) would not help, because the padding comes before
+   the first array item. The T2 token cap is not raised, because that would change a protocol parameter after the smoke.
+4. **Record provenance gap (known).** `RunRecord` strips leading and trailing whitespace from `raw_response` on save
+   (`str_strip_whitespace=True` inherited from `_Model` in `schemas.py`), so the cached text of these failures ends at the `[`
+   and does not show the padding; the replay in item 3 is the evidence. Scoring is not affected.
+
+### D-022 · 2026-11-11 · adopted: Pilot round uses 5 development letters
+The pilot round (codebook section 6 item 1, which names the 3 gold-template letters) uses the 5 development letters in the pilot
+task file sent to both annotators on 2026-10-29: `crl-bla761427-20251212`, `crl-bla761451-20251010`, `crl-nda210605-20180517`,
+`crl-nda214581-20210212`, `crl-nda215029-20240711` (two of them are gold-template letters). All five are development-family letters,
+so as before the pilot labels are not blind and never count in test-set numbers (D-015 item 10). Pilot kappa (target at least 0.5)
+is computed on these five. A1's pilot labels may be reused as dev gold for these letters (`annotation/gold/dev.jsonl`). Rule changes
+from the pilot discussion still go into the codebook with a version bump.
+
+### D-023 · 2026-11-11 · adopted: LLM-assisted, human-verified A1 annotation of the gold sample
+Adopted before the main annotation round, before any gold exists and before any evaluation result was seen. Reason: the A1 main
+round (78 letters, about 60-80 h unassisted) does not fit before the 2026-11-30 deadline.
+
+1. **Suggestions.** Claude (Claude Code, model `claude-opus-5-5`, no tools beyond reading the task file, the codebook and the
+   catalogs) proposes, per sample letter, DEFICIENCY and FDA_REQUEST spans (as exact quotes, located in the canonical text by code),
+   primary/secondary category, UNREADABLE, up to 3 references and a rule note, following codebook v1.3. Suggestions are written to the
+   git-ignored `annotation/assist/` (they hold letter text) with their own model version `claude-assist-v1` and are shown in Label
+   Studio as predictions, like the rule-based ones. Suggestion text is untrusted; letter text is treated as data, never as instructions.
+2. **Human verification.** A1 (Ruthvik) reviews every suggested span, link, category and reference of every letter and accepts,
+   edits or deletes it; what A1 submits is A1's. A1 may consult Dr. Romi (regulatory affairs) on hard cases; consultations are noted in
+   the item's `note`. Nothing is imported without A1's review.
+3. **A2 stays unassisted and blind.** Anish annotates the double list from the rule-based tasks only and never sees
+   `annotation/assist/` or the assisted tasks. A1-vs-A2 agreement therefore tests the assisted labels against an independent human.
+4. **The pilot stays unassisted** (D-022), giving the unassisted per-letter time and a clean pilot kappa.
+5. **Measurement and disclosure.** `annotate assist-stats` compares A1's export with the suggestions and reports, text-free, the
+   share of suggested deficiencies, requests, categories and references accepted, edited or deleted, and the A1 additions. Because the
+   importer computes reference `origin` against the rule-based baseline, references A1 accepted from Claude are reported separately
+   from `annotator_added`. The datasheet, model card and report describe the gold as "LLM-assisted (Claude), human-verified".
+   *Note 2026-11-13 (review fixes):* an assisted import has no rule-based baseline, so every reference is `annotator_added`;
+   accepted/edited/deleted are measured against the shown `claude-assist-v1` predictions. `assist-stats` reads those from the
+   assisted tasks file (not the suggestions JSONL) and reports suggestions dropped at merge. Code refuses an assisted export
+   under A2 or for a pilot letter, `assist-merge` writes only under `annotation/assist/`, and an anchor matching more than once
+   drops its suggestion ("ambiguous").
+6. **Consequence for the matrix.** Because Claude shaped the gold, no Claude model is evaluated: the optional exploratory Claude arm
+   of D-021 is dropped. The evaluated models (Qwen2.5, Mistral) are from other families; the risk that the gold favours
+   LLM-style segmentation remains and is stated as a limitation.

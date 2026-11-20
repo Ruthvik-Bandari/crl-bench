@@ -389,6 +389,7 @@ def test_shipped_models_yaml_loads() -> None:
         "ollama-crl-qwen2.5-14b-16k",
         "ollama-crl-qwen2.5-14b-32k",
         "vllm-qwen2.5-14b",
+        "vllm-mistral-small-24b",
     }
     pilot = models["ollama-crl-qwen2.5-14b-16k"]
     assert (pilot.context_window, pilot.params.temperature, pilot.params.seed) == (16384, 0.7, 0)
@@ -406,6 +407,13 @@ def test_shipped_models_yaml_loads() -> None:
         if name.startswith("ollama-"):
             assert cfg.base_url == "http://localhost:11434/v1"
             assert cfg.version_probe == "ollama_digest"
+    second = models["vllm-mistral-small-24b"]  # second open-weight family, same protocol params
+    assert (second.revision, second.context_window, second.params.temperature) == (
+        "9527884be6e5616bdd54de542f9ae13384489724",
+        32768,
+        0.7,
+    )
+    assert second.base_url == "http://localhost:18917/v1"
     hpc = models["vllm-qwen2.5-14b"]  # served on the cluster by vLLM, pinned by HF commit
     assert hpc.base_url == "http://localhost:18917/v1"
     assert hpc.version_probe is None

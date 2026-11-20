@@ -16,6 +16,14 @@ from typing import Annotated, Literal, NoReturn
 import typer
 
 from crl_bench import __version__
+from crl_bench.annotation.assist import (
+    AssistError,
+    load_suggestions,
+    load_tasks,
+)
+from crl_bench.annotation.assist import merge as assist_merge
+from crl_bench.annotation.assist_stats import compute_stats
+from crl_bench.annotation.assist_stats import render as render_stats
 from crl_bench.annotation.freeze import FreezeError, GoldError, freeze
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sample
@@ -60,6 +68,8 @@ from crl_bench.corpus.ocr import (
     update_fingerprint,
 )
 from crl_bench.corpus.text import TextExtractionError, document_text, ocr_page_texts
+from crl_bench.demo import DEFAULT_MATRICES, DemoError, DemoSettings, assemble
+from crl_bench.demo_render import render_html, render_markdown
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
@@ -1347,6 +1357,134 @@ def run_matrix_cmd(
         _fail(exc, "run")
 
 
+demo_app = typer.Typer(no_args_is_help=True, help="Replay one letter's cached pipeline outputs.")
+app.add_typer(demo_app, name="demo")
+
+_DEMO_ERRORS: tuple[type[Exception], ...] = (*_CLI_ERRORS, DemoError)
+_DemoMatrix = Annotated[
+    list[str] | None, typer.Option("--matrix", help="Matrix(es); default smoke-dev, smoke-dev-t4.")
+]
+_DemoModel = Annotated[str | None, typer.Option(help="Model alias (default: the matrix's first).")]
+_DemoVersion = Annotated[str | None, typer.Option(help="Pinned model version (default: cache).")]
+_DemoCondition = Annotated[Condition, typer.Option(help="Condition to show.")]
+_DemoTrial = Annotated[int, typer.Option(help="Trial of the T2/T4 records (T1 is trial 0).")]
+_DemoRuns = Annotated[Path, typer.Option(help="Cache and ledger (read only).")]
+_DemoMatrixPath = Annotated[Path, typer.Option(help="Run matrices.")]
+_DemoModelsPath = Annotated[Path, typer.Option(help="Model aliases.")]
+_DemoInterim = Annotated[Path, typer.Option(help="Letter text; absent: no page or offset.")]
+_DemoCorpus = Annotated[Path, typer.Option(help="Chunk text; absent: citation text unavailable.")]
+_DemoContexts = Annotated[Path, typer.Option(help="Frozen retrieval contexts.")]
+_DemoExport = Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")]
+
+
+def _demo_settings(
+    matrix: list[str] | None, model: str | None, model_version: str | None,
+    condition: Condition, trial: int, runs_dir: Path, matrix_path: Path, models_path: Path,
+    manifest_dir: Path, interim_dir: Path, corpus_dir: Path, contexts_dir: Path, export: str,
+) -> DemoSettings:  # fmt: skip
+    return DemoSettings(
+        runs_dir=runs_dir, matrix_path=matrix_path, models_path=models_path,
+        manifest_dir=manifest_dir, interim_dir=interim_dir, corpus_dir=corpus_dir,
+        contexts_dir=contexts_dir, export=export, matrices=tuple(matrix or DEFAULT_MATRICES),
+        model=model, model_version=model_version, condition=condition, trial=trial,
+    )  # fmt: skip
+
+
+@demo_app.command("show")
+def demo_show(
+    letter_id: Annotated[str, typer.Argument(help="A dev letter id.")],
+    matrix: _DemoMatrix = None,
+    model: _DemoModel = None,
+    model_version: _DemoVersion = None,
+    condition: _DemoCondition = Condition.RETRIEVAL,
+    trial: _DemoTrial = 0,
+    out: Annotated[Path | None, typer.Option(help="Write here instead of stdout.")] = None,
+    html: Annotated[
+        bool, typer.Option("--html", help="Self-contained HTML, not markdown.")
+    ] = False,
+    runs_dir: _DemoRuns = Path("runs"),
+    matrix_path: _DemoMatrixPath = Path("configs/runs.yaml"),
+    models_path: _DemoModelsPath = Path("configs/models.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: _DemoInterim = Path("data/interim"),
+    corpus_dir: _DemoCorpus = Path("data/corpus"),
+    contexts_dir: _DemoContexts = Path("data/contexts"),
+    export: _DemoExport = DEFAULT_EXPORT,
+) -> None:
+    """Show one dev letter: deficiencies, categories, and plans with cited guidance (0 calls).
+
+    Reads the run cache only. A letter outside the dev split is refused until `gold-v1` exists.
+    """
+    try:
+        s = _demo_settings(
+            matrix,
+            model,
+            model_version,
+            condition,
+            trial,
+            runs_dir,
+            matrix_path,
+            models_path,
+            manifest_dir,
+            interim_dir,
+            corpus_dir,
+            contexts_dir,
+            export,
+        )
+        report = assemble(letter_id, s)
+    except _DEMO_ERRORS as exc:
+        _fail(exc, "demo show")
+    text = render_html(report) if html else render_markdown(report)
+    if out is None:
+        typer.echo(text, nl=False)
+    else:
+        atomic_write_text(out, text)
+        typer.echo(f"wrote {out}")
+
+
+@demo_app.command("serve")
+def demo_serve(
+    port: Annotated[int, typer.Option(help="Port.")] = 8765,
+    host: Annotated[str, typer.Option(help="Bind address (no auth: keep it local).")] = "127.0.0.1",
+    matrix: _DemoMatrix = None,
+    model: _DemoModel = None,
+    model_version: _DemoVersion = None,
+    condition: _DemoCondition = Condition.RETRIEVAL,
+    trial: _DemoTrial = 0,
+    runs_dir: _DemoRuns = Path("runs"),
+    matrix_path: _DemoMatrixPath = Path("configs/runs.yaml"),
+    models_path: _DemoModelsPath = Path("configs/models.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: _DemoInterim = Path("data/interim"),
+    corpus_dir: _DemoCorpus = Path("data/corpus"),
+    contexts_dir: _DemoContexts = Path("data/contexts"),
+    export: _DemoExport = DEFAULT_EXPORT,
+) -> None:
+    """Serve the read-only demo API (needs the `api` extra: `uv run --extra api ...`)."""
+    try:
+        import uvicorn
+
+        from crl_bench.api import create_app
+    except ImportError as exc:
+        _fail(exc, "demo serve needs the api extra (`uv run --extra api crl-bench demo serve`)")
+    s = _demo_settings(
+        matrix,
+        model,
+        model_version,
+        condition,
+        trial,
+        runs_dir,
+        matrix_path,
+        models_path,
+        manifest_dir,
+        interim_dir,
+        corpus_dir,
+        contexts_dir,
+        export,
+    )
+    uvicorn.run(create_app(s), host=host, port=port, log_level="info")
+
+
 _VERIFY_ERRORS: tuple[type[Exception], ...] = (
     *_CLI_ERRORS, DenseUnavailableError, WeightsError, VerifierConfigError, DevsetError,
 )  # fmt: skip
@@ -1840,6 +1978,80 @@ def annotate_import(
         _fail(exc, "annotate import")
     write_jsonl(out, gold)
     typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")
+
+
+ASSIST_DIR = Path("annotation/assist")
+
+
+def _require_assist_out(out: Path, tasks: Path) -> None:
+    """Assisted tasks go only under annotation/assist/, never over another task file (D-023)."""
+    if out.resolve() == tasks.resolve():
+        raise AssistError(f"--out must not be --tasks ({tasks})")
+    if not out.resolve().is_relative_to(ASSIST_DIR.resolve()):
+        raise AssistError(f"--out must be under {ASSIST_DIR} (D-023: keep assisted tasks apart)")
+
+
+@annotate_app.command("assist-merge")
+def annotate_assist_merge(
+    tasks: Annotated[Path, typer.Option(help="Rule-based tasks JSON (annotate export-tasks).")],
+    suggestions: Annotated[Path, typer.Option(help="Claude suggestions JSONL (git-ignored).")],
+    out: Annotated[
+        Path,
+        typer.Option(help="Assisted tasks JSON; must be git-ignored, under annotation/assist/."),
+    ],
+) -> None:
+    """D-023: write tasks whose predictions are Claude's suggestions (A1 only, never A2)."""
+    try:
+        _require_assist_out(out, tasks)
+        require_ignored_output(out, git_ignored)
+        merged, rep = assist_merge(load_tasks(tasks), load_suggestions(suggestions))
+        atomic_write_text(out, json.dumps(merged, ensure_ascii=False, indent=1) + "\n")
+    except (AssistError, UnignoredOutputError, FileNotFoundError, ValueError, KeyError) as exc:
+        _fail(exc, "annotate assist-merge")
+    typer.echo(f"wrote {len(merged)} tasks to {out}: {len(rep.assisted)} assisted")
+    for d in rep.dropped:
+        typer.echo(f"dropped suggestion: letter {d.letter_id} #{d.index}: {d.reason}")
+    for d in rep.warnings:
+        typer.echo(f"warning: letter {d.letter_id} #{d.index}: {d.reason}")
+    if rep.rule_based:
+        typer.echo("rule-based predictions kept for: " + ", ".join(rep.rule_based))
+    if rep.unknown:
+        typer.echo("suggestions for letters not in the tasks: " + ", ".join(rep.unknown))
+
+
+@annotate_app.command("assist-stats")
+def annotate_assist_stats(
+    export_json: Annotated[Path, typer.Option("--export", help="A1's Label Studio JSON export.")],
+    suggestions: Annotated[Path, typer.Option(help="Claude suggestions JSONL.")],
+    tasks: Annotated[Path, typer.Option(help="The assisted tasks JSON (assist-merge output).")],
+    gold: Annotated[
+        Path | None, typer.Option(help="A1's `annotate import` output (adds origin counts).")
+    ] = None,
+    out: Annotated[Path, typer.Option(help="Text-free report.")] = Path(
+        "reports/annotation-assist-v1.md"
+    ),
+) -> None:
+    """D-023: text-free counts of how A1 accepted, edited or deleted Claude's suggestions."""
+    try:
+        gold_by_id = (
+            {
+                g.letter_id: g
+                for g in map(GoldLetter.model_validate_json, gold.read_text("utf-8").splitlines())
+                if g
+            }
+            if gold
+            else None
+        )
+        stats = compute_stats(
+            json.loads(export_json.read_text("utf-8")),
+            load_tasks(tasks),
+            load_suggestions(suggestions),
+            gold_by_id,
+        )
+    except (AssistError, FileNotFoundError, ValueError, KeyError, TypeError) as exc:
+        _fail(exc, "annotate assist-stats")
+    atomic_write_text(out, render_stats(stats))
+    typer.echo(f"wrote {out} ({len(stats.per_letter)} letters)")
 
 
 gold_app = typer.Typer(no_args_is_help=True, help="Dev/test split and the gold freeze.")

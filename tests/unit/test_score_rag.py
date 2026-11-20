@@ -202,7 +202,9 @@ def _world(
     class _Rec:
         @staticmethod
         def model_validate_json(line: str) -> SimpleNamespace:
-            return SimpleNamespace(letter_id=line, family_id=f"fam-{line[-1]}")
+            return SimpleNamespace(
+                letter_id=line, family_id=f"fam-{line[-1]}", source_archive="approved"
+            )
 
     monkeypatch.setattr(sc, "LetterRecord", _Rec)
     monkeypatch.setattr(sc, "load_gold", lambda *a, **k: list(golds_override or golds))
@@ -390,7 +392,9 @@ def test_dev_report_carries_the_banner_for_a_dev_gold_file(
     w = _world(tmp_path, store, monkeypatch)
     monkeypatch.undo()  # use the real load_dev_gold; keep nothing patched but the loaders below
     monkeypatch.setattr(sc, "LetterRecord", SimpleNamespace(
-        model_validate_json=lambda x: SimpleNamespace(letter_id=x, family_id=f"fam-{x[-1]}")
+        model_validate_json=lambda x: SimpleNamespace(
+            letter_id=x, family_id=f"fam-{x[-1]}", source_archive="approved"
+        )
     ))  # fmt: skip
     letter = SimpleNamespace(
         letter=SimpleNamespace(text=TEXT), letter_date=date(2020, 1, 1), text_sha256="a" * 64

@@ -43,6 +43,23 @@ The retrieval corpus, indexes and the Anish runbook are in [`docs/RETRIEVAL.md`]
 the decisions are D-017 in [`protocols/decisions.md`](protocols/decisions.md).
 
 ## Reproducibility
+
+### Docker (CPU only, no data, no secrets)
+
+```bash
+docker build -t crl-bench:dev .
+docker run --rm crl-bench:dev                  # crl-bench --help
+docker run --rm crl-bench:dev make verify      # lint, strict types, schema drift, tests (offline)
+```
+
+Build from a git clone, not a `git archive` export: the code-sha and `git check-ignore` tests need `.git`.
+The image has no Tesseract, no torch and no letter text, and runs as a non-root user. For the dense
+or verifier extras, run `uv sync --locked --extra dense` (or `--extra verify`) in a derived image;
+for OCR, add `tesseract-ocr` with apt. Mount data and runs as volumes
+(`-v "$PWD/data:/app/data" -v "$PWD/runs:/app/runs"`, with `--user "$(id -u)"` if permissions differ).
+Never pass API keys at build time. The datasheet is [`docs/DATASHEET.md`](docs/DATASHEET.md) and the
+model card [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md). Ideas beyond the course scope are in
+[`docs/FUTURE_WORK.md`](docs/FUTURE_WORK.md).
 `make verify` and the citation resolver (`load_catalogs` + `resolve_all`, with a `resolve_text`
 fallback for bare titles, which PR 4 scores model output with) work on a clean clone: they read only committed files (`data/manifests/`,
 `data/catalogs/`, including the eCFR history in `data/catalogs/ecfr/`) and never touch the network.
@@ -203,6 +220,28 @@ ids, not run item ids.)
 
 Full open-weight runs on the university cluster use vLLM through SLURM:
 [`docs/HPC.md`](docs/HPC.md) and `scripts/slurm/vllm_serve_and_run.sbatch`.
+
+## Demo
+
+Replay one letter's cached pipeline outputs: each deficiency with its quote and page/offset, its
+category, and its remediation plan, every citation resolved to its guidance `doc#section` (with the
+chunk text when `data/corpus` exists locally, else "text not available locally"). Read-only: no
+model call, no network. Only dev letters are shown; any other letter is refused until the git tag
+`gold-v1` exists.
+
+```bash
+# markdown to stdout, or a self-contained HTML page (inline CSS, all text escaped)
+uv run crl-bench demo show <letter_id> --model vllm-qwen2.5-14b
+uv run crl-bench demo show <letter_id> --model vllm-qwen2.5-14b --html --out demo.html
+# defaults: --matrix smoke-dev --matrix smoke-dev-t4, --condition retrieval, --trial 0
+
+# thin read-only API on 127.0.0.1 (optional extra): /health, /letters, /letters/{id}, /letters/{id}/view
+uv run --extra api crl-bench demo serve --port 8765 --model vllm-qwen2.5-14b
+curl -s localhost:8765/letters
+```
+
+Point `--runs-dir`, `--manifest-dir`, `--interim-dir`, `--corpus-dir` and `--contexts-dir` at another
+checkout's data when the cache lives there. The API has no authentication: keep it local.
 
 ## Layout
 ```

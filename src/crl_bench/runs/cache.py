@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -21,6 +22,19 @@ DEFAULT_CACHE_ROOT = Path("runs/cache")
 
 class CacheError(Exception):
     """A cache entry is corrupt, tampered with, or would be overwritten by a different record."""
+
+
+def _is_legacy(exc: ValidationError) -> bool:
+    errs = exc.errors()
+    return (
+        len(errs) == 1
+        and errs[0]["type"] == "missing"
+        and errs[0]["loc"]
+        == (
+            "key",
+            "output_schema_sha256",
+        )
+    )
 
 
 class ResponseCache:
@@ -47,6 +61,39 @@ class ResponseCache:
         if record.cache_key != cache_key(record.key) or record.cache_key != cache_key(key):
             raise CacheError(f"{path}: cache_key does not match the record's key (tampered?)")
         return record
+
+    def iter_records(
+        self, *, strict: bool = False, invalid: list[Path] | None = None
+    ) -> Iterator[RunRecord]:
+        """Every record in the cache, in path order.
+
+        A file from the old layout (no ``output_schema_sha256`` in its key, from before that field
+        joined the key; no current key can reach it) is skipped silently. Any other file that
+        does not validate raises ``CacheError`` when ``strict``; otherwise it is skipped and its
+        path is appended to ``invalid`` (callers report these). A record whose ``cache_key`` does
+        not match its key always raises (tampering).
+        """
+        for path in sorted(self.root.glob("*/*.json")):
+            try:
+                record = RunRecord.model_validate_json(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValidationError) as exc:
+                if isinstance(exc, ValidationError) and _is_legacy(exc):
+                    continue
+                if strict:
+                    raise CacheError(f"{path}: unreadable or corrupt cache record") from exc
+                if invalid is not None:
+                    invalid.append(path)
+                continue
+            if record.cache_key != cache_key(record.key):
+                raise CacheError(f"{path}: cache_key does not match the record's key (tampered?)")
+            yield record
+
+    def invalid_files(self) -> list[Path]:
+        """Files ``iter_records`` skips as corrupt (not the old-layout ones)."""
+        bad: list[Path] = []
+        for _ in self.iter_records(invalid=bad):
+            pass
+        return bad
 
     def put(self, record: RunRecord) -> bool:
         """Store ``record``. Returns True if this call created the entry, False if an

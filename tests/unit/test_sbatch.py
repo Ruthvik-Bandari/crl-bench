@@ -24,8 +24,13 @@ echo $$ > "$STUB_DIR/server.pid"
 [ -n "${STUB_NEVER_READY:-}" ] || touch "$STUB_DIR/ready"
 exec sleep 300
 """
+# curl never answers before the server stub has recorded its pid. Otherwise a short
+# READY_TIMEOUT_S can expire while the stub is still starting (slow or loaded machine), the script
+# kills it before server.pid exists, and the test has no pid to check. The wait is only an upper
+# bound (30 s); it normally ends as soon as the file appears.
 CURL_STUB = """#!/bin/bash
 echo "$@" >> "$STUB_DIR/curl.args"
+for _ in $(seq 300); do [ -s "$STUB_DIR/server.pid" ] && break; sleep 0.1; done
 [ -f "$STUB_DIR/ready" ]
 """
 
@@ -80,6 +85,15 @@ class Env:
             return False
         return True
 
+    def wait_server_dead(self, timeout: float = 10.0) -> bool:
+        """Poll until the stub server is gone (the script stops it before it exits)."""
+        deadline = time.monotonic() + timeout
+        while self.server_alive():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
 
 def test_success_runs_cmd_in_scratch_copy_and_stops_server(tmp_path: Path) -> None:
     e = Env(tmp_path)
@@ -93,16 +107,14 @@ def test_success_runs_cmd_in_scratch_copy_and_stops_server(tmp_path: Path) -> No
     assert "vllm serve org/model" in args
     assert "--max-time 5" in (e.stub / "curl.args").read_text()
     assert "127.0.0.1:8000/v1/models" in (e.stub / "curl.args").read_text()
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_cmd_failure_propagates_exit_code_and_stops_server(tmp_path: Path) -> None:
     e = Env(tmp_path)
     r = e.run("exit 7")
     assert r.returncode == 7
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_readiness_timeout_fails_and_stops_server(tmp_path: Path) -> None:
@@ -111,8 +123,7 @@ def test_readiness_timeout_fails_and_stops_server(tmp_path: Path) -> None:
     assert r.returncode == 1
     assert "timed out" in r.stderr
     assert "should-not-run" not in r.stdout
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_port_must_match_models_yaml(tmp_path: Path) -> None:
@@ -182,13 +193,12 @@ def test_sigterm_stops_server_and_exits_143(tmp_path: Path) -> None:
     )
     deadline = time.time() + 30
     while not started.exists() and time.time() < deadline:  # CMD is running; the script waits
-        time.sleep(0.05)
-    time.sleep(0.3)  # the script assigns CMD_PID right after launching CMD
+        time.sleep(0.02)
+    assert started.exists()
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=30)
     assert proc.returncode == 143
-    time.sleep(0.2)
-    assert not e.server_alive()
+    assert e.wait_server_dead()
 
 
 def test_rsync_excludes_only_top_level_runs(tmp_path: Path) -> None:
@@ -198,3 +208,43 @@ def test_rsync_excludes_only_top_level_runs(tmp_path: Path) -> None:
     work = next((e.scratch / "work").iterdir())
     assert (work / "src" / "pkg" / "runs" / "mod.py").read_text() == "X = 1"
     assert not (work / "runs").exists()
+
+
+VLLM_STUB = """#!/bin/bash
+echo "$@" > "$STUB_DIR/vllm.args"
+echo "$HF_HOME" > "$STUB_DIR/vllm.hf_home"
+echo $$ > "$STUB_DIR/server.pid"
+touch "$STUB_DIR/ready"
+exec sleep 300
+"""
+
+
+def test_vllm_bin_serves_directly_without_apptainer(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    (e.stub / "bin" / "apptainer").unlink()
+    (e.scratch / "img.sif").unlink()
+    vllm = e.stub / "vllm"
+    vllm.write_text(VLLM_STUB)
+    vllm.chmod(0o755)
+    e.env["APPTAINER_IMAGE"] = str(e.scratch / "missing.sif")
+    r = e.run("echo ran-cmd", VLLM_BIN=str(vllm), VLLM_ARGS="--max-model-len 32768")
+    assert r.returncode == 0, r.stderr
+    assert "ran-cmd" in r.stdout
+    assert (e.stub / "vllm.args").read_text().split() == [
+        *("serve", "org/model", "--revision", "abc123", "--port", "8000"),
+        *("--host", "127.0.0.1", "--max-model-len", "32768"),
+    ]
+    assert (e.stub / "vllm.hf_home").read_text().strip() == str(e.scratch / "hf")
+    assert not (e.stub / "apptainer.args").exists()
+    assert e.wait_server_dead()
+
+
+def test_vllm_bin_must_be_an_executable_file(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    not_exec = e.stub / "vllm"
+    not_exec.write_text(VLLM_STUB)
+    not_exec.chmod(0o644)
+    r = e.run("echo no", VLLM_BIN=str(not_exec))
+    assert r.returncode == 2
+    assert f"VLLM_BIN is not an executable file: {not_exec}" in r.stderr
+    assert not (e.stub / "server.pid").exists()

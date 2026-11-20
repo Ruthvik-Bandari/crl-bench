@@ -124,6 +124,18 @@ def _title_mismatch(reference: str, catalogs: Catalogs, headings: Mapping[str, s
     return SequenceMatcher(None, title, _norm(catalog_title)).ratio() < TITLE_SIMILARITY_MIN
 
 
+def resolve_reference_string(
+    reference: str, on: date | None, catalogs: Catalogs
+) -> tuple[list[ResolvedReference], bool]:
+    """Resolve one model-produced reference string: ``resolve_all`` finds citations in free text;
+    a bare guidance title holds none, so a string it finds nothing in falls back to
+    ``resolve_text``. Returns the resolved rows and whether the fallback was used."""
+    found: list[ResolvedReference] = resolve_all(reference, on, catalogs)
+    if found:
+        return found, False
+    return [resolve_text(reference, on, catalogs)], True
+
+
 def analyze_references(
     inputs: Sequence[RefInput], catalogs: Catalogs, headings: Mapping[str, str]
 ) -> list[RefRow]:
@@ -131,10 +143,7 @@ def analyze_references(
     guidance title holds none, so a string it finds nothing in falls back to ``resolve_text``."""
     rows: list[RefRow] = []
     for inp in inputs:
-        found: list[ResolvedReference] = resolve_all(inp.reference, inp.on, catalogs)
-        fallback = not found
-        if fallback:
-            found = [resolve_text(inp.reference, inp.on, catalogs)]
+        found, fallback = resolve_reference_string(inp.reference, inp.on, catalogs)
         flags: list[str] = []
         ref_norm = _norm(inp.reference)
         if len(ref_norm) >= 4 and ref_norm in _norm(inp.deficiency_text):

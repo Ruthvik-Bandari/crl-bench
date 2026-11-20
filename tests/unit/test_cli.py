@@ -51,3 +51,14 @@ def test_references_letters_reports_missing_catalogs(tmp_path: Path) -> None:
     assert "Traceback" not in result.stderr
     assert len(result.stderr.strip().splitlines()) == 1
     assert not (tmp_path / "r.md").exists()
+
+
+def test_export_tasks_split_help_names_every_split() -> None:
+    from typer.testing import CliRunner
+
+    from crl_bench.cli import app
+
+    res = CliRunner().invoke(app, ["annotate", "export-tasks", "--help"], terminal_width=200)
+    text = " ".join(res.output.split())
+    for word in ("dev or test", "gold split", "sample", "gold sample", "double"):
+        assert word in text

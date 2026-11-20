@@ -115,3 +115,34 @@ def test_no_match_reports_surface_flags() -> None:
     m = match_quote("Completely invented... deficiency text", TEXT)
     assert (m.tier, m.flags) == ("0", ("ellipsis",))
     assert match_quote("", TEXT).tier == "0"
+
+
+def test_reference_id_furniture_without_a_colon() -> None:
+    from crl_bench.evaluation.quotes import furniture_ranges
+
+    assert furniture_ranges("text\nReference ID 1234567\n") == [(5, 26)]
+    assert furniture_ranges("text\nReference ID: 1234567\n") == [(5, 27)]
+
+
+def test_near_verbatim_tier3_carries_the_letter_span() -> None:
+    text = (
+        "Intro sentence here.\n"
+        "The stability data submitted are insufficient to support the proposed shelf life of "
+        "twenty-four months for the drug product.\nClosing words."
+    )
+    quote = text[text.index("The stability") :].replace("insufficient", "insuficient")
+    quote = quote.split("\nClosing")[0]
+    m = match_quote(quote, text)
+    assert m.tier == "3"
+    assert m.start is not None
+    assert m.end is not None
+    assert text[m.start : m.end].startswith("The stability")
+    assert text[m.start : m.end].endswith("drug product")
+
+
+def test_furniture_covers_the_bla_original_header() -> None:
+    from crl_bench.evaluation.quotes import furniture_ranges
+
+    text = "keep\nBLA 761427/Original 2\nNDA 123456\nkeep too\n"
+    cut = [text[a:b].strip() for a, b in furniture_ranges(text)]
+    assert cut == ["BLA 761427/Original 2", "NDA 123456"]

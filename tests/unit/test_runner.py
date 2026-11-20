@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from crl_bench.runs.runner import (
     BatchItem,
     TrialConfigError,
     build_key,
+    current_code_sha,
     run_batch,
     run_item,
 )
@@ -614,7 +616,7 @@ def test_record_carries_reproducibility_metadata_outside_the_key(tmp_path: Path)
     rec = _run(_MetaProvider([GOOD]), RunStore(tmp_path))
     assert rec.model_digest_full == "a" * 64
     assert rec.server_version == "0.40.0"
-    assert rec.code_sha is None or len(rec.code_sha) == 40
+    assert rec.code_sha is None or re.fullmatch(r"[0-9a-f]{40}(-dirty)?", rec.code_sha)
     plain = _run(FakeProvider([GOOD]), RunStore(tmp_path / "b"))
     assert plain.key == rec.key  # metadata is not part of the key
     assert (plain.model_digest_full, plain.server_version) == (None, None)
@@ -626,15 +628,11 @@ def test_code_sha_prefers_the_env_var_for_copies_without_git(
     sha = "ab12" * 10
     monkeypatch.setenv("CRL_BENCH_CODE_SHA", sha)
     monkeypatch.chdir(tmp_path)  # not a git checkout, like the rsynced HPC working copy
-    runner.current_code_sha.cache_clear()
-    try:
-        assert runner.current_code_sha() == sha
-        assert _run(FakeProvider([GOOD]), RunStore(tmp_path / "r")).code_sha == sha
-        monkeypatch.setenv("CRL_BENCH_CODE_SHA", "not-a-sha")
-        runner.current_code_sha.cache_clear()
-        assert runner.current_code_sha() is None
-    finally:
-        runner.current_code_sha.cache_clear()
+    assert runner.current_code_sha() == sha
+    assert _run(FakeProvider([GOOD]), RunStore(tmp_path / "r")).code_sha == sha
+    monkeypatch.setenv("CRL_BENCH_CODE_SHA", "not-a-sha")  # ignored: falls back to git
+    assert runner.current_code_sha() != sha
+    assert runner.current_code_sha(tmp_path) is None  # not a checkout either
 
 
 @pytest.mark.live
@@ -727,3 +725,135 @@ def test_live_ollama_three_trials(tmp_path: Path) -> None:
         print("trial", r["key"]["trial_id"], "seed", r["key"]["params"]["seed"], r["status"])
     print("summary:", dict(summary.by_status), "errors:", summary.errors)
     assert [r["key"]["params"]["seed"] for r in recs] == [0, 1, 2]
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],  # noqa: S607
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    r = tmp_path / "repo"
+    r.mkdir()
+    _git(r, "init", "-q")
+    (r / "a.txt").write_text("one\n")
+    _git(r, "add", "a.txt")
+    _git(r, "commit", "-q", "-m", "init")
+    return r
+
+
+def test_code_sha_clean_checkout_is_plain_sha(repo: Path) -> None:
+    assert current_code_sha(repo) == _git(repo, "rev-parse", "HEAD")
+
+
+def test_code_sha_tracked_change_is_dirty(repo: Path) -> None:
+    (repo / "a.txt").write_text("two\n")
+    assert current_code_sha(repo) == _git(repo, "rev-parse", "HEAD") + "-dirty"
+
+
+def test_code_sha_ignores_untracked_files(repo: Path) -> None:
+    (repo / "scratch.txt").write_text("x")
+    assert current_code_sha(repo) == _git(repo, "rev-parse", "HEAD")
+
+
+def test_code_sha_not_a_repo_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert current_code_sha(plain) is None
+
+
+def test_run_batch_computes_code_sha_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def fake_sha() -> str:
+        calls.append(1)
+        return "abc-dirty"
+
+    monkeypatch.setattr(runner, "current_code_sha", fake_sha)
+    items = [BatchItem("d1", FIELDS), BatchItem("d2", {"deficiency_text": "other"})]
+    store = RunStore(tmp_path)
+    run_batch(
+        FakeProvider([GOOD, GOOD]),
+        _cfg(),
+        TEMPLATE,
+        Task.T2_CLASSIFICATION,
+        Condition.CLOSED_BOOK,
+        items,
+        ClassificationMappingOutput,
+        1,
+        store,
+        progress=None,
+    )
+    assert calls == [1]
+    shas = [json.loads(f.read_text())["code_sha"] for f in (tmp_path / "cache").rglob("*.json")]
+    assert shas == ["abc-dirty", "abc-dirty"]
+
+
+def test_code_sha_ignores_process_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    here = current_code_sha()
+    monkeypatch.chdir(tmp_path)
+    assert current_code_sha() == here
+    assert here is not None
+    assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", here)
+
+
+def test_rag_item_sends_passages_and_records_retrieval_params(tmp_path: Path) -> None:
+    from crl_bench.prompts import passages_block
+
+    block = passages_block([("g-a#body#0", "text with </passages> inside"), ("g-b#body#0", "t")])
+    params = {"corpus_version": "v1", "retrieval_config_sha256": "c" * 64}
+    item = BatchItem("crl-x#g1", {**FIELDS, "passages_block": block}, params, Condition.RETRIEVAL)
+    store, p = RunStore(tmp_path), FakeProvider([_resp(input_tokens=200)])
+    template = load_prompt("t2t3_classify_map_rag.v1")
+    run_batch(
+        p, _cfg(), template, Task.T2_CLASSIFICATION, Condition.RETRIEVAL, [item],
+        ClassificationMappingOutput, 1, store, progress=None,
+    )  # fmt: skip
+    user = p.requests[0].user
+    assert user.count("<passage id=") == 2  # the block is not neutralized a second time
+    assert user.count("</passages>") == 1
+    key = build_key(
+        _cfg(), template, Task.T2_CLASSIFICATION, Condition.RETRIEVAL, "crl-x#g1", item.fields,
+        VERSION, 0, 100, ClassificationMappingOutput, params,
+    )  # fmt: skip
+    rec = store.get(key)
+    assert rec is not None
+    assert rec.key.params["corpus_version"] == "v1"
+    assert rec.key.params["retrieval_config_sha256"] == "c" * 64
+
+
+def test_key_params_cannot_override_reserved_params() -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        build_key(
+            _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.RETRIEVAL, "x", FIELDS,
+            VERSION, 0, None, ClassificationMappingOutput, {"seed": "1"},
+        )  # fmt: skip
+
+
+def test_run_batch_refuses_items_built_for_another_condition(tmp_path: Path) -> None:
+    item = BatchItem("x#g1", FIELDS, {}, Condition.ORACLE)
+    with pytest.raises(ValueError, match="another condition"):
+        run_batch(
+            FakeProvider([]), _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.RETRIEVAL,
+            [item], ClassificationMappingOutput, 1, RunStore(tmp_path), progress=None,
+        )  # fmt: skip
+
+
+def test_deficiency_items_are_closed_book_and_other_conditions_are_refused(tmp_path: Path) -> None:
+    from crl_bench.runs.runner import deficiency_item
+
+    item = deficiency_item("x#g1", "quote")
+    assert item.condition is Condition.CLOSED_BOOK
+    assert BatchItem("letter", {"letter_text": "t"}).condition is Condition.CLOSED_BOOK  # T1 too
+    with pytest.raises(ValueError, match="another condition"):
+        run_batch(
+            FakeProvider([]), _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.ORACLE,
+            [item], ClassificationMappingOutput, 1, RunStore(tmp_path), progress=None,
+        )  # fmt: skip

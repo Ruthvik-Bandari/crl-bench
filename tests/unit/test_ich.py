@@ -188,3 +188,21 @@ def test_seed_rejects_path_like_file_names(tmp_path: Path, name: str) -> None:
     path.write_text(json.dumps({"entries": [{"code": "Q1B", "title": "T", "files": [name]}]}))
     with pytest.raises(IchCatalogError, match="bare name"):
         load_seed(path)
+
+
+def test_ich_yaml_rejects_duplicate_keys(tmp_path: Path) -> None:
+    from crl_bench.corpus.ich_dates import IchDatesError, load_ich_chains, load_ich_dates
+
+    dup = tmp_path / "ich-dates.yaml"
+    dup.write_text(
+        "entries:\n"
+        "  E1: {date: 1994-10-27, milestone: step4, page: 1, source: page1}\n"
+        "  E1: {date: 1999-01-01, milestone: step4, page: 1, source: page1}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(IchDatesError, match="duplicate key 'E1'"):
+        load_ich_dates(dup)
+    chains = tmp_path / "ich-chains.yaml"
+    chains.write_text("chains: []\naddenda: []\nchains: []\n", encoding="utf-8")
+    with pytest.raises(IchDatesError, match="duplicate key 'chains'"):
+        load_ich_chains(chains)

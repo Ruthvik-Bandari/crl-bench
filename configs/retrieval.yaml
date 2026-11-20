@@ -1,0 +1,49 @@
+# Retrieval configuration (PR 6). Every key is validated; unknown keys and duplicate keys are rejected.
+# What is pinned where:
+#   - the corpus meta (corpus-v1.meta.json) pins the `chunking` section only (its sha256);
+#   - the dense index meta pins this whole file's sha256 (`config_sha256`) plus model, revision,
+#     weights sha, max_seq_length and dtype, which are checked again when the index is loaded;
+#   - every RETRIEVAL/ORACLE run key and context bundle pins `retrieval_config_sha256`: the
+#     chunking, pit, bm25, dense (without `batch`), hybrid, rerank and context sections (not
+#     `corpus` or `m1`);
+#   - `corpus` (profile, distractor seed) drives `corpus fetch` selection and is frozen by the
+#     sources manifest; `m1` (k, threshold, query seed) is read only by `retrieval eval`.
+# Constraint: hybrid.depth >= context.k + context.max_gold + 8 (both conditions share one deep search).
+corpus:
+  profile: full            # "focused" is for fast local iteration and tests only (ruling R1)
+  guidance_total: 150      # focused profile only
+  distractor_seed: 20261011
+chunking:
+  max_approx_tokens: 400
+  min_approx_tokens: 40
+pit:
+  cfr_clamp: true          # ruling R3: pre-history dates use the earliest version, flagged
+bm25:
+  k1: 1.5
+  b: 0.75
+  stemmer: english
+  stopwords: en
+dense:
+  model: BAAI/bge-m3
+  revision: 5617a9f61b028005a4858fdac845db406aefb181  # BAAI/bge-m3 commit
+  weights_file: pytorch_model.bin
+  weights_sha256: b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38  # HF LFS oid
+  max_seq_length: 1024
+  batch: 16
+  dtype: float32
+hybrid:
+  depth: 100
+  rrf_k: 60
+rerank:
+  enabled: false
+  model: BAAI/bge-reranker-v2-m3
+  revision: null
+  weights_sha256: null
+  depth: 50
+context:
+  k: 8
+  max_gold: 3
+m1:
+  k: 8
+  threshold: 8
+  query_seed: 20261011

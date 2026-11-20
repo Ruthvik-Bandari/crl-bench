@@ -17,7 +17,17 @@ htmlcov/
 data/*
 !data/manifests/
 !data/catalogs/
+# Pinned OCR text of scanned FDA guidance (US Government work, public domain)
+!data/corpus-inputs/
+# Text-free scored pilot fixtures (no letter text, no model prose)
+!data/fixtures/
+# Gold is committed only at the freeze (force-added); see data/gold/README.md
+!data/gold/
+data/gold/*
+!data/gold/README.md
 /runs/
+# Stray root-level Label Studio task/export files (carry letter text)
+/*.json
 cache/
 indexes/
 *.pdf
@@ -33,3 +43,15 @@ indexes/
 .gstack/
 .context/
 .superpowers/
+
+# Label Studio task files (letter text plus rule-based predictions) and raw exports
+annotation/tasks/
+annotation/exports/
+annotation/gold/
+annotation/adjudication/
+# Claude-assisted suggestions and assisted tasks (D-023; letter text; A1 only, Anish never opens)
+annotation/assist/
+# Verifier dev set packets (deficiency quotes, plans and passages); the label sheets are text-free
+annotation/verifier/
+# The audit key (audit id to run, model, condition) and the rater packets
+annotation/audit/

@@ -1,0 +1,386 @@
+[
+ {
+  "id": 1,
+  "annotations": [
+   {
+    "id": 1,
+    "result": [
+     {
+      "id": "dA",
+      "from_name": "deficiency",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 149,
+       "end": 403,
+       "text": "1. The stability data do not support the proposed 24-month shelf life, as required by\n21 CFR 211.166 and ICH Q1A(R2). Submit 12-month stability data for three batches.\nReference ID: 1000001\nPage 2\nJustify the proposed acceptance criterion for impurity B.",
+       "labels": [
+        "DEFICIENCY"
+       ]
+      }
+     },
+     {
+      "id": "dA",
+      "from_name": "primary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 149,
+       "end": 403,
+       "text": "1. The stability data do not support the proposed 24-month shelf life, as required by\n21 CFR 211.166 and ICH Q1A(R2). Submit 12-month stability data for three batches.\nReference ID: 1000001\nPage 2\nJustify the proposed acceptance criterion for impurity B.",
+       "choices": [
+        "product_quality"
+       ]
+      }
+     },
+     {
+      "id": "dA",
+      "from_name": "secondary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 149,
+       "end": 403,
+       "text": "1. The stability data do not support the proposed 24-month shelf life, as required by\n21 CFR 211.166 and ICH Q1A(R2). Submit 12-month stability data for three batches.\nReference ID: 1000001\nPage 2\nJustify the proposed acceptance criterion for impurity B.",
+       "choices": [
+        "labeling"
+       ]
+      }
+     },
+     {
+      "id": "dA",
+      "from_name": "references",
+      "to_name": "text",
+      "type": "textarea",
+      "origin": "manual",
+      "value": {
+       "start": 149,
+       "end": 403,
+       "text": [
+        "21 CFR 211.166 | named_in_letter",
+        "21 CFR 211.68 | annotator_chosen"
+       ]
+      }
+     },
+     {
+      "id": "dA",
+      "from_name": "note",
+      "to_name": "text",
+      "type": "textarea",
+      "origin": "manual",
+      "value": {
+       "start": 149,
+       "end": 403,
+       "text": [
+        "E4: spans a page break; E2: second problem is a labeling statement."
+       ]
+      }
+     },
+     {
+      "id": "rA",
+      "from_name": "fda_request",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 267,
+       "end": 316,
+       "text": "Submit 12-month stability data for three batches.",
+       "labels": [
+        "FDA_REQUEST"
+       ]
+      }
+     },
+     {
+      "id": "rB",
+      "from_name": "fda_request",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 346,
+       "end": 403,
+       "text": "Justify the proposed acceptance criterion for impurity B.",
+       "labels": [
+        "FDA_REQUEST"
+       ]
+      }
+     },
+     {
+      "id": "relA",
+      "from_id": "rA",
+      "to_id": "dA",
+      "type": "relation",
+      "direction": "right"
+     },
+     {
+      "id": "relB",
+      "from_id": "rB",
+      "to_id": "dA",
+      "type": "relation",
+      "direction": "right"
+     },
+     {
+      "id": "dB",
+      "from_name": "deficiency",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 405,
+       "end": 468,
+       "text": "2. The sterility assurance data are inadequate (b) (4) (b) (4).",
+       "labels": [
+        "DEFICIENCY"
+       ]
+      }
+     },
+     {
+      "id": "dB",
+      "from_name": "primary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 405,
+       "end": 468,
+       "text": "2. The sterility assurance data are inadequate (b) (4) (b) (4).",
+       "choices": [
+        "product_quality"
+       ]
+      }
+     },
+     {
+      "id": "dB",
+      "from_name": "unreadable",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 405,
+       "end": 468,
+       "text": "2. The sterility assurance data are inadequate (b) (4) (b) (4).",
+       "choices": [
+        "UNREADABLE"
+       ]
+      }
+     },
+     {
+      "id": "dB",
+      "from_name": "note",
+      "to_name": "text",
+      "type": "textarea",
+      "origin": "manual",
+      "value": {
+       "start": 405,
+       "end": 468,
+       "text": [
+        "E8: redaction removes the topic of the ask."
+       ]
+      }
+     },
+     {
+      "id": "dC",
+      "from_name": "deficiency",
+      "to_name": "text",
+      "type": "labels",
+      "origin": "manual",
+      "value": {
+       "start": 492,
+       "end": 593,
+       "text": "3. The inspection of your drug product site found cGMP violations. Resolve the Form 483\nobservations.",
+       "labels": [
+        "DEFICIENCY"
+       ]
+      }
+     },
+     {
+      "id": "dC",
+      "from_name": "primary_category",
+      "to_name": "text",
+      "type": "choices",
+      "origin": "manual",
+      "value": {
+       "start": 492,
+       "end": 593,
+       "text": "3. The inspection of your drug product site found cGMP violations. Resolve the Form 483\nobservations.",
+       "choices": [
+        "facility_inspections"
+       ]
+      }
+     }
+    ],
+    "was_cancelled": false,
+    "ground_truth": false,
+    "created_at": "2026-10-10T21:55:58.064236Z",
+    "updated_at": "2026-10-10T21:55:58.064241Z",
+    "draft_created_at": null,
+    "lead_time": 42.0,
+    "prediction": {
+     "id": 1,
+     "result": [
+      {
+       "id": "pre-1",
+       "from_name": "deficiency",
+       "to_name": "text",
+       "type": "labels",
+       "value": {
+        "start": 149,
+        "end": 403,
+        "text": "1. The stability data do not support the proposed 24-month shelf life, as required by\n21 CFR 211.166 and ICH Q1A(R2). Submit 12-month stability data for three batches.\nReference ID: 1000001\nPage 2\nJustify the proposed acceptance criterion for impurity B.",
+        "labels": [
+         "DEFICIENCY"
+        ]
+       }
+      },
+      {
+       "id": "pre-1",
+       "from_name": "references",
+       "to_name": "text",
+       "type": "textarea",
+       "value": {
+        "start": 149,
+        "end": 403,
+        "text": [
+         "21 CFR 211.166 | named_in_letter",
+         "ICH Q1A(R2) | named_in_letter"
+        ]
+       }
+      },
+      {
+       "id": "pre-2",
+       "from_name": "deficiency",
+       "to_name": "text",
+       "type": "labels",
+       "value": {
+        "start": 405,
+        "end": 468,
+        "text": "2. The sterility assurance data are inadequate (b) (4) (b) (4).",
+        "labels": [
+         "DEFICIENCY"
+        ]
+       }
+      },
+      {
+       "id": "pre-3",
+       "from_name": "deficiency",
+       "to_name": "text",
+       "type": "labels",
+       "value": {
+        "start": 492,
+        "end": 593,
+        "text": "3. The inspection of your drug product site found cGMP violations. Resolve the Form 483\nobservations.",
+        "labels": [
+         "DEFICIENCY"
+        ]
+       }
+      }
+     ],
+     "model_version": "silver-refs-v1",
+     "created_ago": "0 minutes",
+     "score": null,
+     "cluster": null,
+     "neighbors": null,
+     "mislabeling": 0.0,
+     "created_at": "2026-10-10T21:55:58.026416Z",
+     "updated_at": "2026-10-10T21:55:58.026423Z",
+     "model": null,
+     "model_run": null,
+     "task": 1,
+     "project": 1
+    },
+    "result_count": 7,
+    "unique_id": "609328c8-e29c-49ec-8165-f9d48e6d0fc1",
+    "import_id": null,
+    "last_action": null,
+    "bulk_created": false,
+    "task": 1,
+    "project": 1,
+    "parent_prediction": 1,
+    "parent_annotation": null
+   }
+  ],
+  "drafts": [],
+  "predictions": [
+   1
+  ],
+  "data": {
+   "text": "Dear Sponsor:\n\nWe have completed our review of your application and have determined that we cannot\napprove it in its present form.\n\nPRODUCT QUALITY\n\n1. The stability data do not support the proposed 24-month shelf life, as required by\n21 CFR 211.166 and ICH Q1A(R2). Submit 12-month stability data for three batches.\nReference ID: 1000001\nPage 2\nJustify the proposed acceptance criterion for impurity B.\n\n2. The sterility assurance data are inadequate (b) (4) (b) (4).\n\nFACILITY INSPECTIONS\n\n3. The inspection of your drug product site found cGMP violations. Resolve the Form 483\nobservations.\n\nWithin one year after the date of this letter, you are required to resubmit or withdraw the\napplication.\nSincerely,\n",
+   "letter_id": "crl-synthetic-a-20200304",
+   "text_sha256": "12601b71aca873ac47b5b2387fd908c832b387602f5bf3cb7b7f151ed59286a5",
+   "presegment_mode": "numbered",
+   "presegment_version": "presegmenter-v2"
+  },
+  "meta": {},
+  "created_at": "2026-10-10T21:55:58.024335Z",
+  "updated_at": "2026-10-10T21:55:58.073271Z",
+  "allow_skip": true,
+  "inner_id": 1,
+  "total_annotations": 1,
+  "cancelled_annotations": 0,
+  "total_predictions": 1,
+  "comment_count": 0,
+  "unresolved_comment_count": 0,
+  "project": 1
+ },
+ {
+  "id": 2,
+  "annotations": [
+   {
+    "id": 2,
+    "result": [
+     {
+      "id": "abs",
+      "from_name": "ABSTAIN",
+      "to_name": "text",
+      "type": "textarea",
+      "value": {
+       "text": [
+        "ABSTAIN: not a complete response letter."
+       ]
+      }
+     }
+    ],
+    "was_cancelled": false,
+    "ground_truth": false,
+    "created_at": "2026-10-10T21:55:58.086687Z",
+    "updated_at": "2026-10-10T21:55:58.086692Z",
+    "draft_created_at": null,
+    "lead_time": 5.0,
+    "prediction": {},
+    "result_count": 1,
+    "unique_id": "b97c6894-63de-4120-8777-194b6c573e3d",
+    "import_id": null,
+    "last_action": null,
+    "bulk_created": false,
+    "task": 2,
+    "project": 1,
+    "parent_prediction": null,
+    "parent_annotation": null
+   }
+  ],
+  "drafts": [],
+  "predictions": [],
+  "data": {
+   "text": "Dear Sponsor:\n\nThis communication is a general correspondence and is not a complete response letter.\nReference ID: 1000002\n",
+   "letter_id": "crl-synthetic-b-20200304",
+   "text_sha256": "4d2e6bbf12b24c3375ab234a9c21c5d3b628d7e0bac3cc10d3524819911950ab",
+   "presegment_mode": "numbered",
+   "presegment_version": "presegmenter-v2"
+  },
+  "meta": {},
+  "created_at": "2026-10-10T21:55:58.024362Z",
+  "updated_at": "2026-10-10T21:55:58.094043Z",
+  "allow_skip": true,
+  "inner_id": 2,
+  "total_annotations": 1,
+  "cancelled_annotations": 0,
+  "total_predictions": 0,
+  "comment_count": 0,
+  "unresolved_comment_count": 0,
+  "project": 1
+ }
+]

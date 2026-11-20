@@ -129,19 +129,50 @@ class CharSpan(_Model):
         return self
 
 
+class ExclusionReason(StrEnum):
+    """Why a source record is kept in the manifest but left out of the study population."""
+
+    PLACEHOLDER = "placeholder"
+    NO_TEXT = "no_text"
+    NOT_COMPLETE_RESPONSE = "not_complete_response"
+    DUPLICATE = "duplicate"
+
+
+class SnapshotMeta(_Model):
+    """One frozen download of a source dataset. Committed next to its manifest."""
+
+    source: Literal["openfda_crl"]
+    export_date: date
+    url: NonEmptyStr
+    archive_sha256: Sha256
+    archive_bytes: int = Field(gt=0)
+    downloaded_at: datetime
+    record_count: int = Field(ge=0)
+    included_count: int = Field(ge=0)
+    # sha256 of the exact manifest bytes; a rebuild that differs means IDs or classification moved.
+    manifest_sha256: Sha256
+
+
 class LetterRecord(_Model):
-    """Provenance for one downloaded CRL. Raw PDFs stay out of git; this goes in manifests."""
+    """Metadata for one letter in a snapshot. Text lives outside git; its hash is here."""
 
     letter_id: NonEmptyStr
-    sha256: Sha256
     source_archive: SourceArchive
-    source_url: NonEmptyStr
-    downloaded_at: datetime
-    letter_date: date | None = None
-    application_number: str | None = None
-    application_type: ApplicationType | None = None
-    # Groups resubmissions and duplicate copies so splits and bootstrap never separate them.
-    family_id: str | None = None
+    source_file_name: NonEmptyStr
+    letter_date: date | None
+    letter_type: str | None
+    application_numbers: list[NonEmptyStr]  # sorted unique base numbers, e.g. "NDA 210854"
+    # Full normalized values that carried a qualifier, e.g. "NDA 210854/S-05".
+    application_qualifiers: list[NonEmptyStr] = Field(default_factory=list)
+    application_type: ApplicationType | None
+    company_name: str | None
+    # Groups resubmissions and multi-application letters so splits and the bootstrap
+    # never separate related letters.
+    family_id: NonEmptyStr
+    text_sha256: Sha256 | None
+    text_chars: int = Field(ge=0)
+    exclusion: ExclusionReason | None = None
+    duplicate_of: NonEmptyStr | None = None  # kept letter_id when exclusion == duplicate
 
 
 # --- LLM outputs (JSON schemas generated from these) --------------------------------------

@@ -1,0 +1,29 @@
+{
+  "export": "2026-10-05",
+  "family_ids": [
+    "fam-bla761148",
+    "fam-bla761308",
+    "fam-bla761427",
+    "fam-bla761451",
+    "fam-nda204311",
+    "fam-nda210605",
+    "fam-nda210875",
+    "fam-nda214581",
+    "fam-nda215029",
+    "fam-nda215291"
+  ],
+  "letter_ids": [
+    "crl-bla761148-20210803",
+    "crl-bla761308-20260709",
+    "crl-bla761427-20251212",
+    "crl-bla761451-20251010",
+    "crl-nda204311-20190806",
+    "crl-nda210605-20180517",
+    "crl-nda210875-20190129",
+    "crl-nda214581-20210212",
+    "crl-nda215029-20240711",
+    "crl-nda215291-20240117"
+  ],
+  "reason": "development data: the T1 prompt was revised on these letters (v1 to v2) and the pilot gold template is drawn from them; they must be excluded from every headline test-set number (D-015 item 2, PR 5 split)",
+  "source": "pilot selection (data/manifests/pilot-selection-2026-10-05.json, seed 20261010)"
+}

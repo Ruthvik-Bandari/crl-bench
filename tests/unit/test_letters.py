@@ -388,6 +388,7 @@ def test_extraction_quality_source_invariants() -> None:
     def fields(**extra: object) -> dict[str, object]:
         return {
             "letter_id": "l",
+            "text_sha256": "0" * 64,
             "chars": 1,
             "openfda_chars": 1,
             "redactions": 0,

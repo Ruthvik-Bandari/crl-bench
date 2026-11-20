@@ -22,6 +22,7 @@ def _key(**overrides: object) -> RunKey:
         "model_version": "2025-04-29",
         "prompt_sha256": _SHA,
         "input_sha256": _SHA,
+        "output_schema_sha256": _SHA,
         "params": {"temperature": 0.7},
         "trial_id": 0,
     }

@@ -114,6 +114,7 @@ def build_letter(letter: Letter, pdf: PdfRecord | None, load_pages: PageLoader) 
     quality = ExtractionQuality(
         letter_id=record.letter_id,
         text_source=source,  # type: ignore[arg-type]
+        text_sha256=extracted.text_sha256,
         chars=chars,
         openfda_chars=openfda_chars,
         pdf_chars=chars if source == "pdf" else None,

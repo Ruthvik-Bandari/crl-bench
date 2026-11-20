@@ -52,7 +52,11 @@ from crl_bench.runs.runner import (
     current_code_sha,
     execute_item,
     gold_items,
+    gold_t4_inputs,
     model_items,
+    model_t4_inputs,
+    remediation_context_item,
+    remediation_item,
 )
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import (
@@ -61,6 +65,7 @@ from crl_bench.schemas import (
     ContextBundle,
     ExtractionOutput,
     GoldLetter,
+    RemediationOutput,
     RunMatrix,
     Task,
 )
@@ -193,6 +198,29 @@ def _t2_items(
     return base
 
 
+def _t4_inputs(
+    m: RunMatrix,
+    model: str,
+    version: str,
+    letters: Sequence[str],
+    golds: Sequence[GoldLetter],
+    store: RunStore,
+    t1_sha: str,
+    texts: Mapping[str, str] | None,
+    schemas: Mapping[str, Mapping[Task, str]],
+    cfgs: Mapping[str, ModelConfig] | None = None,
+) -> dict[str, tuple[str, list[str]]]:
+    """item id -> (deficiency quote, FDA requests) for T4: gold ``#g`` and this model's ``#d``
+    (the requests of its T1 trial-0 output)."""
+    out = gold_t4_inputs(golds)
+    if "model" in m.t23_inputs:
+        recs = t1_trial0_records(store.cache, m, {model: version}, t1_sha, texts, schemas, cfgs)[
+            model
+        ]
+        out.update(model_t4_inputs(letters, recs))
+    return out
+
+
 def execute_matrix(
     m: RunMatrix,
     letters: Sequence[str],
@@ -216,6 +244,11 @@ def execute_matrix(
     t1 = load_prompt(m.prompts.T1, prompts_dir)
     rag = load_prompt(m.prompts.T2_rag, prompts_dir)
     closed = load_prompt(m.prompts.T2_closed, prompts_dir)
+    t4_rag = load_prompt(m.prompts.T4_rag, prompts_dir)
+    t4_closed = load_prompt(m.prompts.T4_closed, prompts_dir)
+
+    def t4_template(cell: Cell) -> PromptTemplate:
+        return t4_closed if cell.condition is Condition.CLOSED_BOOK else t4_rag
 
     def t2_template(cell: Cell) -> PromptTemplate:
         return closed if cell.condition is Condition.CLOSED_BOOK else rag
@@ -246,7 +279,7 @@ def execute_matrix(
                     golds=golds, prompts_dir=prompts_dir,
                     texts=texts if "T1" in m.tasks else None,
                     schemas=output_schemas(cfgs), cfgs=cfgs,
-                    **plan_bundle_args(contexts, {model: version}, t1.sha256),
+                    **plan_bundle_args(contexts, {model: version}, t1.sha256, chunk_store),
                 )  # fmt: skip
 
             if "T1" in m.tasks:
@@ -259,7 +292,7 @@ def execute_matrix(
                 )  # fmt: skip
                 if stopped:
                     break
-            if "T2" not in m.tasks:
+            if "T2" not in m.tasks and "T4" not in m.tasks:
                 continue
             base = _t2_items(
                 m,
@@ -273,14 +306,13 @@ def execute_matrix(
                 output_schemas(cfgs),
                 cfgs,
             )
+            skips = bundle_skips(contexts, {model: version}, t1.sha256)
             for cond in m.conditions:
                 if cond is Condition.CLOSED_BOOK:
                     continue
-                # items with no bundle by design (a fully redacted quote) are not a mismatch
-                skipped = bundle_skips(contexts, {model: version}, t1.sha256)
-                have_d = {i for i in usable.get((model, cond), {}) if "#d" in i} | {
-                    i for i in skipped.get((model, cond), {}) if "#d" in i
-                }
+                # A deficiency the contexts file skipped with a reason (an empty quote) is covered.
+                covered = {*usable.get((model, cond), {}), *skips.get((model, cond), {})}
+                have_d = {i for i in covered if "#d" in i}
                 now_d = {i for i in base if "#d" in i}
                 if have_d and have_d != now_d:
                     raise ExecuteError(
@@ -317,10 +349,52 @@ def execute_matrix(
                             raise ExecuteError(str(exc)) from exc
                 return made[key]
 
-            p2 = plan()
-            todo = [c for c in p2.cells if c.task is Task.T2_CLASSIFICATION and c in p2.missing]
+            if "T2" in m.tasks:
+                p2 = plan()
+                todo = [c for c in p2.cells if c.task is Task.T2_CLASSIFICATION and c in p2.missing]
+                stopped = runner.run(
+                    provider, cfgs[model], todo, lookup, t2_template, ClassificationMappingOutput
+                )
+                if stopped:
+                    break
+            if "T4" not in m.tasks:
+                continue
+            t4_in = _t4_inputs(
+                m, model, version, letters, golds, store, t1.sha256,
+                texts if "T1" in m.tasks else None, output_schemas(cfgs), cfgs,
+            )  # fmt: skip
+            t4_made: dict[tuple[Condition, str], BatchItem] = {}
+
+            def lookup_t4(
+                cell: Cell,
+                model: str = model,
+                t4_in: Mapping[str, tuple[str, list[str]]] = t4_in,
+                usable: Mapping[tuple[str, Condition], Mapping[str, ContextBundle]] = usable,
+                made: dict[tuple[Condition, str], BatchItem] = t4_made,
+                views: Mapping[tuple[str, Condition], Mapping[str, str]] = views,
+            ) -> BatchItem:
+                key = (cell.condition, cell.item_id)
+                if key not in made:
+                    quote, requests = t4_in[cell.item_id]
+                    if cell.condition is Condition.CLOSED_BOOK:
+                        made[key] = remediation_item(cell.item_id, quote, requests)
+                    elif chunk_store is None:
+                        raise ExecuteError("a chunk store is needed for retrieval contexts")
+                    else:
+                        bundle = usable[(model, cell.condition)][cell.item_id]
+                        try:
+                            made[key] = remediation_context_item(
+                                bundle, quote, requests, chunk_store,
+                                index_view_version=views[(model, cell.condition)][cell.item_id],
+                            )  # fmt: skip
+                        except ValueError as exc:
+                            raise ExecuteError(str(exc)) from exc
+                return made[key]
+
+            p4 = plan()
+            todo4 = [c for c in p4.cells if c.task is Task.T4_REMEDIATION and c in p4.missing]
             stopped = runner.run(
-                provider, cfgs[model], todo, lookup, t2_template, ClassificationMappingOutput
+                provider, cfgs[model], todo4, lookup_t4, t4_template, RemediationOutput
             )
             if stopped:
                 break
@@ -332,6 +406,8 @@ def execute_matrix(
         schemas=output_schemas(cfgs), cfgs=cfgs,
         **plan_bundle_args(contexts, versions, t1.sha256),
     )  # fmt: skip
+    # No chunk store here on purpose: the report plan matches T4 RAG records through bundle and
+    # request hashes, exactly as ``run --offline`` does, so both write the same bytes.
     notes = ["budget reached: the run stopped before the remaining items"] if stopped else []
     return MatrixResult(final, versions, summary, stopped, notes)
 
@@ -345,6 +421,7 @@ def plan_from_cache(
     golds: Sequence[GoldLetter] = (),
     prompts_dir: Path | None = None,
     texts: Mapping[str, str] | None = None,
+    chunk_store: ChunkStore | None = None,
     *,
     cfgs: Mapping[str, ModelConfig],
 ) -> MatrixPlan:
@@ -353,7 +430,9 @@ def plan_from_cache(
     return plan_matrix(
         m, letters, store.cache, model_versions=versions, golds=golds, prompts_dir=prompts_dir,
         texts=texts, schemas=output_schemas(cfgs), cfgs=cfgs,
-        **plan_bundle_args(contexts, versions, load_prompt(m.prompts.T1, prompts_dir).sha256),
+        **plan_bundle_args(
+            contexts, versions, load_prompt(m.prompts.T1, prompts_dir).sha256, chunk_store
+        ),
     )  # fmt: skip
 
 
@@ -373,11 +452,13 @@ def write_reports(
     is_ignored: Callable[[Path], bool] | None = None,
 ) -> list[Path]:
     """One report per model. The online run and ``--offline`` both end here, so they agree."""
-    shas = {
-        "T1": load_prompt(m.prompts.T1, prompts_dir).sha256,
-        "T2_closed": load_prompt(m.prompts.T2_closed, prompts_dir).sha256,
-        "T2_rag": load_prompt(m.prompts.T2_rag, prompts_dir).sha256,
-    }
+    shas = {"T1": load_prompt(m.prompts.T1, prompts_dir).sha256}
+    if "T2" in m.tasks:
+        shas["T2_closed"] = load_prompt(m.prompts.T2_closed, prompts_dir).sha256
+        shas["T2_rag"] = load_prompt(m.prompts.T2_rag, prompts_dir).sha256
+    if "T4" in m.tasks:
+        shas["T4_closed"] = load_prompt(m.prompts.T4_closed, prompts_dir).sha256
+        shas["T4_rag"] = load_prompt(m.prompts.T4_rag, prompts_dir).sha256
     paths: list[Path] = []
     for model in m.models:
         text = render_run_report(

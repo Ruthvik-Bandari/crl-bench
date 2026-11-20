@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from crl_bench.cli import app
+from crl_bench.evaluation.agreement import cluster_bootstrap, fmt_ci
 from crl_bench.evaluation.score import (
     DEV_BANNER,
     GoldItem,
@@ -21,6 +22,8 @@ from crl_bench.evaluation.score import (
     ScoreSetup,
     T2Sample,
     T3Sample,
+    _clusters,
+    _h4_section,
     abstention,
     accuracy,
     aurc,
@@ -65,6 +68,7 @@ from crl_bench.schemas import (
     ResolvedReference,
     RunKey,
     RunRecord,
+    SourceArchive,
     Task,
 )
 
@@ -992,7 +996,9 @@ def _score_world(
     class _Rec:
         @staticmethod
         def model_validate_json(line: str) -> SimpleNamespace:
-            return SimpleNamespace(letter_id=line, family_id=f"fam-{line[-1]}")
+            return SimpleNamespace(
+                letter_id=line, family_id=f"fam-{line[-1]}", source_archive="approved"
+            )
 
     manifest = tmp_path / "manifests"
     manifest.mkdir(parents=True, exist_ok=True)
@@ -1152,3 +1158,72 @@ def test_cli_missing_gold_and_prompt_name_their_producers(tmp_path: Path) -> Non
     assert "unknown prompt 'nope.v9': no prompts/nope.v9.md" in res.output
     assert "restored with git" in res.output
     assert len(res.output.strip().splitlines()) == 1
+
+
+# --- H4 exposure proxy (D-020) --------------------------------------------------------------
+
+
+def _t2s(letter: str, family: str, correct: bool, trial: int = 0) -> T2Sample:
+    return T2Sample(
+        f"{letter}#g1", letter, family, trial, Category.PRODUCT_QUALITY, None, False,
+        True, False, Category.PRODUCT_QUALITY if correct else Category.FACILITY_INSPECTIONS,
+        None, 0.9,
+    )  # fmt: skip
+
+
+def _h4_rows(samples: list[T2Sample], archives: Mapping[str, SourceArchive | None]) -> list[str]:
+    out = _h4_section([], samples, archives, 200)
+    return [r for r in out if r.startswith("| T2 accuracy")]
+
+
+A, U = SourceArchive.APPROVED, SourceArchive.UNAPPROVED
+
+
+def test_h4_section_hand_computed_strata_and_difference() -> None:
+    # approved: f1 {a1 ok, a2 ok}, f2 {a3 wrong} -> 2/3; unapproved: f3 {u1 ok, u2 wrong} -> 1/2
+    samples = [
+        _t2s("a1", "f1", True), _t2s("a2", "f1", True), _t2s("a3", "f2", False),
+        _t2s("u1", "f3", True), _t2s("u2", "f3", False),
+    ]  # fmt: skip
+    arch = {"a1": A, "a2": A, "a3": A, "u1": U, "u2": U}
+    (row,) = _h4_rows(samples, arch)
+    assert "n = 3 (3 samples): 0.667" in row
+    assert "n = 2 (2 samples): 0.500" in row
+    assert "0.167, 95% CI" in row  # 2/3 - 1/2
+    text = "\n".join(_h4_section([], samples, arch, 50))
+    assert "H4 exposure proxy (approved vs unapproved archive)" in text
+    assert "exposure proxy, not a contamination test" in text
+    assert "differ in content" in text
+
+
+def test_h4_empty_stratum_is_na() -> None:
+    samples = [_t2s("a1", "f1", True), _t2s("a2", "f2", False)]
+    (row,) = _h4_rows(samples, {"a1": A, "a2": A})
+    assert "n/a (no samples)" in row
+    assert row.endswith("n/a (a stratum is empty or the metric is undefined there) |")
+    (row2,) = _h4_rows(samples, {"a1": None, "a2": None})  # unknown archive: nothing stratified
+    assert row2.count("n/a (no samples)") == 2
+
+
+def test_h4_difference_ci_is_a_joint_family_resample() -> None:
+    # Two families, each spanning both archives. In family X approved is right and unapproved
+    # wrong (diff +1); in family Y the reverse (diff -1). A joint resample draws whole families,
+    # so the difference is +1 ({X,X}), -1 ({Y,Y}) or 0 (mixed) per resample, and the row's CI
+    # must equal the CI of the jointly resampled difference computed independently here.
+    samples = [
+        _t2s("xa", "X", True), _t2s("xu", "X", False),
+        _t2s("ya", "Y", False), _t2s("yu", "Y", True),
+    ]  # fmt: skip
+    arch = {"xa": A, "xu": U, "ya": A, "yu": U}
+    both = list(samples)
+
+    def diff(s: list[T2Sample]) -> float | None:
+        a = accuracy([x for x in s if arch[x.letter_id] is A])
+        u = accuracy([x for x in s if arch[x.letter_id] is U])
+        return None if a is None or u is None else a - u
+
+    ci = cluster_bootstrap(_clusters(both, lambda x: x.family), diff, n_resamples=200)
+    (row,) = _h4_rows(samples, arch)
+    assert f"0.000, 95% CI {fmt_ci(ci)}" in row  # point estimate 1/2 - 1/2
+    assert (ci.lo, ci.hi) == (-1.0, 1.0)  # {X,X} -> +1, {Y,Y} -> -1, mixed -> 0
+    assert ci.n_clusters == 2  # families drawn jointly, not 1 + 1 per stratum

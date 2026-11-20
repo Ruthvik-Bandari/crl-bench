@@ -4,7 +4,7 @@
 
 ## Provenance
 
-- matrix `smoke-dev` (dev), file sha256 `6e6320efa0b62a8868da1de80da2f78c571ffe71c84f56dbc3414d30b0410031`; trials 3
+- matrix `smoke-dev` (dev), file sha256 `f151b824f40c17a40f2b5ed0a56d2d847ea161bc63981b639850b2c7efa84960`; trials 3
 - model `ollama-crl-qwen2.5-14b-16k`, version `crl-qwen2.5-14b-16k:latest@sha256:dce32098f420`; temperature 0.7, seed 0
 - model digests: `dce32098f4207814f526a6e90da023ac2daa9993470d9b728e53575f99ba4d25`
 - server versions: `0.40.0`, `0.40.2`

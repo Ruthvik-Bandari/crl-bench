@@ -43,6 +43,23 @@ The retrieval corpus, indexes and the Anish runbook are in [`docs/RETRIEVAL.md`]
 the decisions are D-017 in [`protocols/decisions.md`](protocols/decisions.md).
 
 ## Reproducibility
+
+### Docker (CPU only, no data, no secrets)
+
+```bash
+docker build -t crl-bench:dev .
+docker run --rm crl-bench:dev                  # crl-bench --help
+docker run --rm crl-bench:dev make verify      # lint, strict types, schema drift, tests (offline)
+```
+
+Build from a git clone, not a `git archive` export: the code-sha and `git check-ignore` tests need `.git`.
+The image has no Tesseract, no torch and no letter text, and runs as a non-root user. For the dense
+or verifier extras, run `uv sync --locked --extra dense` (or `--extra verify`) in a derived image;
+for OCR, add `tesseract-ocr` with apt. Mount data and runs as volumes
+(`-v "$PWD/data:/app/data" -v "$PWD/runs:/app/runs"`, with `--user "$(id -u)"` if permissions differ).
+Never pass API keys at build time. The datasheet is [`docs/DATASHEET.md`](docs/DATASHEET.md) and the
+model card [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md). Ideas beyond the course scope are in
+[`docs/FUTURE_WORK.md`](docs/FUTURE_WORK.md).
 `make verify` and the citation resolver (`load_catalogs` + `resolve_all`, with a `resolve_text`
 fallback for bare titles, which PR 4 scores model output with) work on a clean clone: they read only committed files (`data/manifests/`,
 `data/catalogs/`, including the eCFR history in `data/catalogs/ecfr/`) and never touch the network.
@@ -173,8 +190,24 @@ uv run crl-bench score gold-free --gold v1 --model <alias> --out runs/reports/go
 
 A billed model is refused unless `--allow-paid` and `--budget-usd` are given and its key and prices
 are set. The smoke on the 10 dev pilot letters (3 trials, the 16k Ollama model, $0) is recorded in
-D-018; its text-free report is `reports/run-smoke-dev-ollama-crl-qwen2.5-14b-16k.md`. The golden-file
+D-018; its text-free report is `reports/run-smoke-dev-ollama-crl-qwen2.5-14b-16k.md`. The same smoke and the
+T4 smoke on Explorer H200 with vLLM (`--models vllm-qwen2.5-14b`, see [`docs/HPC.md`](docs/HPC.md)) are recorded in
+D-019 item 8: `reports/run-smoke-dev-vllm-qwen2.5-14b.md` and `reports/run-smoke-dev-t4-vllm-qwen2.5-14b.md`. The golden-file
 regression (`tests/fixtures/golden/`, synthetic letters, recorded responses) runs in `make verify`.
+
+### T4 remediation plans, the verifier and the audit (PR 8, D-019, [`docs/VERIFIER.md`](docs/VERIFIER.md))
+
+```bash
+uv run crl-bench run --matrix smoke-dev-t4 --dry-run     # T4 cells: closed-book and retrieval, #d items after T1 trial 0
+uv run crl-bench verify pin                              # the pinned verifier: model, revision, weights sha256, size (no download)
+uv sync --extra verify                                   # torch + transformers for MiniCheck; CI never installs it
+uv run crl-bench verify run --matrix smoke-dev-t4        # counts only
+uv run crl-bench score remediation --matrix smoke-dev-t4 --model <alias>   # PROVISIONAL threshold until the dev set is labelled
+```
+
+T4 plans are scored without gold plans: schema health, structure, citation validity, request coverage (exploratory, D-010) and, with the
+verifier, the share of supported steps and citation precision. The verifier threshold is fitted on a human-labelled dev set
+(`verify devset`, `verify threshold`) and only validated by the 60-plan audit (`audit`), which needs the frozen test gold.
 
 ### T2/T3 item ids
 
@@ -188,9 +221,31 @@ ids, not run item ids.)
 Full open-weight runs on the university cluster use vLLM through SLURM:
 [`docs/HPC.md`](docs/HPC.md) and `scripts/slurm/vllm_serve_and_run.sbatch`.
 
+## Demo
+
+Replay one letter's cached pipeline outputs: each deficiency with its quote and page/offset, its
+category, and its remediation plan, every citation resolved to its guidance `doc#section` (with the
+chunk text when `data/corpus` exists locally, else "text not available locally"). Read-only: no
+model call, no network. Only dev letters are shown; any other letter is refused until the git tag
+`gold-v1` exists.
+
+```bash
+# markdown to stdout, or a self-contained HTML page (inline CSS, all text escaped)
+uv run crl-bench demo show <letter_id> --model vllm-qwen2.5-14b
+uv run crl-bench demo show <letter_id> --model vllm-qwen2.5-14b --html --out demo.html
+# defaults: --matrix smoke-dev --matrix smoke-dev-t4, --condition retrieval, --trial 0
+
+# thin read-only API on 127.0.0.1 (optional extra): /health, /letters, /letters/{id}, /letters/{id}/view
+uv run --extra api crl-bench demo serve --port 8765 --model vllm-qwen2.5-14b
+curl -s localhost:8765/letters
+```
+
+Point `--runs-dir`, `--manifest-dir`, `--interim-dir`, `--corpus-dir` and `--contexts-dir` at another
+checkout's data when the cache lives there. The API has no authentication: keep it local.
+
 ## Layout
 ```
-src/crl_bench/   schemas (source of truth), hashing, CLI; pipeline stages land here
+src/crl_bench/   schemas (source of truth), hashing, CLI; verification/ (claims, MiniCheck, dev set), evaluation/ (scorers, audit)
 schemas/         generated JSON schemas for LLM outputs (CI checks for drift)
 protocols/       annotation + evaluation protocols, dated decision log
 prompts/         versioned prompt templates (hash stored on every output)

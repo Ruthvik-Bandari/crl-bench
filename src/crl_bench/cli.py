@@ -16,6 +16,14 @@ from typing import Annotated, Literal, NoReturn
 import typer
 
 from crl_bench import __version__
+from crl_bench.annotation.assist import (
+    AssistError,
+    load_suggestions,
+    load_tasks,
+)
+from crl_bench.annotation.assist import merge as assist_merge
+from crl_bench.annotation.assist_stats import compute_stats
+from crl_bench.annotation.assist_stats import render as render_stats
 from crl_bench.annotation.freeze import FreezeError, GoldError, freeze
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sample
@@ -60,9 +68,12 @@ from crl_bench.corpus.ocr import (
     update_fingerprint,
 )
 from crl_bench.corpus.text import TextExtractionError, document_text, ocr_page_texts
+from crl_bench.demo import DEFAULT_MATRICES, DemoError, DemoSettings, assemble
+from crl_bench.demo_render import render_html, render_markdown
 from crl_bench.evaluation.agreement import (
     M1_THRESHOLD,
     M2_THRESHOLD,
+    N_RESAMPLES,
     AgreementError,
     compute_agreement,
     file_sha256,
@@ -71,6 +82,28 @@ from crl_bench.evaluation.agreement import (
     render_agreement_report,
     render_disagreements,
 )
+from crl_bench.evaluation.audit import DEFAULT_DOUBLE as AUDIT_DOUBLE
+from crl_bench.evaluation.audit import DEFAULT_N as AUDIT_N
+from crl_bench.evaluation.audit import DEFAULT_SEED as AUDIT_SEED
+from crl_bench.evaluation.audit import AuditError
+from crl_bench.evaluation.audit import AuditKey as AuditKeyT
+from crl_bench.evaluation.audit import AuditManifest as AuditManifestT
+from crl_bench.evaluation.audit import key_path as audit_key_path
+from crl_bench.evaluation.audit import load_key as load_audit_key
+from crl_bench.evaluation.audit import load_manifest as load_audit_manifest
+from crl_bench.evaluation.audit import manifest_path as audit_manifest_path
+from crl_bench.evaluation.audit_run import AuditSource as AuditSourceT
+from crl_bench.evaluation.audit_run import (
+    load_audit_source,
+)
+from crl_bench.evaluation.audit_run import require_c2 as require_audit_c2
+from crl_bench.evaluation.audit_run import (
+    require_same_lock as require_same_audit_lock,
+)
+from crl_bench.evaluation.audit_run import run_export as run_audit_export
+from crl_bench.evaluation.audit_run import run_import as run_audit_import
+from crl_bench.evaluation.audit_run import run_report as run_audit_report
+from crl_bench.evaluation.audit_run import run_sample as run_audit_sample
 from crl_bench.evaluation.baselines import run_baselines
 from crl_bench.evaluation.gold_free import run_gold_free
 from crl_bench.evaluation.pilot import write_gold_template
@@ -91,6 +124,7 @@ from crl_bench.evaluation.retrieval_eval import (
     silver_queries,
 )
 from crl_bench.evaluation.score import ScoreError, run_score
+from crl_bench.evaluation.t4 import run_score_remediation, write_t4_report
 from crl_bench.extract.letters import MixedOcrEngineError, extract_letters
 from crl_bench.extract.pages import (
     OcrUnavailableError,
@@ -142,7 +176,7 @@ from crl_bench.pilot_scored import (
 )
 from crl_bench.prompts import PromptError, load_prompt
 from crl_bench.providers.base import ProviderError
-from crl_bench.providers.config import load_models
+from crl_bench.providers.config import DEFAULT_MODELS_PATH, load_models
 from crl_bench.providers.guard import check_billing
 from crl_bench.providers.openai_compatible import OpenAICompatibleProvider
 from crl_bench.references.inventory import build_inventory
@@ -184,7 +218,20 @@ from crl_bench.runs.report import UnignoredOutputError, require_ignored_output
 from crl_bench.runs.runner import TrialConfigError
 from crl_bench.runs.store import RunStore
 from crl_bench.schema_export import stale_schemas, write_schemas
-from crl_bench.schemas import Condition, GoldLetter, LetterRecord
+from crl_bench.schemas import Condition, GoldLetter, LetterRecord, RunMatrix, VerifierConfig
+from crl_bench.verification.base import Verifier, VerifierConfigError
+from crl_bench.verification.cli_support import pin_lines, run_verify
+from crl_bench.verification.devset import DEFAULT_SEED as DEVSET_SEED
+from crl_bench.verification.devset import DevsetError
+from crl_bench.verification.devset import load_manifest as load_devset_manifest
+from crl_bench.verification.devset import manifest_path as devset_manifest_path
+from crl_bench.verification.devset_run import Source as DevsetSource
+from crl_bench.verification.devset_run import load_chunk_store_for as load_devset_chunk_store
+from crl_bench.verification.devset_run import load_source as load_devset_source
+from crl_bench.verification.devset_run import run_export as run_devset_export
+from crl_bench.verification.devset_run import run_import as run_devset_import
+from crl_bench.verification.devset_run import run_sample as run_devset_sample
+from crl_bench.verification.devset_run import run_threshold as run_devset_threshold
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 schemas_app = typer.Typer(no_args_is_help=True, help="LLM output JSON schemas.")
@@ -858,6 +905,18 @@ def retrieval_eval(
     typer.echo(f"wrote {target}")
 
 
+def _override_models(m: RunMatrix, models: str | None) -> RunMatrix:
+    """``--models``: the matrix with its model list replaced by a comma list of aliases."""
+    if models is None:
+        return m
+    aliases = [a.strip() for a in models.split(",") if a.strip()]
+    if not aliases:
+        raise MatrixError("--models lists no model alias")
+    if dupes := sorted({a for a in aliases if aliases.count(a) > 1}):
+        raise MatrixError(f"--models lists {dupes} more than once")
+    return m.model_copy(update={"models": aliases})
+
+
 @retrieval_app.command("contexts")
 def retrieval_contexts(
     matrix: Annotated[str | None, typer.Option(help="Matrix name in configs/runs.yaml.")] = None,
@@ -868,6 +927,9 @@ def retrieval_contexts(
     condition: Annotated[str, typer.Option(help="retrieval or oracle.")] = "retrieval",
     model: Annotated[
         str | None, typer.Option(help="Only the #d contexts of this model (RETRIEVAL).")
+    ] = None,
+    models: Annotated[
+        str | None, typer.Option(help="Comma list of aliases (default: matrix), as in `run`.")
     ] = None,
     corpus: Annotated[str, typer.Option(help="Corpus version (with --items).")] = "v1",
     retriever: Annotated[str, typer.Option(help="bm25, dense or hybrid (with --items).")] = (
@@ -914,15 +976,18 @@ def retrieval_contexts(
             m, _ = load_matrix(matrix_path, matrix)
         else:
             m = matrix_from_items(str(items), cond, corpus, retriever)
+        m = _override_models(m, models)
         require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
-        cfgs_all = load_models(models_path)
+        cfgs = load_models(models_path)
+        if unknown := sorted(set(m.models) - cfgs.keys()):
+            raise MatrixError(f"unknown model aliases {unknown} (see {models_path})")
         results = generate_contexts(
             m, cond, models=[model] if model else None, runs_dir=runs_dir,
             manifest_dir=manifest_dir, corpus_dir=corpus_dir, indexes_dir=indexes_dir,
             gold_dir=gold_dir, interim_dir=interim_dir, export=export, config_path=config,
             contexts_root=contexts_dir,
             tag_exists=git_tag_exists, device=device, model_version=model_version,
-            schemas=output_schemas(cfgs_all), cfgs=cfgs_all,
+            schemas=output_schemas(cfgs), cfgs=cfgs,
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "retrieval contexts")
@@ -1271,11 +1336,7 @@ def run_matrix_cmd(
         m, matrix_sha = load_matrix(
             matrix_path, matrix, allow_unannotated_dev=allow_unannotated_dev
         )
-        if models is not None:
-            aliases = [a.strip() for a in models.split(",") if a.strip()]
-            if dupes := sorted({a for a in aliases if aliases.count(a) > 1}):
-                raise MatrixError(f"--models lists {dupes} more than once")
-            m = m.model_copy(update={"models": aliases})
+        m = _override_models(m, models)
         require_default_inputs(m, manifest_dir=manifest_dir, gold_dir=gold_dir, export=export)
         cfgs = load_models(models_path)
         unknown = sorted(set(m.models) - cfgs.keys())
@@ -1294,6 +1355,484 @@ def run_matrix_cmd(
         )  # fmt: skip
     except _CLI_ERRORS as exc:
         _fail(exc, "run")
+
+
+demo_app = typer.Typer(no_args_is_help=True, help="Replay one letter's cached pipeline outputs.")
+app.add_typer(demo_app, name="demo")
+
+_DEMO_ERRORS: tuple[type[Exception], ...] = (*_CLI_ERRORS, DemoError)
+_DemoMatrix = Annotated[
+    list[str] | None, typer.Option("--matrix", help="Matrix(es); default smoke-dev, smoke-dev-t4.")
+]
+_DemoModel = Annotated[str | None, typer.Option(help="Model alias (default: the matrix's first).")]
+_DemoVersion = Annotated[str | None, typer.Option(help="Pinned model version (default: cache).")]
+_DemoCondition = Annotated[Condition, typer.Option(help="Condition to show.")]
+_DemoTrial = Annotated[int, typer.Option(help="Trial of the T2/T4 records (T1 is trial 0).")]
+_DemoRuns = Annotated[Path, typer.Option(help="Cache and ledger (read only).")]
+_DemoMatrixPath = Annotated[Path, typer.Option(help="Run matrices.")]
+_DemoModelsPath = Annotated[Path, typer.Option(help="Model aliases.")]
+_DemoInterim = Annotated[Path, typer.Option(help="Letter text; absent: no page or offset.")]
+_DemoCorpus = Annotated[Path, typer.Option(help="Chunk text; absent: citation text unavailable.")]
+_DemoContexts = Annotated[Path, typer.Option(help="Frozen retrieval contexts.")]
+_DemoExport = Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")]
+
+
+def _demo_settings(
+    matrix: list[str] | None, model: str | None, model_version: str | None,
+    condition: Condition, trial: int, runs_dir: Path, matrix_path: Path, models_path: Path,
+    manifest_dir: Path, interim_dir: Path, corpus_dir: Path, contexts_dir: Path, export: str,
+) -> DemoSettings:  # fmt: skip
+    return DemoSettings(
+        runs_dir=runs_dir, matrix_path=matrix_path, models_path=models_path,
+        manifest_dir=manifest_dir, interim_dir=interim_dir, corpus_dir=corpus_dir,
+        contexts_dir=contexts_dir, export=export, matrices=tuple(matrix or DEFAULT_MATRICES),
+        model=model, model_version=model_version, condition=condition, trial=trial,
+    )  # fmt: skip
+
+
+@demo_app.command("show")
+def demo_show(
+    letter_id: Annotated[str, typer.Argument(help="A dev letter id.")],
+    matrix: _DemoMatrix = None,
+    model: _DemoModel = None,
+    model_version: _DemoVersion = None,
+    condition: _DemoCondition = Condition.RETRIEVAL,
+    trial: _DemoTrial = 0,
+    out: Annotated[Path | None, typer.Option(help="Write here instead of stdout.")] = None,
+    html: Annotated[
+        bool, typer.Option("--html", help="Self-contained HTML, not markdown.")
+    ] = False,
+    runs_dir: _DemoRuns = Path("runs"),
+    matrix_path: _DemoMatrixPath = Path("configs/runs.yaml"),
+    models_path: _DemoModelsPath = Path("configs/models.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: _DemoInterim = Path("data/interim"),
+    corpus_dir: _DemoCorpus = Path("data/corpus"),
+    contexts_dir: _DemoContexts = Path("data/contexts"),
+    export: _DemoExport = DEFAULT_EXPORT,
+) -> None:
+    """Show one dev letter: deficiencies, categories, and plans with cited guidance (0 calls).
+
+    Reads the run cache only. A letter outside the dev split is refused until `gold-v1` exists.
+    """
+    try:
+        s = _demo_settings(
+            matrix,
+            model,
+            model_version,
+            condition,
+            trial,
+            runs_dir,
+            matrix_path,
+            models_path,
+            manifest_dir,
+            interim_dir,
+            corpus_dir,
+            contexts_dir,
+            export,
+        )
+        report = assemble(letter_id, s)
+    except _DEMO_ERRORS as exc:
+        _fail(exc, "demo show")
+    text = render_html(report) if html else render_markdown(report)
+    if out is None:
+        typer.echo(text, nl=False)
+    else:
+        atomic_write_text(out, text)
+        typer.echo(f"wrote {out}")
+
+
+@demo_app.command("serve")
+def demo_serve(
+    port: Annotated[int, typer.Option(help="Port.")] = 8765,
+    host: Annotated[str, typer.Option(help="Bind address (no auth: keep it local).")] = "127.0.0.1",
+    matrix: _DemoMatrix = None,
+    model: _DemoModel = None,
+    model_version: _DemoVersion = None,
+    condition: _DemoCondition = Condition.RETRIEVAL,
+    trial: _DemoTrial = 0,
+    runs_dir: _DemoRuns = Path("runs"),
+    matrix_path: _DemoMatrixPath = Path("configs/runs.yaml"),
+    models_path: _DemoModelsPath = Path("configs/models.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    interim_dir: _DemoInterim = Path("data/interim"),
+    corpus_dir: _DemoCorpus = Path("data/corpus"),
+    contexts_dir: _DemoContexts = Path("data/contexts"),
+    export: _DemoExport = DEFAULT_EXPORT,
+) -> None:
+    """Serve the read-only demo API (needs the `api` extra: `uv run --extra api ...`)."""
+    try:
+        import uvicorn
+
+        from crl_bench.api import create_app
+    except ImportError as exc:
+        _fail(exc, "demo serve needs the api extra (`uv run --extra api crl-bench demo serve`)")
+    s = _demo_settings(
+        matrix,
+        model,
+        model_version,
+        condition,
+        trial,
+        runs_dir,
+        matrix_path,
+        models_path,
+        manifest_dir,
+        interim_dir,
+        corpus_dir,
+        contexts_dir,
+        export,
+    )
+    uvicorn.run(create_app(s), host=host, port=port, log_level="info")
+
+
+_VERIFY_ERRORS: tuple[type[Exception], ...] = (
+    *_CLI_ERRORS, DenseUnavailableError, WeightsError, VerifierConfigError, DevsetError,
+)  # fmt: skip
+verify_app = typer.Typer(no_args_is_help=True, help="Support verification of T4 plans.")
+app.add_typer(verify_app, name="verify")
+
+
+@verify_app.command("pin")
+def verify_pin(
+    verifier: Annotated[Path, typer.Option(help="Verifier config.")] = Path(
+        "configs/verifier.yaml"
+    ),
+) -> None:
+    """Print the pinned verifier (model, revision, weights sha256 and size); no download."""
+    try:
+        for line in pin_lines(verifier):
+            typer.echo(line)
+    except (VerifierConfigError, FileNotFoundError) as exc:
+        _fail(exc, "verify pin")
+
+
+@verify_app.command("run")
+def verify_run(
+    matrix: Annotated[str, typer.Option(help="Matrix name in configs/runs.yaml.")],
+    model: Annotated[str | None, typer.Option(help="Only this model alias.")] = None,
+    condition: Annotated[str, typer.Option(help="retrieval or oracle.")] = "retrieval",
+    verifier: Annotated[Path, typer.Option(help="Verifier config.")] = Path(
+        "configs/verifier.yaml"
+    ),
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = DEFAULT_EXPORT,
+) -> None:
+    """Score the support of the matrix's current T4 RAG records. Prints counts only."""
+    try:
+        lines = run_verify(
+            matrix=matrix, model=model, condition=condition, verifier_path=verifier,
+            matrix_path=matrix_path, runs_dir=runs_dir, cache_dir=None,
+            manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir,
+            corpus_dir=corpus_dir, retrieval_config=retrieval_config, export=export,
+            tag_exists=git_tag_exists, verifier_factory=_minicheck,
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify run")
+    for line in lines:
+        typer.echo(line)
+
+
+devset_app = typer.Typer(no_args_is_help=True, help="The verifier dev set (human labels).")
+verify_app.add_typer(devset_app, name="devset")
+
+
+def _devset_source(
+    matrix: str, model: str, matrix_path: Path, runs_dir: Path, manifest_dir: Path,
+    gold_dir: Path, contexts_dir: Path, export: str,
+) -> DevsetSource:  # fmt: skip
+    return load_devset_source(
+        matrix=matrix, model=model, matrix_path=matrix_path, runs_dir=runs_dir,
+        manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir, export=export,
+        tag_exists=git_tag_exists, cfgs=load_models(DEFAULT_MODELS_PATH),
+    )  # fmt: skip
+
+
+@devset_app.command("sample")
+def devset_sample(
+    matrix: Annotated[str, typer.Option(help="A dev T4 matrix in configs/runs.yaml.")],
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
+    n: Annotated[int, typer.Option(help="Units to draw (200 for v1; fewer is a v1-smoke).")] = 200,
+    seed: Annotated[int, typer.Option(help="Draw seed.")] = DEVSET_SEED,
+    extend_to: Annotated[int | None, typer.Option(help="Append units up to this total.")] = None,
+    devset: Annotated[str | None, typer.Option(help="Dev set label (default: by --n).")] = None,
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Draw and freeze the dev set from dev-split T4 RAG records (a second draw refuses)."""
+    try:
+        src = _devset_source(matrix, model, matrix_path, runs_dir, manifest_dir, gold_dir,
+                             contexts_dir, export)  # fmt: skip
+        name, man, status = run_devset_sample(
+            src, n=n, seed=seed, extend_to=extend_to, devset=devset, manifest_dir=manifest_dir,
+            export=export, annotation_dir=annotation_dir,
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify devset sample")
+    typer.echo(
+        f"{status} {name}: {man.n} units (shortfall {man.shortfall}), "
+        f"{len(man.overlap)} in the R2 overlap"
+    )
+
+
+@devset_app.command("export")
+def devset_export(
+    devset: Annotated[str, typer.Option(help="Dev set label, e.g. v1.")],
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Write the rater's git-ignored packet and the text-free label sheet (blank labels)."""
+    try:
+        man = load_devset_manifest(devset_manifest_path(manifest_dir, devset))
+        src = _devset_source(man.matrix, man.model, matrix_path, runs_dir, manifest_dir, gold_dir,
+                             contexts_dir, export)  # fmt: skip
+        store = load_devset_chunk_store(src, corpus_dir, manifest_dir, retrieval_config)
+        pkt, sheet, count = run_devset_export(
+            src, man, store, rater, annotation_dir=annotation_dir
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify devset export")
+    typer.echo(f"wrote {pkt} (git-ignored) and {sheet}: {count} units")
+
+
+@devset_app.command("import")
+def devset_import(
+    devset: Annotated[str, typer.Option(help="Dev set label, e.g. v1.")],
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+) -> None:
+    """Validate a rater's committed label sheet (complete, valid labels, exact unit set)."""
+    try:
+        man = load_devset_manifest(devset_manifest_path(manifest_dir, devset))
+        counts = run_devset_import(man, rater, annotation_dir)
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify devset import")
+    typer.echo(f"{rater} sheet valid: {counts}")
+
+
+@verify_app.command("threshold")
+def verify_threshold(
+    devset: Annotated[str, typer.Option(help="Dev set label, e.g. v1.")],
+    verifier: Annotated[Path, typer.Option(help="Verifier config.")] = Path(
+        "configs/verifier.yaml"
+    ),
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+    reports_dir: Annotated[Path, typer.Option(help="Reports.")] = Path("reports"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Fit and freeze the verifier threshold on the R1 labels; aggregates only."""
+    try:
+        man = load_devset_manifest(devset_manifest_path(manifest_dir, devset))
+        src = _devset_source(man.matrix, man.model, matrix_path, runs_dir, manifest_dir, gold_dir,
+                             contexts_dir, export)  # fmt: skip
+        store = load_devset_chunk_store(src, corpus_dir, manifest_dir, retrieval_config)
+        lock, lock_file, report = run_devset_threshold(
+            man, src, store, verifier_path=verifier, runs_dir=runs_dir, manifest_dir=manifest_dir,
+            annotation_dir=annotation_dir, export=export, n_resamples=N_RESAMPLES,
+            reports_dir=reports_dir,
+        )  # fmt: skip
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "verify threshold")
+    typer.echo(f"tau* {lock.tau}; wrote {lock_file} and {report}")
+
+
+def _minicheck(cfg: VerifierConfig) -> Verifier:
+    from crl_bench.verification.minicheck import MiniCheckT5  # torch is imported lazily inside
+
+    return MiniCheckT5(cfg)
+
+
+audit_app = typer.Typer(no_args_is_help=True, help="The 60-plan human audit of T4 plans.")
+app.add_typer(audit_app, name="audit")
+_AUDIT_ERRORS: tuple[type[Exception], ...] = (*_VERIFY_ERRORS, AuditError)
+DEFAULT_LOCK = Path("data/manifests/verifier-threshold-v1.json")
+
+
+def _audit_source(
+    matrix: str, lock: Path, matrix_path: Path, runs_dir: Path, manifest_dir: Path,
+    gold_dir: Path, contexts_dir: Path, export: str, annotation_dir: Path,
+) -> AuditSourceT:  # fmt: skip
+    return load_audit_source(
+        matrix=matrix, lock=lock, matrix_path=matrix_path, runs_dir=runs_dir,
+        manifest_dir=manifest_dir, gold_dir=gold_dir, contexts_dir=contexts_dir, export=export,
+        tag_exists=git_tag_exists, annotation_dir=annotation_dir,
+        cfgs=load_models(DEFAULT_MODELS_PATH),
+    )  # fmt: skip
+
+
+@audit_app.command("sample")
+def audit_sample(
+    matrix: Annotated[str, typer.Option(help="The test T4 matrix.")] = "test-t4",
+    n: Annotated[int, typer.Option(help="Plans to audit.")] = AUDIT_N,
+    double: Annotated[int, typer.Option(help="Plans rater 2 also labels.")] = AUDIT_DOUBLE,
+    seed: Annotated[int, typer.Option(help="Draw seed.")] = AUDIT_SEED,
+    threshold_lock: Annotated[Path, typer.Option(help="Locked verifier threshold.")] = DEFAULT_LOCK,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Draw and freeze the audit (C2 and the threshold lock first). The key stays git-ignored."""
+    try:
+        src = _audit_source(matrix, threshold_lock, matrix_path, runs_dir, manifest_dir,
+                            gold_dir, contexts_dir, export, annotation_dir)  # fmt: skip
+        man = run_audit_sample(
+            src, n=n, double=double, seed=seed, manifest_dir=manifest_dir,
+            annotation_dir=annotation_dir,
+        )  # fmt: skip
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit sample")
+    typer.echo(f"froze audit {man.version}: {man.n} plans, {man.n_double} double-rated")
+
+
+def _audit_world(
+    rater_dir: Path, manifest_dir: Path, threshold_lock: Path, matrix_path: Path, runs_dir: Path,
+    gold_dir: Path, contexts_dir: Path, export: str,
+) -> tuple[AuditManifestT, AuditKeyT, AuditSourceT]:  # fmt: skip
+    man = load_audit_manifest(audit_manifest_path(manifest_dir))
+    key = load_audit_key(audit_key_path(rater_dir), man)
+    require_same_audit_lock(man, threshold_lock)
+    src = _audit_source(man.matrix, threshold_lock, matrix_path, runs_dir, manifest_dir,
+                        gold_dir, contexts_dir, export, rater_dir)  # fmt: skip
+    return man, key, src
+
+
+@audit_app.command("export")
+def audit_export(
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    threshold_lock: Annotated[Path, typer.Option(help="Locked verifier threshold.")] = DEFAULT_LOCK,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Write the rater's git-ignored packet and the blank text-free sheets."""
+    try:
+        man, key, src = _audit_world(annotation_dir, manifest_dir, threshold_lock, matrix_path,
+                                     runs_dir, gold_dir, contexts_dir, export)  # fmt: skip
+        rcfg, _ = load_retrieval_config(retrieval_config)
+        store = ChunkStore.load(corpus_dir, manifest_dir, str(src.m.corpus), rcfg.pit)
+        pkt, count = run_audit_export(man, key, src, store, rater, annotation_dir=annotation_dir)
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit export")
+    typer.echo(f"wrote {pkt} (git-ignored) and the sheets: {count} plans")
+
+
+@audit_app.command("import")
+def audit_import(
+    rater: Annotated[str, typer.Option(help="R1 or R2.")],
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Validate a rater's sheets: complete, valid values, R2 exactly the double list (C2-gated)."""
+    try:
+        man = load_audit_manifest(audit_manifest_path(manifest_dir))
+        require_audit_c2(man, matrix_path, manifest_dir, gold_dir, export, git_tag_exists)
+        key = load_audit_key(audit_key_path(annotation_dir), man)
+        counts = run_audit_import(man, key, rater, annotation_dir)
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit import")
+    typer.echo(f"{rater} sheets valid: {counts}")
+
+
+@audit_app.command("report")
+def audit_report(
+    out: Annotated[Path, typer.Option(help="Report (git-ignored runs/reports/).")] = Path(
+        "runs/reports/audit-v1.md"
+    ),
+    threshold_lock: Annotated[Path, typer.Option(help="Locked verifier threshold.")] = DEFAULT_LOCK,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache (never committed).")] = Path("runs"),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    annotation_dir: Annotated[Path, typer.Option(help="Audit files.")] = Path("annotation"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts.")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store.")] = Path("data/corpus"),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Unblind through the key and write the audit report (aggregates only)."""
+    try:
+        man, key, src = _audit_world(annotation_dir, manifest_dir, threshold_lock, matrix_path,
+                                     runs_dir, gold_dir, contexts_dir, export)  # fmt: skip
+        store: ChunkStore | None
+        try:
+            rcfg, _ = load_retrieval_config(retrieval_config)
+            store = ChunkStore.load(corpus_dir, manifest_dir, str(src.m.corpus), rcfg.pit)
+        except (FileNotFoundError, ValueError):
+            store = None
+        path = run_audit_report(
+            man, key, src, store, annotation_dir=annotation_dir, runs_dir=runs_dir,
+            n_resamples=N_RESAMPLES, out_path=out,
+        )  # fmt: skip
+    except _AUDIT_ERRORS as exc:
+        _fail(exc, "audit report")
+    typer.echo(f"wrote {path}")
 
 
 codebook_app = typer.Typer(no_args_is_help=True, help="Annotation codebook checks.")
@@ -1439,6 +1978,80 @@ def annotate_import(
         _fail(exc, "annotate import")
     write_jsonl(out, gold)
     typer.echo(f"wrote {len(gold)} gold letters to {out} ({skipped} tasks without annotation)")
+
+
+ASSIST_DIR = Path("annotation/assist")
+
+
+def _require_assist_out(out: Path, tasks: Path) -> None:
+    """Assisted tasks go only under annotation/assist/, never over another task file (D-023)."""
+    if out.resolve() == tasks.resolve():
+        raise AssistError(f"--out must not be --tasks ({tasks})")
+    if not out.resolve().is_relative_to(ASSIST_DIR.resolve()):
+        raise AssistError(f"--out must be under {ASSIST_DIR} (D-023: keep assisted tasks apart)")
+
+
+@annotate_app.command("assist-merge")
+def annotate_assist_merge(
+    tasks: Annotated[Path, typer.Option(help="Rule-based tasks JSON (annotate export-tasks).")],
+    suggestions: Annotated[Path, typer.Option(help="Claude suggestions JSONL (git-ignored).")],
+    out: Annotated[
+        Path,
+        typer.Option(help="Assisted tasks JSON; must be git-ignored, under annotation/assist/."),
+    ],
+) -> None:
+    """D-023: write tasks whose predictions are Claude's suggestions (A1 only, never A2)."""
+    try:
+        _require_assist_out(out, tasks)
+        require_ignored_output(out, git_ignored)
+        merged, rep = assist_merge(load_tasks(tasks), load_suggestions(suggestions))
+        atomic_write_text(out, json.dumps(merged, ensure_ascii=False, indent=1) + "\n")
+    except (AssistError, UnignoredOutputError, FileNotFoundError, ValueError, KeyError) as exc:
+        _fail(exc, "annotate assist-merge")
+    typer.echo(f"wrote {len(merged)} tasks to {out}: {len(rep.assisted)} assisted")
+    for d in rep.dropped:
+        typer.echo(f"dropped suggestion: letter {d.letter_id} #{d.index}: {d.reason}")
+    for d in rep.warnings:
+        typer.echo(f"warning: letter {d.letter_id} #{d.index}: {d.reason}")
+    if rep.rule_based:
+        typer.echo("rule-based predictions kept for: " + ", ".join(rep.rule_based))
+    if rep.unknown:
+        typer.echo("suggestions for letters not in the tasks: " + ", ".join(rep.unknown))
+
+
+@annotate_app.command("assist-stats")
+def annotate_assist_stats(
+    export_json: Annotated[Path, typer.Option("--export", help="A1's Label Studio JSON export.")],
+    suggestions: Annotated[Path, typer.Option(help="Claude suggestions JSONL.")],
+    tasks: Annotated[Path, typer.Option(help="The assisted tasks JSON (assist-merge output).")],
+    gold: Annotated[
+        Path | None, typer.Option(help="A1's `annotate import` output (adds origin counts).")
+    ] = None,
+    out: Annotated[Path, typer.Option(help="Text-free report.")] = Path(
+        "reports/annotation-assist-v1.md"
+    ),
+) -> None:
+    """D-023: text-free counts of how A1 accepted, edited or deleted Claude's suggestions."""
+    try:
+        gold_by_id = (
+            {
+                g.letter_id: g
+                for g in map(GoldLetter.model_validate_json, gold.read_text("utf-8").splitlines())
+                if g
+            }
+            if gold
+            else None
+        )
+        stats = compute_stats(
+            json.loads(export_json.read_text("utf-8")),
+            load_tasks(tasks),
+            load_suggestions(suggestions),
+            gold_by_id,
+        )
+    except (AssistError, FileNotFoundError, ValueError, KeyError, TypeError) as exc:
+        _fail(exc, "annotate assist-stats")
+    atomic_write_text(out, render_stats(stats))
+    typer.echo(f"wrote {out} ({len(stats.per_letter)} letters)")
 
 
 gold_app = typer.Typer(no_args_is_help=True, help="Dev/test split and the gold freeze.")
@@ -1746,6 +2359,57 @@ def score_command(
     except _CLI_ERRORS as exc:
         _fail(exc, "score")
     _write_out(out, report, "score", test=split is GoldSplit.TEST)
+
+
+@score_app.command("remediation")
+def score_remediation(
+    matrix: Annotated[str, typer.Option(help="T4 matrix name in configs/runs.yaml.")],
+    model: Annotated[str, typer.Option(help="Alias in configs/models.yaml.")],
+    threshold_lock: Annotated[
+        Path | None, typer.Option(help="Locked verifier threshold (needed for test).")
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option(help="Report (default: reports/ for dev, runs/reports/ test).")
+    ] = None,
+    model_version: Annotated[
+        str | None, typer.Option(help="Pinned version; default: the one in the cache.")
+    ] = None,
+    matrix_path: Annotated[Path, typer.Option(help="Run matrices.")] = Path("configs/runs.yaml"),
+    runs_dir: Annotated[Path, typer.Option(help="Cache and ledger (never committed).")] = Path(
+        "runs"
+    ),
+    manifest_dir: ManifestDir = Path("data/manifests"),
+    contexts_dir: Annotated[Path, typer.Option(help="Git-ignored contexts (C1).")] = Path(
+        "data/contexts"
+    ),
+    gold_dir: Annotated[Path, typer.Option(help="Frozen gold directory.")] = Path("data/gold"),
+    corpus_dir: Annotated[Path, typer.Option(help="Local text store (never committed).")] = Path(
+        "data/corpus"
+    ),
+    retrieval_config: Annotated[Path, typer.Option(help="Retrieval config.")] = Path(
+        "configs/retrieval.yaml"
+    ),
+    annotation_dir: Annotated[Path, typer.Option(help="Label sheets.")] = Path("annotation"),
+    export: Annotated[str, typer.Option(help="Letters export date (YYYY-MM-DD).")] = "2026-10-05",
+) -> None:
+    """Score T4 remediation plans without gold plans (aggregates only; deterministic).
+
+    Reads the run cache, the frozen contexts and the verifier cache; never calls a model or a
+    verifier. Without verifier scores the verifier metrics read NOT EVALUATED.
+    """
+    try:
+        text, default, split = run_score_remediation(
+            matrix=matrix, model=model, lock=threshold_lock, matrix_path=matrix_path,
+            runs_dir=runs_dir, manifest_dir=manifest_dir, gold_dir=gold_dir,
+            contexts_dir=contexts_dir, corpus_dir=corpus_dir, retrieval_config=retrieval_config,
+            export=export, tag_exists=git_tag_exists, model_version=model_version,
+            annotation_dir=annotation_dir, cfgs=load_models(DEFAULT_MODELS_PATH),
+        )  # fmt: skip
+        target = out or default
+        write_t4_report(text, target, split)
+    except _VERIFY_ERRORS as exc:
+        _fail(exc, "score remediation")
+    typer.echo(f"wrote {target}")
 
 
 @score_app.command("baseline")

@@ -69,7 +69,7 @@ def error_bucket(reason: str) -> str:
     return "other"
 
 
-def _records_of(
+def records_of(
     store: RunStore, cells: Sequence[Cell]
 ) -> tuple[dict[Cell, RunRecord], Counter[Cell]]:
     """The cached record of each cell, and per cell how many records of other inputs were
@@ -115,7 +115,7 @@ def render_run_report(
     t1_unchecked: bool = False,
 ) -> str:
     cells = [c for c in plan.cells if c.model == model]
-    recs, stale = _records_of(store, cells)
+    recs, stale = records_of(store, cells)
     entries = defaultdict(list)
     attempts: Counter[tuple[str, str, str, str, int]] = Counter()  # calls per cell slot
     # Calls whose key has a cached record completed (or belong to another version, prompt or
@@ -154,6 +154,13 @@ def render_run_report(
     if t1_unchecked:
         w("- T1 inputs unchecked: no letter text was available; T1 cells match on item, version "
           "and prompt only")  # fmt: skip
+    if any(
+        c.task is Task.T4_REMEDIATION
+        and c.input_sha256 is None
+        and c.condition is not Condition.CLOSED_BOOK
+        for c in cells
+    ):
+        w("- T4 RAG inputs checked by bundle and request hash (no corpus text here)")  # fmt: skip
     w(f"- corpus {m.corpus or 'n/a'}; retriever {m.retriever}")
     views = sorted({x.index_view_version for x in contexts})
     cfg_shas = sorted({x.retrieval_config_sha256 for x in contexts})

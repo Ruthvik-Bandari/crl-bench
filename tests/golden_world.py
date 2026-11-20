@@ -62,7 +62,7 @@ def golden_cfg() -> ModelConfig:
             "name": MODEL, "provider": "openai_compatible", "base_url": "http://localhost:11434/v1",
             "model": "crl-qwen2.5-14b-16k:latest", "params": {"temperature": 0.7, "seed": 0},
             "supports_json_schema": True, "context_window": 16384,
-            "task_max_tokens": {"T1": 4096, "T2": 1024},
+            "task_max_tokens": {"T1": 4096, "T2": 1024, "T4": 2048},
         }
     )  # fmt: skip
 
@@ -72,6 +72,18 @@ def golden_matrix() -> RunMatrix:
         {
             "name": "golden", "split": "dev", "letters": "gold", "dev_gold": "gold.jsonl",
             "tasks": ["T1", "T2"], "t23_inputs": ["gold", "model"],
+            "conditions": ["closed_book", "retrieval"], "models": [MODEL], "trials": 2,
+            "corpus": "v1", "retriever": "bm25",
+        }
+    )  # fmt: skip
+
+
+def golden_t4_matrix() -> RunMatrix:
+    """T1 (the ``#d`` inputs) and T4 on the same letters, closed-book and retrieval."""
+    return RunMatrix.model_validate(
+        {
+            "name": "golden-t4", "split": "dev", "letters": "gold", "dev_gold": "gold.jsonl",
+            "tasks": ["T1", "T4"], "t23_inputs": ["gold", "model"],
             "conditions": ["closed_book", "retrieval"], "models": [MODEL], "trials": 2,
             "corpus": "v1", "retriever": "bm25",
         }
@@ -220,10 +232,11 @@ def run_golden(
     *,
     progress: Callable[[str], None] | None = None,
     prompts_dir: Path | None = None,
+    matrix: RunMatrix | None = None,
 ) -> GoldenRun:
     """T1, then closed-book cells and the retrieval ``#g`` cells; then the ``#d`` bundles from
     the T1 cache; then the retrieval ``#d`` cells. A rerun on the same ``work`` is a resume."""
-    m, cfgs = golden_matrix(), {MODEL: golden_cfg()}
+    m, cfgs = matrix or golden_matrix(), {MODEL: golden_cfg()}
     paths = (
         write_data(work)
         if not (work / "manifests").exists()
@@ -289,3 +302,124 @@ def render_score(g: GoldenRun, condition: Condition) -> str:
         catalogs=load_catalogs(repo / "data" / "manifests", repo / "data" / "catalogs"),
         tag_exists=lambda _t: True,
     )  # fmt: skip
+
+
+# --- T4 (tests/fixtures/golden/t4/) -----------------------------------------------------------
+
+T4_DIR = GOLDEN / "t4"
+T4_RESPONSES = T4_DIR / "responses-t4.jsonl"
+T4_SCORES = T4_DIR / "verifier-scores.json"
+T4_EXPECTED = T4_DIR / "expected"
+
+
+def t4_pairs(g: GoldenRun) -> list[tuple[str, str]]:
+    """Every (premise, claim) pair the verifier needs for the RETRIEVAL T4 plans, from a
+    ``verify_matrix`` run with a recording fake (a one-off, used to write ``verifier-scores``)."""
+    import tempfile
+
+    from crl_bench.runs.matrix import ResolvedLetters
+    from crl_bench.verification.base import FakeVerifier
+    from crl_bench.verification.run import verify_matrix
+    from crl_bench.verification.support import VerifierCache
+
+    fake = FakeVerifier({})
+    with tempfile.TemporaryDirectory() as tmp:
+        verify_matrix(
+            g.m, ResolvedLetters([r["letter_id"] for r in load_letters()], load_golds()),
+            g.store, g.loaded, chunk_store(), fake, VerifierCache(Path(tmp)),
+            conditions=(Condition.RETRIEVAL,), versions=g.versions, cfgs={MODEL: golden_cfg()}
+        )  # fmt: skip
+    return list(dict.fromkeys(fake.calls))
+
+
+def run_verify(g: GoldenRun, table: dict[tuple[str, str], float], cache_dir: Path):  # type: ignore[no-untyped-def]
+    """``verify run`` over the golden T4 records with a table-driven fake verifier."""
+    from crl_bench.runs.matrix import ResolvedLetters
+    from crl_bench.verification.base import FakeVerifier
+    from crl_bench.verification.run import verify_matrix
+    from crl_bench.verification.support import VerifierCache
+
+    fake = FakeVerifier(table, default=-1.0)  # -1 never validates: every pair must be listed
+    summary = verify_matrix(
+        g.m, ResolvedLetters([r["letter_id"] for r in load_letters()], load_golds()), g.store,
+        g.loaded, chunk_store(), fake, VerifierCache(cache_dir),
+        conditions=(Condition.RETRIEVAL,), versions=g.versions, cfgs={MODEL: golden_cfg()}
+    )  # fmt: skip
+    return fake, summary
+
+
+def render_t4_score(g: GoldenRun, cache_dir: Path) -> str:
+    """The T4 score report of the golden run, scores read from ``cache_dir`` (the fake's cache)."""
+    from crl_bench.evaluation.score import load_doc_targets
+    from crl_bench.evaluation.t4 import ScoreInfo, collect_samples, render_t4_report
+    from crl_bench.runs.contexts import usable_bundles
+    from crl_bench.runs.execute import plan_from_cache
+    from crl_bench.verification.base import FakeVerifier
+    from crl_bench.verification.support import VerifierCache, read_index
+
+    letters = [r["letter_id"] for r in load_letters()]
+    golds = load_golds()
+    version = g.versions[MODEL]
+    plan = plan_from_cache(
+        g.m, letters, g.store, {MODEL: version}, g.loaded, golds, cfgs={MODEL: golden_cfg()}
+    )
+    t1 = load_prompt(g.m.prompts.T1)
+    usable = usable_bundles(g.loaded, {MODEL: version}, t1.sha256)
+    fake = FakeVerifier({})
+    index = read_index(VerifierCache(cache_dir), fake.version, fake.config_sha256)
+    cs = chunk_store()
+    gold_defs = {
+        f"{gl.letter_id}#g{i}": d for gl in golds for i, d in enumerate(gl.deficiencies, 1)
+    }
+    from crl_bench.runs.runner import gold_t4_inputs, model_t4_inputs
+
+    requests = {k: len(v[1]) for k, v in gold_t4_inputs(golds).items()}
+    recs = t1_trial0_records(g.store.cache, g.m, {MODEL: version}, t1.sha256)[MODEL]
+    requests.update({k: len(v[1]) for k, v in model_t4_inputs(letters, recs).items()})
+    got = collect_samples(
+        plan=plan, store=g.store, model=MODEL,
+        family_of={r["letter_id"]: r["family_id"] for r in load_letters()},
+        gold_defs=gold_defs, n_requests=requests, usable=usable, chunk_store=cs,
+        doc_targets=load_doc_targets(g.paths.man, "v1"), index=index,
+    )  # fmt: skip
+    info = ScoreInfo(
+        matrix=g.m.name, split="dev", model=MODEL, model_version=version,
+        gold_label="3 gold letters", tau=0.5, locked=False, verifier_version=fake.version,
+        n_cells=got.n_cells, n_missing=got.n_missing, n_stale=got.n_stale,
+        n_unscored_plans=got.n_unscored_plans, scores_available=len(index) > 0,
+    )  # fmt: skip
+    return render_t4_report(got.samples, info, n_resamples=50)
+
+
+def scores_from_pairs(g: GoldenRun) -> list[dict[str, object]]:
+    """The committed ``verifier-scores.json`` rows: a fixed, hash-derived score per (cited
+    passage, claim) pair of the recorded RETRIEVAL plans. Written once by
+    ``python -m tests.golden_record --t4-scores``; the values are synthetic, not a measurement."""
+    from crl_bench.verification.support import premise_of
+
+    cs = chunk_store()
+    by_premise: dict[str, str] = {}
+    for cid in cs.position:
+        prem = premise_of(cs.texts[cs.position[cid]])
+        if prem in by_premise:
+            raise ValueError(f"two chunks share one premise: {cid}")
+        by_premise[prem] = cid
+    levels = (0.95, 0.62, 0.38, 0.12)
+    rows = []
+    for prem, claim in t4_pairs(g):
+        cid = by_premise[prem]
+        pick = int(sha256_text(f"{cid}|{claim}")[:2], 16) % len(levels)
+        rows.append({"chunk_id": cid, "claim": claim, "score": levels[pick]})
+    return sorted(rows, key=lambda r: (str(r["chunk_id"]), str(r["claim"])))
+
+
+def load_t4_table() -> dict[tuple[str, str], float]:
+    from crl_bench.verification.support import premise_of
+
+    cs = chunk_store()
+    doc = json.loads(T4_SCORES.read_text("utf-8"))
+    rows = doc["scores"] if isinstance(doc, dict) else doc
+    return {
+        (premise_of(cs.texts[cs.position[r["chunk_id"]]]), r["claim"]): float(r["score"])
+        for r in rows
+    }

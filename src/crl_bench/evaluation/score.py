@@ -123,6 +123,7 @@ from crl_bench.schemas import (
     ResolvedReference,
     RunKey,
     RunRecord,
+    SourceArchive,
     Task,
 )
 
@@ -1042,6 +1043,7 @@ class LetterInfo:
     text: str
     letter_date: date | None
     family: str
+    archive: SourceArchive | None = None  # H4 stratum (D-020); None: unknown, not stratified
 
 
 def _fmt(x: float | None) -> str:
@@ -1054,6 +1056,10 @@ def _line(name: str, value: float | None, ci: BootstrapCI) -> str:
 
 def _t1_stat(i: int, samples: Sequence[T1Sample]) -> float | None:
     return t1_prf(samples)[i]
+
+
+def _t1_f1(samples: Sequence[T1Sample]) -> float | None:
+    return t1_prf(samples)[2]
 
 
 def _t1_section(samples: Sequence[T1Sample], n_resamples: int) -> list[str]:
@@ -1095,6 +1101,97 @@ def _t1_section(samples: Sequence[T1Sample], n_resamples: int) -> list[str]:
     out.append(
         f"  - gold FDA_REQUEST spans {sum(s.n_req_gold for s in samples)}, covered "
         f"{sum(s.n_req_covered for s in samples)}"
+    )
+    out.append("")
+    return out
+
+
+H4_CAVEAT: Final = (
+    "Caveat (D-005, D-020): this is an exposure proxy, not a contamination test. Approved and "
+    "unapproved letters differ in content (e.g. deficiency mix, sponsor, length), so a gap does "
+    "not show that the model saw either archive."
+)
+
+
+def _h4_row[T](
+    name: str,
+    samples: Sequence[T],
+    archive: Callable[[T], SourceArchive | None],
+    family: Callable[[T], str],
+    unit: Callable[[T], str],
+    stat: Callable[[list[T]], float | None],
+    n_resamples: int,
+) -> str:
+    """One table row: approved, unapproved, approved - unapproved.
+
+    The difference CI resamples families once from the pooled samples of both strata and
+    computes both strata from that same resample, so a family spanning both archives is drawn
+    once and contributes to both. A stratum's own CI resamples only that stratum's families.
+    """
+    strata = {a: [s for s in samples if archive(s) is a] for a in SourceArchive}
+    cells: list[str] = []
+    for part in strata.values():
+        n_units = len({unit(s) for s in part})
+        if not part:
+            cells.append("n/a (no samples)")
+        else:
+            ci = _boot(part, family, stat, n_resamples)
+            cells.append(
+                f"n = {n_units} ({len(part)} samples): "
+                f"{fmt_metric(stat(part))}, 95% CI {fmt_ci(ci)}"
+            )
+
+    def diff(sample: list[T]) -> float | None:
+        a, u = (stat([s for s in sample if archive(s) is x]) for x in SourceArchive)
+        return None if a is None or u is None else a - u
+
+    a_val, u_val = (stat(p) if p else None for p in strata.values())
+    if a_val is None or u_val is None:
+        cells.append("n/a (a stratum is empty or the metric is undefined there)")
+    else:
+        both = [s for s in samples if archive(s) is not None]
+        cells.append(
+            f"{fmt_metric(a_val - u_val)}, 95% CI {fmt_ci(_boot(both, family, diff, n_resamples))}"
+        )
+    return f"| {name} | " + " | ".join(cells) + " |"
+
+
+def _h4_section(
+    t1: Sequence[T1Sample],
+    t2: Sequence[T2Sample],
+    archive_of: Mapping[str, SourceArchive | None],
+    n_resamples: int,
+) -> list[str]:
+    """H4 exposure proxy: headline T1/T2 metrics by source archive and their difference."""
+
+    def a1(s: T1Sample) -> SourceArchive | None:
+        return archive_of.get(s.letter_id)
+
+    def a2(s: T2Sample) -> SourceArchive | None:
+        return archive_of.get(s.letter_id)
+
+    out = ["## H4 exposure proxy (approved vs unapproved archive)", ""]
+    out.append(H4_CAVEAT)
+    out.append(
+        "n counts letters (T1) or items (T2); samples are (letter or item, trial). Difference = "
+        "approved - unapproved; its CI is a family cluster bootstrap in which both strata are "
+        "computed from the same family resample. A stratum with fewer than 2 families has no CI "
+        "(shown as undefined); T4 support is scored by `score remediation`, not here."
+    )
+    out += ["", "| metric | approved | unapproved | approved - unapproved |", "|---|---|---|---|"]
+    out.append(
+        _h4_row("T1 F1", t1, a1, lambda s: s.family, lambda s: s.letter_id, _t1_f1, n_resamples)
+    )
+    out.append(
+        _h4_row(
+            "T1 request coverage (approx.)", t1, a1, lambda s: s.family,
+            lambda s: s.letter_id, request_coverage, n_resamples,
+        )
+    )  # fmt: skip
+    out.append(
+        _h4_row(
+            "T2 accuracy", t2, a2, lambda s: s.family, lambda s: s.item_id, accuracy, n_resamples
+        )
     )
     out.append("")
     return out
@@ -1422,6 +1519,9 @@ def render_score(
     out.append("")
     out += _t1_section(t1_samples, n_resamples)
     out += _t2_section(t2_samples, n_resamples)
+    out += _h4_section(
+        t1_samples, t2_samples, {k: v.archive for k, v in letters.items()}, n_resamples
+    )
     out += _t3_section(t3_samples, setup.condition, n_resamples)
     if rag is not None:
         out += _rag_section(rag_samples, setup.condition, n_resamples)
@@ -1687,12 +1787,9 @@ def run_score(
     check_anchor(golds, committed)
     canonical = load_canonical(manifest_dir, interim_dir, export, {g.letter_id for g in golds})
     manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
-    family_of = {
-        rec.letter_id: rec.family_id
-        for rec in (
-            LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()
-        )
-    }
+    recs = [LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()]
+    family_of = {rec.letter_id: rec.family_id for rec in recs}
+    archive_of = {rec.letter_id: rec.source_archive for rec in recs}
     unknown = sorted(
         g.letter_id for g in golds if g.letter_id not in family_of or g.letter_id not in canonical
     )
@@ -1703,6 +1800,7 @@ def run_score(
             canonical[g.letter_id].letter.text,
             canonical[g.letter_id].letter_date,
             family_of[g.letter_id],
+            archive_of[g.letter_id],
         )
         for g in golds
     }

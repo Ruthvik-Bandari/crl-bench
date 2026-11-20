@@ -19,6 +19,30 @@ before the shell runs, so they cannot use variables). The script refuses to star
 `<PLACEHOLDER>` is left in `SCRATCH` or `APPTAINER_IMAGE`. `tests/unit/test_sbatch.py` exercises
 the script with stub `apptainer` and `curl` programs.
 
+### Northeastern Explorer
+
+| value | Explorer |
+|---|---|
+| login host | `ssh explorer` (alias; the second login node is `explorer-01`) |
+| downloads | `ssh explorer-xfer` (transfer node; compute nodes have no internet) |
+| Slurm account | `aai6610.202610` |
+| partitions | `gpu` (8 h limit), `gpu-short` (2 h limit) |
+| GPUs | `a100`, `h200`, `v100-sxm2`, `v100-pcie`, `t4` (request e.g. `--gres=gpu:a100:1`) |
+| scratch | `/scratch/$USER` |
+
+The committed template keeps its `<PLACEHOLDER>` `#SBATCH` lines; site values are not committed.
+On the cluster (GNU sed), generate a site copy instead (no real usernames in the repository):
+
+```bash
+sed -e 's/<PARTITION>/gpu-short/' -e 's/<GPU_TYPE>/a100/' -e 's/<HH:MM:SS>/02:00:00/' \
+    -e 's/<MEM, e.g. 64G>/64G/' \
+    -e '/^#SBATCH --job-name/a #SBATCH --account=aai6610.202610' \
+    scripts/slurm/vllm_serve_and_run.sbatch > $SCRATCH/vllm_serve_and_run.site.sbatch
+sbatch --export=ALL,SCRATCH=/scratch/$USER,... $SCRATCH/vllm_serve_and_run.site.sbatch
+```
+
+Note the `SCRATCH=<...>` default inside the script is still a placeholder: export `SCRATCH`.
+
 ## 2. Build or pull the vLLM image (once)
 
 On a node that allows it (often the login node or an interactive job), keep the cache on scratch:
@@ -30,6 +54,23 @@ apptainer pull $SCRATCH/vllm-openai.sif docker://vllm/vllm-openai:<PINNED_TAG>
 
 Pin a tag (not `latest`) and record it in the run notes. If the cluster cannot reach Docker Hub,
 build the `.sif` elsewhere and copy it to `$SCRATCH`.
+
+### Alternative: vLLM in a Python venv (no Apptainer)
+
+Where Apptainer exists only on login nodes (and heavy work there is forbidden), install vLLM into
+a venv on scratch instead, on a node with internet, and point the job at it with `VLLM_BIN`:
+
+```bash
+export UV_CACHE_DIR=$SCRATCH/uv-cache HF_HOME=$SCRATCH/hf   # caches on scratch, never in $HOME
+uv venv $SCRATCH/venvs/vllm-<PINNED_VERSION>
+uv pip install --python $SCRATCH/venvs/vllm-<PINNED_VERSION>/bin/python vllm==<PINNED_VERSION>
+# at submit time: --export=ALL,VLLM_BIN=$SCRATCH/venvs/vllm-<PINNED_VERSION>/bin/vllm,...
+```
+
+When `VLLM_BIN` is set the job runs `"$VLLM_BIN" serve "$MODEL" --revision "$REVISION" --port
+"$PORT" --host 127.0.0.1 $VLLM_ARGS` directly with `HF_HOME` exported, skips the image checks and
+exits 2 if `VLLM_BIN` is not an executable file. The readiness wait, port and revision
+cross-checks and server shutdown are identical to the Apptainer path. Pin the vLLM version.
 
 ## 3. Get the code and a Python environment
 
@@ -66,6 +107,11 @@ Uncomment and adjust the `vllm-*` example in `configs/models.yaml`:
   is reported as an error instead. Set `task_max_tokens: {T1: 8192, T2: 1024}` as well: the
   longest letter needs about 10.4k input tokens and a T1 answer can exceed 4096 tokens.
 - `supports_json_schema`: verify per server before enabling it.
+- `vllm-mistral-small-24b` needs two more flags in `VLLM_ARGS` (D-021, amended 2026-11-19):
+  `--tokenizer-mode mistral --structured-outputs-config {"backend":"guidance"}` (no spaces inside the JSON, because
+  `VLLM_ARGS` is split on whitespace). The dev smoke used, on one H200,
+  `VLLM_ARGS='--max-model-len 32768 --gpu-memory-utilization 0.92 --enforce-eager --tokenizer-mode mistral --structured-outputs-config {"backend":"guidance"}'`.
+  Do not use `disable_any_whitespace` with it: T1 then returns far fewer deficiencies and every T4 request is rejected (HTTP 400).
 - Seeds: vLLM honours a per-request `seed`, and the runner sends `seed + trial_id` on every
   request, so multi-trial runs are independent, and reproducible on the same server build and
   hardware (not across vLLM versions or GPUs). Keep `temperature` at 0.7 for
@@ -89,7 +135,7 @@ CMD='uv run crl-bench run --matrix dev --models <ALIAS>' scripts/slurm/vllm_serv
 The `dev` matrix (and later `test`, once the gold is frozen and tagged) needs the frozen contexts and gold on the
 cluster; `docs/RUNS.md` lists what to copy. Required variables: `MODEL_ALIAS`, `CMD`. Optional: `MODEL`, `REVISION` (cross-checked against
 `models.yaml`, see section 4), `PORT` (8000), `READY_POLL_S` (2),
-`APPTAINER_IMAGE` (`$SCRATCH/vllm-openai.sif`), `READY_TIMEOUT_S` (900), `VLLM_ARGS` (extra
+`APPTAINER_IMAGE` (`$SCRATCH/vllm-openai.sif`), `VLLM_BIN` (venv path, see section 2), `READY_TIMEOUT_S` (900), `VLLM_ARGS` (extra
 `vllm serve` flags, split on whitespace without globbing), `HF_HOME` (`$SCRATCH/hf`), `WORKDIR` (`$SCRATCH/work/<jobid>`), `PYTHON`.
 
 `CMD` is trusted shell code: it is run with `bash -c` as you, so never build it from untrusted
@@ -99,6 +145,20 @@ The job rsyncs the repository (without `.git`, `.venv` and `runs/`) into `WORKDI
 there, so the cache, ledger and reports land on scratch, not in your home directory. The server
 is stopped on every exit path: success, `CMD` failure (its exit status is the job's), readiness
 timeout, `scancel` and time limit (SIGTERM, exit 143).
+
+### Retrieval contexts on Explorer (CPU job, same working copy)
+
+`retrieval contexts` encodes queries with bge-m3 on CPU, so build the `#d` bundles in a CPU job on
+`short` between the T1 job and the retrieval job, not inside a GPU job, where the GPU sits idle. Keep one
+`WORKDIR` for all three jobs so they share the T1 cache. The smoke matrices name the Mac Ollama alias:
+pass `--models vllm-qwen2.5-14b` to both `run` and `retrieval contexts` rather than editing
+`configs/runs.yaml`. The encoder loads from the pinned snapshot in `HF_HOME` with `HF_HUB_OFFLINE=1`; it
+must be downloaded once on `explorer-xfer`. Submit the retrieval job with `--dependency=afterok:<cpu job>`.
+
+Copy the code with `rsync` and check its exit status (`rsync ...; echo $?`): a broken transfer that is
+piped into `grep` or `tail` looks like a success and leaves a mixed old and new tree on scratch. Expect the
+vLLM start (imports, then weights from scratch) to take about 13 minutes on H200, and the cluster may
+warn that the GPU is idle during it.
 
 ## 6. Monitor
 

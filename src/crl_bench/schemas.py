@@ -10,7 +10,7 @@ import re
 from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -18,8 +18,20 @@ Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 GitSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]  # a pinned commit
 
+# T4 array caps. They are maxItems in the JSON schema, which the server's grammar enforces, so a
+# small model cannot loop inside an index array until max_tokens (D-019, smoke-dev-t4). A plan
+# action cites at most every passage of a bundle (retrieval k = 8) and covers at most
+# T4_MAX_REQUEST_INDEXES requests (the 16k smoke's T1 maximum is 8 requests per deficiency).
+T4_MAX_CITATIONS: Final = 8
+T4_MAX_REQUEST_INDEXES: Final = 16
+
 # Chunk IDs look like ``ich-q1a-r2#2.1.4#0``: document, section path, chunk index.
 _CITATION_RE = re.compile(r"^(?P<doc>[a-z0-9][a-z0-9._-]*)#(?P<section>[^#\s]+)#(?P<chunk>\d+)$")
+
+
+# The same rule without named groups, for the T4 grammar (the shared CitationId type is left
+# alone: changing it would change the T2 schema sha).
+T4_CITATION_ID_PATTERN: Final = re.sub(r"\(\?P<\w+>(.*?)\)", r"\1", _CITATION_RE.pattern)
 
 
 def _check_citation_id(value: str) -> str:
@@ -429,16 +441,87 @@ class ClassificationMappingOutput(_Model):
         return self
 
 
+def _plan_action_schema(schema: dict[str, Any]) -> None:
+    """Express "guidance_supported needs a citation" in the JSON schema itself.
+
+    The server compiles this schema into a decoding grammar, which cannot see a Pydantic
+    validator: with an optional ``citation_ids`` the decoder simply omitted it (31 of 34 T4 plan
+    failures in the retrieval condition, D-019). So the action is a plain ``anyOf`` of two
+    branches, each pinning ``basis`` with an ``enum`` (no ``const``, ``oneOf`` or discriminator,
+    which grammar compilers support unevenly) and both requiring every key.
+    """
+    props: dict[str, Any] = schema["properties"]
+    keys = ["action", "basis", "citation_ids", "addresses_requests"]
+    if sorted(props) != sorted(keys):
+        raise RuntimeError(
+            f"PlanAction fields changed: update _plan_action_schema ({sorted(props)})"
+        )
+
+    def branch(title: str, values: list[str], min_items: int) -> dict[str, Any]:
+        branch_props: dict[str, Any] = {k: dict(v) for k, v in props.items()}
+        branch_props["basis"] = {"type": "string", "enum": values}
+        branch_props["action"]["pattern"] = r"\S"  # whitespace-only text fails the grammar too
+        citations = branch_props["citation_ids"]
+        citations["items"] = {**citations["items"], "pattern": T4_CITATION_ID_PATTERN}
+        if min_items:
+            citations["minItems"] = min_items
+        branch_props["addresses_requests"]["items"] = {
+            **branch_props["addresses_requests"]["items"],
+            "minimum": 0,
+        }
+        return {
+            "type": "object",
+            "title": title,
+            "additionalProperties": False,
+            "properties": branch_props,
+            "required": keys,
+        }
+
+    schema.clear()
+    schema["title"] = "PlanAction"
+    schema["anyOf"] = [
+        branch("GuidanceAction", [ActionBasis.GUIDANCE_SUPPORTED.value], 1),
+        branch(
+            "OtherAction",
+            [ActionBasis.FDA_EXPLICIT.value, ActionBasis.MODEL_INFERENCE.value],
+            0,
+        ),
+    ]
+
+
 class PlanAction(_Model):
+    """One plan action. citation_ids and addresses_requests are required keys (an empty list is
+    allowed), so a grammar-constrained decoder always emits them; the exported schema is the
+    anyOf built by ``_plan_action_schema``."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        str_strip_whitespace=True,
+        json_schema_extra=_plan_action_schema,
+    )
+
     action: NonEmptyStr
     basis: ActionBasis
     citation_ids: list[CitationId] = Field(
-        default_factory=list, description="Passage IDs that support this action."
+        max_length=T4_MAX_CITATIONS,
+        description="Passage IDs that support this action; at least one for guidance_supported.",
     )
     addresses_requests: list[int] = Field(
-        default_factory=list,
+        max_length=T4_MAX_REQUEST_INDEXES,
         description="Zero-based indexes into the deficiency's fda_requests this action covers.",
     )
+
+    @field_validator("addresses_requests")
+    @classmethod
+    def _request_indexes(cls, v: list[int]) -> list[int]:
+        """Non-negative and unique. The upper bound depends on the request count, which the
+        schema cannot know; the scorer counts an out-of-range index as invalid."""
+        if any(i < 0 for i in v):
+            raise ValueError("addresses_requests indexes must be >= 0")
+        if len(set(v)) != len(v):
+            raise ValueError("addresses_requests indexes must be unique")
+        return v
 
     @model_validator(mode="after")
     def _guidance_needs_citation(self) -> Self:
@@ -447,17 +530,89 @@ class PlanAction(_Model):
         return self
 
 
+def _remediation_schema(schema: dict[str, Any]) -> None:
+    """Express the status/abstain rules of ``RemediationOutput`` in the JSON schema itself.
+
+    Like ``_plan_action_schema``: the decoding grammar cannot see ``_status_consistent``, so the
+    schema is a plain ``anyOf`` of an abstain branch (no actions, a non-blank reason) and an
+    active branch (1..10 actions, null reason). ``status`` is an ``enum`` in each (no ``const``,
+    ``oneOf`` or discriminator) and every branch requires all keys so the decoder always emits
+    them. ``$defs`` stays at the top level, so ``#/$defs/PlanAction`` still resolves.
+    """
+    props: dict[str, Any] = schema["properties"]
+    keys = ["status", "actions", "assumptions", "missing_information", "abstain_reason"]
+    if sorted(props) != sorted(keys):
+        raise RuntimeError(
+            f"RemediationOutput fields changed: update _remediation_schema ({sorted(props)})"
+        )
+    actions = props["actions"]
+
+    def branch(
+        title: str, statuses: list[str], reason: dict[str, Any], min_items: int, max_items: int
+    ) -> dict[str, Any]:
+        branch_props: dict[str, Any] = {k: dict(v) for k, v in props.items()}
+        branch_props["status"] = {"type": "string", "enum": statuses}
+        branch_props["actions"] = {
+            "type": "array",
+            "items": actions["items"],
+            "maxItems": max_items,
+            **({"minItems": min_items} if min_items else {}),
+        }
+        branch_props["abstain_reason"] = reason
+        return {
+            "type": "object",
+            "title": title,
+            "additionalProperties": False,
+            "properties": branch_props,
+            "required": keys,
+        }
+
+    title, description = schema["title"], schema["description"]
+    schema.clear()  # pydantic attaches the top-level $defs after this hook runs
+    schema["title"] = title
+    schema["description"] = description
+    schema["anyOf"] = [
+        branch(
+            "AbstainPlan",
+            [PlanStatus.ABSTAIN.value],
+            {"type": "string", "minLength": 1, "pattern": r"\S"},
+            0,
+            0,
+        ),
+        branch(
+            "ActivePlan",
+            [s.value for s in PlanStatus if s is not PlanStatus.ABSTAIN],
+            {"type": "null"},
+            1,
+            10,
+        ),
+    ]
+
+
 class RemediationOutput(_Model):
-    """T4: remediation plan. No fixed step count; abstention is a valid answer."""
+    """T4: remediation plan. No fixed step count; abstention is a valid answer.
+
+    The exported schema is the anyOf built by ``_remediation_schema``; every key is required in
+    it (an empty list or null when nothing applies), while Python keeps the defaults."""
+
+    model_config = ConfigDict(json_schema_extra=_remediation_schema)
 
     status: PlanStatus
-    actions: list[PlanAction] = Field(default_factory=list)
+    actions: list[PlanAction] = Field(default_factory=list, max_length=10)
     assumptions: list[NonEmptyStr] = Field(default_factory=list)
     missing_information: list[NonEmptyStr] = Field(default_factory=list)
     abstain_reason: str | None = None
 
+    @field_validator("abstain_reason", mode="before")
+    @classmethod
+    def _blank_abstain_is_none(cls, v: object) -> object:
+        """Local models emit "" for "no reason"; that means None."""
+        return None if isinstance(v, str) and not v.strip() else v
+
     @model_validator(mode="after")
     def _status_consistent(self) -> Self:
+        if self.status is not PlanStatus.ABSTAIN and self.abstain_reason is not None:
+            raise ValueError("abstain_reason is allowed only when status is abstain")
         if self.status is PlanStatus.ABSTAIN:
             if not self.abstain_reason:
                 raise ValueError("abstain requires abstain_reason")
@@ -999,6 +1154,8 @@ class MatrixPrompts(_Model):
     T1: NonEmptyStr = "t1_extraction.v2"
     T2_closed: NonEmptyStr = "t2t3_classify_map_closed.v1"
     T2_rag: NonEmptyStr = "t2t3_classify_map_rag.v1"
+    T4_closed: NonEmptyStr = "t4_remediation_closed.v1"
+    T4_rag: NonEmptyStr = "t4_remediation_rag.v1"
 
 
 def _duplicates(items: list[str]) -> set[str]:
@@ -1019,7 +1176,7 @@ class RunMatrix(_Model):
     gold: NonEmptyStr | None = None  # frozen gold version (test: required)
     dev_gold: Path | None = None  # unfrozen dev annotation file (dev only)
     allow_unannotated_dev: bool = False  # C3: lets ``letters: all`` through
-    tasks: list[Literal["T1", "T2"]] = Field(min_length=1)
+    tasks: list[Literal["T1", "T2", "T4"]] = Field(min_length=1)
     t23_inputs: list[Literal["gold", "model"]] = Field(min_length=1)
     conditions: list[Condition] = Field(min_length=1)
     models: list[NonEmptyStr] = Field(min_length=1)
@@ -1027,13 +1184,6 @@ class RunMatrix(_Model):
     prompts: MatrixPrompts = MatrixPrompts()
     corpus: NonEmptyStr | None = None
     retriever: Literal["bm25", "dense", "hybrid"] = "hybrid"
-
-    @field_validator("tasks", mode="before")
-    @classmethod
-    def _no_t4(cls, v: object) -> object:
-        if isinstance(v, list) and "T4" in v:
-            raise ValueError("no T4 prompt, gold or verifier: PR 7 scope, D-018")
-        return v
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -1084,3 +1234,65 @@ class ContextsMeta(_Model):
     # item id -> why it has no bundle (text-free, e.g. a quote that is only redactions); the run
     # shows these items as skipped with this reason. Omitted from the file when empty.
     skipped: dict[str, NonEmptyStr] = Field(default_factory=dict)
+
+
+# --- Support verifier ---------------------------------------------------------------------
+
+
+class VerifierConfig(_Model):
+    """``configs/verifier.yaml``: the pinned support verifier (MiniCheck, C-4). Weights are
+    checked against ``weights_sha256`` before anything is loaded."""
+
+    model: NonEmptyStr
+    revision: GitSha
+    weights_sha256: Sha256
+    weights_file: NonEmptyStr
+    weights_bytes: int | None = Field(default=None, ge=1)  # informational: the pin command's size
+    input_format: Literal["minicheck-ft5-v1"] = "minicheck-ft5-v1"
+    max_input_length: int = Field(default=2048, ge=1)
+    chunk_words: int = Field(default=500, ge=1)
+    dtype: Literal["float32"] = "float32"
+    batch: int = Field(default=8, ge=1)
+    device: NonEmptyStr = "auto"
+    threshold_grid_step: float = Field(default=0.01, gt=0, le=0.5)
+
+
+class SupportScoreRecord(_Model):
+    """One cached (premise, claim) support score. Text-free: shas only. ``n_chunks`` is the
+    number of 500-word windows the premise was scored in (the score is their max);
+    ``truncated`` is set by a verifier that had to cut its input."""
+
+    cache_key: Sha256
+    verifier_version: NonEmptyStr
+    config_sha256: Sha256
+    premise_sha256: Sha256
+    claim_sha256: Sha256
+    score: float = Field(ge=0.0, le=1.0)
+    n_chunks: int = Field(ge=1)
+    truncated: bool = False
+
+
+class ThresholdLock(_Model):
+    """``data/manifests/verifier-threshold-<devset>.json``: the verifier threshold fitted on the
+    human-labelled dev set (D-007) and everything that pins it. The one definition both the
+    writer (``verify threshold``) and the reader (``score remediation``) use."""
+
+    devset: NonEmptyStr  # the dev set label, e.g. "v1" or "v1-smoke"
+    tau: float = Field(gt=0.0, lt=1.0)
+    grid_step: float = Field(gt=0, le=0.5)
+    verifier_version: NonEmptyStr
+    config_sha256: Sha256
+    devset_manifest_sha256: Sha256
+    labels_sha256: Sha256  # the R1 label sheet
+    labels_r2_sha256: Sha256 | None  # the R2 sheet; None when there is none (no kappa)
+    n_units: int = Field(ge=2)
+    n_supported: int = Field(ge=1)
+    n_not_supported: int = Field(ge=1)
+    n_unclear: int = Field(ge=0)  # excluded from the fit
+    bacc_at_tau: float = Field(ge=0.0, le=1.0)
+    bacc_at_tau_ci: tuple[float | None, float | None]
+    bacc_at_0_5: float = Field(ge=0.0, le=1.0)
+    bacc_at_0_5_ci: tuple[float | None, float | None]
+    n_families: int = Field(ge=0)
+    kappa_r1_r2: float | None = None
+    n_overlap: int = Field(ge=0)

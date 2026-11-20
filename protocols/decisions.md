@@ -920,7 +920,7 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    the conditions, the models, the trials and the prompts. `T2` is the one T2+T3 call (D-015). T1 is always closed-book (its call has no
    context); the conditions apply to T2. `t23_inputs`: `gold` runs the `<letter>#g<idx>` items of frozen or dev gold, `model` runs the
    `<letter>#d<idx>` items of the model's own first-trial T1 output (`runner.model_items`). ORACLE runs on `#g` only (C13); RETRIEVAL on `#g`
-   and `#d`. The validator refuses T4 ("no T4 prompt, gold or verifier: PR 7 scope, D-018"), ORACLE with model inputs only, a test split with
+   and `#d`. The validator refuses T4 ("no T4 prompt, gold or verifier: PR 7 scope, D-018"; lifted by D-019: T4 is allowed), ORACLE with model inputs only, a test split with
    `pilot`, `gold` or `all`, a dev split with `sample` or `unannotated`, RETRIEVAL or ORACLE without a corpus, and `letters: all` without
    `--allow-unannotated-dev` (C3). Three matrices exist: `smoke-dev` (10 pilot letters, T1 and T2, model inputs, closed-book and
    retrieval, the 16k model, 3 trials, corpus v1), `dev` (gold and model inputs, all three conditions, the 32k model) and `test` (sample
@@ -1032,8 +1032,8 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
    - T1 prompt v3 (C10) must fix the ambiguous quote-end wording before the freeze (D-016 open items; D-015 item 8).
    - Corpus v2 at the gold freeze (C12): the `test` matrix stays refused until it exists and the freeze is tagged.
    - A T3-only `max_tokens` budget: T2 and T3 share one call and one `task_max_tokens["T2"]`.
-   - The verifier and citation support (C7): no number says whether a cited passage supports the answer.
-   - T4: schema only; no prompt, gold, scorer or verifier.
+   - **Resolved in PR 8 (D-019).** The verifier and citation support (C7): MiniCheck scores each cited passage against each claim (D-019 items 3 to 5).
+   - **Resolved in PR 8 (D-019).** T4: prompts, T4 items, planner and executor, the scorer, the verifier, the dev set and the audit tooling now exist (the validator's "no T4" refusal is lifted); no real T4 result, dev-set label or audit exists yet (D-019 item 9).
    - `ASSUMED_MAX_DEFICIENCIES = 25` is an assumption to measure on the full dev set (the pilot maximum is 12).
    - Multi-target documents: corpus v1 has none, so a baseline's document-level Hit@k equals its citation-level one; revisit if corpus v2 adds any.
    - The test split has no real run, score, baseline or gold-free report yet (nothing runs before C2 holds).
@@ -1047,3 +1047,284 @@ PR 7. Sources of every number: `smoke` = `reports/run-smoke-dev-ollama-crl-qwen2
   empty after removing furniture and redactions"; text-free, omitted when empty so frozen metas
   keep their bytes). The run plan, dry run and report show it as skipped with that reason. Other
   per-item refusals (fewer than K eligible hits, an undated letter) still refuse the file.
+
+
+### D-019 · 2026-10-11 · adopted: T4 remediation plans, the support verifier, the verifier dev set and the 60-plan audit
+PR 8. Sources of every number: `plan` = `docs/plans/2026-10-11-pr8-remediation.md` (rulings at its end), `ledger` =
+`.superpowers/sdd/2026-10-11-pr8-remediation/progress.md`, `tN` = `.superpowers/sdd/2026-10-11-pr8-remediation/task-N-report.md`,
+`pin` = `configs/verifier.yaml`. The runbooks are `docs/RUNS.md` (the T4 order) and `docs/VERIFIER.md`; the rater protocols are
+`protocols/verifier-labeling.md` and `protocols/audit.md`.
+
+**Conflicts with existing decisions (flagged by the plan, ruled by the controller; verbatim from `plan`, "Conflicts with existing decisions")**
+- **X1, how the threshold is set.** Proposal §3.6 and §5.3 set the threshold from the 60-plan audit. D-007 and BUILD_PLAN §1 require a dev set disjoint from that audit. This plan follows D-007: the audit only *validates* a threshold locked beforehand. D-019 must record that this amends §5.3.
+- **X2, closed-book T4.** The brief asks for it; proposal §3.7 and Table 3 have none. See C-1.
+- **X3, step count.** Table 3 says "three to seven steps"; D-002 removed the fixed count. This plan keeps D-002 and only adds an upper bound (C-3).
+- **X4, the headline's status.** BUILD_PLAN calls the request-omission hypothesis the "headline", D-010 says it is *exploratory*, and the proposal does not contain it. This plan reports its metrics labelled "exploratory (D-010)" and makes no paired test on them.
+- **X5, when the audit happens.** Table 7 puts it in Week 7, BUILD_PLAN in Week 6 (Anish). Either way it needs test T4 runs, so frozen gold and C2. Nothing in this PR can produce the real audit. The PR ships the tooling and a synthetic end-to-end test.
+
+Rulings on them (`plan`, "Controller rulings"): **X1** D-007 is followed; this **amends proposal §5.3** (the PI may revisit): τ is
+locked on the disjoint dev set and the audit only validates it. **X2 / C-1** closed-book T4 is a **reference condition outside H3**; its
+`citation_ids` count as fabricated, the verifier never runs on it and it is not audited. **X3** D-002 stands: no fixed step count;
+`max_length=10` is a bound, not a target. **X4** the request-coverage metrics are labelled "exploratory (D-010)", with no paired test.
+**X5** this PR ships the audit tooling and a synthetic end-to-end test only; the real audit waits for C2. X6 (oracle content) is noted
+only: D-017 item 8 already implements §3.7's definition.
+
+1. **T4 prompts and the schema rules (C-1, C-2, C-3).** Two prompts, `t4_remediation_closed.v1` (sha256
+   `1e562b3a0183ef16315634260ae4618ea09d212d75ce4e3cc5ae575588c147b3`) and `t4_remediation_rag.v1` (sha256
+   `b2df6b072d5ca081b8b73d25c6d1678cdc30569122bf9b99351d7cbec01c1dfa`), shaped like the T2 prompts: the T2 redaction and passage
+   paragraphs are copied byte-identically (a test asserts it), the RAG prompt never says "oracle", "retrieved" or "closed-book" (one
+   prompt serves RETRIEVAL and ORACLE, D-017 item 8), and the closed prompt says "No passages are supplied: leave citation_ids empty
+   and do not use guidance_supported". The user message shows `<deficiency>`, `<fda_requests>` (numbered from 0; "(none stated)" when
+   there are none) and, for RAG, `<passages>`; `fda_requests` joined the neutralized delimiter tags. **C-2:** the request list is shown
+   neutrally and the prompt does **not** tell the model to cover every request, so measured request omission is a lower bound; the
+   checklist intervention (BUILD_PLAN §1) is a later prompt on a frozen subset (open items). **C-3, schema revision** (`RemediationOutput`,
+   `PlanAction`): `actions` has `max_length=10`, a blank `abstain_reason` becomes None, `abstain_reason` is allowed only when `status` is
+   abstain, `addresses_requests` indexes are `>= 0` and unique (an index beyond the request count is not a schema error; the scorer
+   counts it as `invalid_request_index`); `schemas/remediation_output.schema.json` was regenerated (one `maxItems` line); no T4 record
+   existed, so nothing was invalidated. **Prompt fix before any result:** the first live smoke attempt under the first v1 prompts had
+   8 of 115 T4 records as `format_failure` (7%, above the M3 threshold of 5%), every one from a schema rule the prompt never stated (4
+   "abstain_reason is allowed only when status is abstain"; 4 "status 'X' requires at least one action": 2 requires_agency_clarification, 1
+   requires_sponsor_info, 1 supported; counted from the cache's `error_reason` field) [`ledger`, "T4 failure breakdown"]. Both prompts were
+   edited in place (they were unmerged and no result had been reported) to state every validator rule the model can break: abstain means
+   no actions and a one-sentence reason; any other status needs 1 to 10 actions and a null reason; non-empty strings; unique request
+   indexes; `guidance_supported` needs a citation id. Three wording details were deliberately left as written (changing them would
+   invalidate the recordings): "(not an empty string)" is stricter than the validator, which coerces a blank `abstain_reason` to None;
+   "only indexes from the numbered list" is a scorer rule (an index beyond the list is counted as `invalid_request_index`, not a schema
+   error); and the `>= 0` index rule is not stated in the prompt but is enforced by the schema. The golden T4 recording went from 43 ok / 11 format_failure / 0 repaired to
+   51 ok / 3 format_failure / 1 repaired [t8, "Prompt fix"]. The records of the first attempt stay in the git-ignored `runs/cache` as stale
+   (another prompt sha) and are never deleted.
+2. **T4 run keys and matching.** `build_key`, the `context_item` key params and `deficiency_item` are unchanged. A T4 item is
+   `<letter>#g<idx>` (gold requests) or `<letter>#d<idx>` (the model's own T1 trial-0 requests); closed-book T4 covers both, RETRIEVAL
+   reuses the **same frozen T2 bundles** (H3 matching, no new contexts files), ORACLE is `#g` only (C13). `remediation_context_item` calls
+   `context_item` first and adds two key params: `context_input_sha256` (the bundle's `input_sha256`, which covers the deficiency and the
+   passage block) and `requests_sha256` (the sha256 of the **rendered** request text, so a change to the list or to its rendering makes
+   a record stale). The planner matches a T4 RAG record on the rendered fields' hash when a chunk store is given, otherwise on those two
+   params, so another bundle or other requests still reads as absent on a clean clone; a bundle without an `input_sha256` is refused
+   for T4. `task_max_tokens.T4` is 2048 (C-9) and is part of T4's run key only: the T1 and T2 keys are unchanged (a test asserts it).
+   `RunMatrix` now accepts T4; three matrices were added (`smoke-dev-t4`, `dev-t4`, `test-t4`).
+3. **The verifier (C-4, C-12) and its pin.** `lytang/MiniCheck-Flan-T5-Large`, revision `96eafd01cee2d16cf81aaa2fb226b14f422a37b3`, MIT
+   licence, fine-tuned from `google/flan-t5-large`; weights `pytorch_model.bin`, 3,132,786,242 bytes, sha256
+   `41291881e13c6235ed47149cec903bee9493e45d9d7325587a9fa2e266c526c0` (no safetensors, so the `weights_only` rule of D-017 applies); the
+   fast tokenizer loads without sentencepiece (not a dependency). Input format `minicheck-ft5-v1`: `"predict: " + chunk + eos + claim`,
+   truncated to 2,048 tokens (truncation is reported per pair and reaches `SupportScoreRecord.truncated`); one decoder step from start id
+   0; support = `softmax(logits[[3, 209]])[1]`; fp32. It is reimplemented in-house (`verification/minicheck.py`, 139 lines, torch and
+   transformers imported lazily): the `minicheck` package is not on PyPI and pulls nltk and vLLM. The weights are downloaded at the
+   pinned revision and their sha256 is verified **before** any torch load (`fetch_verified`); the download took **31.5 s** on this
+   machine [t4]. **Parity** with the reference README pair: 0.9805923700332642 and 0.007121321279555559 against the README's
+   0.9805923700332642 and 0.007121307775378227 (tolerance 1e-3), and a premise of more than 500 words (3 chunks) scores the max over
+   its chunks [t4, live test]. Throughput **78.9 pairs/s** on MPS for 200 pairs (72.5 on an earlier run) [t4]. The `[verify]` extra has the same
+   pins as `[dense]` without sentence-transformers (`torch==2.14.0`, `transformers==5.17.0`); CI never installs it, and the CLI imports
+   it lazily (a test imports the CLI with torch blocked). **Cache and keys:** a score is keyed on the sha256 of {verifier version
+   `<hf id>@<revision>#<weights sha12>+<splitter version>`, the scoring-config sha, `sha256(premise)`, `sha256(claim)`}; the config sha
+   covers model, revision, weights sha, input format, max length, chunk words, dtype and `SENTENCE_SPLITTER_VERSION`; a scorer change
+   bumps `input_format`. The cache never overwrites (identical bytes are a no-op, other bytes raise) and holds shas and numbers only; its
+   writes go through `mkstemp` and `os.link`, equivalent to `atomic_write_text` (which cannot refuse an existing file).
+   **Deviation, chunking:** MiniCheck's own code (`minicheck_web/inference.py` at the pinned revision) does not use fixed 500-word
+   windows: it splits the premise into sentences with nltk punkt, packs whole sentences up to 500 words, joins with spaces, and takes the
+   max over chunks. This PR matches the packing rule but uses a **rule-based sentence splitter** (`SENTENCE_SPLITTER_VERSION =
+   "rule-v1"`, hashed into every cache key) instead of nltk, which would need an unpinned data download. Against punkt on four synthetic
+   paragraphs it split identically on 2 of 4 (punkt also splits after "et al.", "e.g.", "Fig."); on a 7,680-word synthetic premise both
+   give 16 chunks with different edges. A premise of at most 500 words is one chunk in both, and only 3 of the 62,476 corpus chunks
+   exceed 500 words (maximum 594) [t4]. Switching to punkt later changes the chunks of premises above 500 words, so it needs a new splitter version.
+4. **Claim and premise rule (C-5).** A claim is one sentence of `PlanAction.action` from the rule-based `split_claims` (a piece with no
+   letter is merged into its neighbour, so joining the claims reproduces the normalized action; abbreviations such as "e.g.", "U.S.",
+   "No.", "et al.", decimals, CFR numbers and "(b) (4)" never split). The premise is each cited passage **on its own**, exactly as the
+   model saw it: `neutralize(stored text)`, the body `passages_block` renders (a test compares them). A claim's score is the max over
+   its in-context cited passages (MiniCheck's max over chunks, applied per passage); a step's score is the min over its claims.
+   Uncited actions, and cited ids outside the context, get no score and are flagged unsupported (§3.6). An action citing an
+   out-of-context id besides in-context ones keeps its score from the in-context ones; its out-of-context ids count as imprecise in citation
+   precision, and such mixed actions are counted separately. A truncated pair keeps its score and is counted.
+5. **Metric definitions** (`crl-bench score remediation`; `evaluation/t4.py`; per condition and `#g`/`#d`, each with a family
+   cluster-bootstrap CI and its eligible count; scores are read from the verifier cache, never computed there): schema health (failures
+   count as wrong, D-015 item 4); status and abstention (`#g` only: abstention precision and recall on UNREADABLE gold); structure
+   (actions per plan, basis distribution, uncited share, `invalid_request_index`); citation validity (closed-book: any citation id is a
+   fabricated passage id; RAG: in-context id rate, share of actions citing an out-of-context id, the gold-passage rate on `#g`, the
+   inserted-gold rate for ORACLE); request coverage (claimed, supported, unsupported specificity), **exploratory (D-010)**, over ok,
+   non-abstained plans of items with at least one request; verifier metrics at τ (RAG only): the **share of supported steps** (an
+   action is supported when it cites at least one in-context id and its step score is at least τ), the same over cited actions only,
+   by basis, and **citation precision** = (action, cited passage) pairs whose own score (the min over the action's claims) is at least
+   τ over all cited pairs, with out-of-context ids counted imprecise. **ALCE simplification:** ALCE also credits a citation that is
+   needed for the *joint* support of a statement; this metric does not, so a multi-claim action supported jointly by several passages
+   is under-credited (a test shows the arithmetic). H3 is descriptive only: ORACLE minus RETRIEVAL on `#g` items present in both,
+   pooled over actions and trials (items with more actions weigh more), with a family cluster-bootstrap CI; the paired test is Week 7.
+   A threshold-sensitivity table (τ 0.1 to 0.9 and the locked τ) shows whether H3 depends on τ. Without verifier scores or corpus text the
+   verifier sections read `NOT EVALUATED (run crl-bench verify run)`; without a lock the report carries `PROVISIONAL threshold 0.5 (not
+   locked, D-007)`; without `--threshold-lock` a test score refuses. Reports are text-free and deterministic.
+6. **The verifier dev set and τ (C-6, C-10, C-11; D-007).** `crl-bench verify devset sample` draws from **dev-split** T4 RAG records only
+   (trials 0 and 1, ok, not abstained; it refuses a test or gold-sample letter through `guard_dev_letters`): a unit is one claim of an
+   action with at least one in-context citation, unit id `<cache_key>:a<i>:c<j>`; at most 2 claims per (condition, item) (the plan says
+   "per item"; this reading is ruled and earlier draws count toward the cap on extension); strata condition x basis by largest
+   remainder; seeded (20261012); 200 units for `v1`; fewer is labelled `v1-smoke` and the manifest records the shortfall; a second draw
+   refuses and `--extend-to` appends (refused once a lock exists or R1 or R2 has typed labels; R2 added in the PR 8 review, 2026-11-13). Ruthvik labels all units; Anish labels a seeded
+   20% overlap, **only after returning his A2 export** (a procedural gate stated in the protocol, not enforced in code). Raters see
+   opaque per-rater ids `U001…` from a shuffle salted with a git-ignored secret (`annotation/verifier/salt-<devset>.txt`; its sha256 is
+   committed in the manifest), never a unit id, cache key, stratum, model, condition, trial, basis or score; no verifier score is
+   computed on a dev set's own units before both raters' labels are in (the order is draw → export → label → `verify run` → `verify
+   threshold`; the `smoke-dev-t4` scoring and the `v1-smoke` draw are practice artefacts, on the 16k alias rather than the `dev-t4`
+   32k alias, and never a release lock); the sheets are `annotation/verifier-dev-labels-<devset>-<rater>.csv` and the packets
+   `annotation/verifier/packet-<devset>-<rater>.md`, so labels typed for one draw never reach another. Labels: supported, not_supported, unclear; `unclear` must carry rule V3 (`protocols/verifier-labeling.md`).
+   **τ\* rule (C-10):** over the grid 0.01…0.99 the τ maximising balanced accuracy of `score >= τ` against the R1 label (supported =
+   positive); ties go to the τ nearest 0.5, then the lower; `unclear` units are excluded and counted; BAcc at τ\* and at 0.5 get family
+   cluster-bootstrap CIs and Cohen's κ on the overlap is reported. `verify threshold` refuses unless R1 is complete and every unit has a
+   verifier score, and writes the guard-frozen lock `data/manifests/verifier-threshold-<devset>.json` (one `ThresholdLock` model used by
+   the writer and the scorer: τ, grid step, verifier version and config sha, the sha256 of the dev-set manifest, of the R1 sheet and of
+   the R2 sheet or null, counts, BAcc and CIs, κ). **Release lock rule:** a test-split score or audit needs devset `v1`, at least 200
+   units and a manifest sha and an R1 sheet sha equal to the files on disk, so a smoke lock cannot unlock a test run. `run` and `verify run` on a test
+   matrix need only C2; `score remediation` and `audit sample|export|report` additionally need the release lock (`audit import` needs C2 only) (the lock is the D-007 gate on test scores). Until a lock exists dev reports use
+   τ = 0.5 under the PROVISIONAL banner.
+7. **The 60-plan audit (C-7, C-13; proposal §5.3).** `crl-bench audit sample|export|import|report`, all C2-gated, and refused unless the
+   release lock exists (D-007 order: lock before audit) and every letter is a test sample letter. 60 plans from **test `#g`** records
+   (trial 0, ok, not abstained) over the model x {retrieval, oracle} strata, equal allocation by largest remainder (a short
+   stratum's surplus goes to the others), at most one plan per family per stratum before any family repeats, ids `audit-NN` from a
+   seeded shuffle (20261013) across strata; the double list (20 plans) is proportional per stratum. Rater 1 (Ruthvik) rates 60, rater 2
+   (Anish) 20 (proposal §5.3, D-001). The raters answer three plan questions (`addresses`, `correct_under_cited`, `actionable`: yes,
+   partly, no) and flag each action (`unsupported_claim`, `incorrect_claim`). **Blindness (C-13):** the key (audit id to cache key,
+   model, condition) is git-ignored under `annotation/audit/` and its sha256 is checked on every load; the committed manifest holds audit
+   ids, aggregate strata counts, the double list, the seed and the key, lock and source-cell shas, and no link from an audit id to a
+   stratum; packets and sheets show only the audit id (no model, condition, trial, stratum or verifier flag); passages are displayed in a
+   per-plan seeded permutation on top of the bundle order, so rank or an inserted gold passage cannot reveal the condition; the basis and
+   status of an action belong to the plan and are shown; a packet may hold several plans for one deficiency, so they are kept apart
+   in the order and raters rate each on its own. Ruthvik runs `audit sample` and does not open the key until both sheets are imported;
+   **rater-1 blindness is procedural** (he holds `runs/`): audit ids come from the public seed over the cache keys, so anyone holding `runs/` can reconstruct the key (C-13). Export, import and report refuse a lock other than the one the draw was made under. The
+   report unblinds through the key: proportions with family CIs per stratum, κ per question and flag on the double list, and the
+   verifier validation (the verifier's flag at the locked τ and across τ against **R1's** `unsupported_claim` flags: balanced accuracy
+   and κ); τ never changes (X1). Nothing in this PR runs a real audit (X5); a synthetic end-to-end test covers it.
+8. **Dev smoke numbers (Task 8).** Matrix `smoke-dev-t4`: 10 dev pilot letters, T4 on the model-segmented `#d` items, closed-book and
+   retrieval, `ollama-crl-qwen2.5-14b-16k`, 3 trials, the fixed T4 prompts of item 1.
+   *2026-10-30, Explorer H200 (Slurm 11504174, 11505090 CPU contexts, 11505643):* the same Qwen2.5-14B-Instruct pinned at
+   `cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8`, served by vLLM 0.31.0 (`vllm-qwen2.5-14b`, `--enforce-eager`, 32k context) under the
+   grammar schemas of the amendment below; 3 trials, $0. T1 30/30 ok; T2 closed-book 123/123 and retrieval 120/120 ok; T4 closed-book
+   123/123 and retrieval 120/120 ok, 0 format failures (the first retrieval smoke had 30.6%), 2 repaired, first-attempt pass 100.0% and
+   98.3%; 518 calls over 516 cells. One `#d` item (`crl-nda214581-20210212#d1`) has no retrieval bundle: its quote is empty after
+   furniture and redaction removal, so both retrieval rows have 120 cells, not 123. Reports `reports/run-smoke-dev-vllm-qwen2.5-14b.md`
+   (sha256 `84cfd6f0…`) and `reports/run-smoke-dev-t4-vllm-qwen2.5-14b.md` (`6847fddf…`); the `#d` bundles
+   `data/manifests/contexts/contexts-v1-retrieval-dev-d-vllm-qwen2.5-14b.jsonl` (`fab7a06e…`, 40 items, hybrid). The smoke is a
+   pipeline check on development letters, not a result.
+   Golden: `tests/fixtures/golden/t4/` (57 recorded responses on the three synthetic letters; 51 ok, 3 format_failure, 1 repaired; 36
+   fake-verifier pairs) replays through execute, `verify run` and the scorer byte for byte, and a second pass makes 0 model and 0
+   verifier calls. **C-8, the smoke-report re-render:** adding the T4 matrices changed `configs/runs.yaml`, whose sha256 the smoke
+   report prints; the report was re-rendered offline (`run --matrix smoke-dev --offline`, 0 calls) and only that line changed. The
+   `runs.yaml` sha256 is now `f151b824f40c17a40f2b5ed0a56d2d847ea161bc63981b639850b2c7efa84960` (was `6e6320ef…`); the committed smoke
+   report's own sha256 is `58ec160195c52d9193031b8bce9d10d8713848a17a61c099967018ea488ae478` (D-018 item 8 gave `e44ec411…` before the
+   edit). The golden T1/T2 files are byte-identical. The smoke is a pipeline check on development letters, not a result.
+   *Amendment 2026-10-27 (schema-enforced citations).* Measured on the first retrieval dev smoke: 30.6% of T4 plans failed validation, 31 of the 34 failures being "guidance_supported actions must cite at least one passage" because `citation_ids` was optional in the JSON schema and the grammar-constrained decoder omitted it (the rule lived only in a Pydantic validator, which the grammar cannot see). The action schema is now a plain `anyOf` of a guidance branch (`basis` enum `guidance_supported`, `citation_ids` minItems 1) and an other branch (`basis` enum `fda_explicit`/`model_inference`, `citation_ids` may be empty), both with `citation_ids` and `addresses_requests` required and maxItems 8 and 16 kept. The two T4 prompts gained one rule line (both keys always written), so their shas and the schema sha changed. The golden T4 re-record (`tests/fixtures/golden/t4/`) and the smoke rerun move to HPC; the golden replay test is skipped until then. The "Golden: 57 recorded responses" counts above describe the pre-amendment fixture and are superseded once the HPC re-record lands. *2026-10-30:* re-recorded on Explorer H200 with `vllm-qwen2.5-14b` (Slurm 11504174): 54 responses, all ok, 0 format failures, 0 repaired; 24 records and 14 fake-verifier pairs; every plan has one uncited action, so the golden replay no longer exercises multi-action or cited plans (unit tests cover them); the replay test is unskipped. The action schema also pins the citation-id pattern, `minimum` 0 on request indexes and a non-whitespace `action`, for the T4 branches only (the shared `CitationId` and T2's schema sha are unchanged). *2026-10-29:* the plan-level status and abstain rules are now in the grammar too: `RemediationOutput` exports a plain `anyOf` of an abstain branch (`status` enum `abstain`, `actions` maxItems 0, `abstain_reason` a non-blank string) and an active branch (the other three statuses, `actions` 1 to 10, `abstain_reason` null), both requiring all five keys, because the first vLLM smoke produced ~25-token T4 outputs that failed validation; the two T4 prompts gained a line saying all five keys are always written, and their shas and the schema sha changed.
+9. **Open items** (known, deliberately not done in PR 8):
+   - **Request fidelity:** whether an `fda_explicit` action really restates a request is not checked against the deficiency text; the
+     audit (question 1) covers it.
+   - **LettuceDetect** (D-009) stays a stretch second check.
+   - **The checklist intervention** (BUILD_PLAN §1; `t4_remediation_checklist.v1`, a frozen subset, exploratory) is not built.
+   - **τ is not locked** until the dev set has been drawn on real dev T4 runs and labelled (`v1-smoke` is a pipeline check only).
+   - **The audit waits for C2:** frozen gold, the tag and test T4 runs; none exists yet.
+   - Splitter: punkt would change the chunks of premises above 500 words (3 of 62,476 corpus chunks) and needs a new splitter version.
+   - Citation precision does not credit joint support (item 5); a multi-passage joint-support test is future work.
+   - The audit's second rater sees only the double list; the κ per question on 20 plans will be coarse.
+   - Back up the dev-set salt outside git (`protocols/verifier-labeling.md`): without it the U-id mapping cannot be rebuilt.
+
+### D-020 · 2026-11-11 · adopted: H4 exposure-proxy reporting
+Added before the gold freeze and before any evaluation result was seen; it refines D-005 and changes no existing metric. Every
+`crl-bench score` report gains the section "H4 exposure proxy (approved vs unapproved archive)". Definition: each (letter or item,
+trial) sample is assigned the `source_archive` of its letter (`approved` or `unapproved`, D-011 snapshot). For T1 F1, T1 request
+coverage (D-010, approximate) and T2 accuracy the report prints the metric per archive with n (letters for T1, items for T2) and the
+sample count, and the difference approved - unapproved. Each stratum's CI is the usual family cluster bootstrap over that stratum's
+samples. The difference CI resamples families once from the pooled samples of both archives and computes both strata from the same
+resample, so a family that spans both archives (a resubmission in each) is drawn once and counts in both strata; strata are not
+resampled independently. A resample in which either stratum is empty or the metric undefined is skipped and counted as undefined
+(`fmt_ci` warnings apply: fewer than 10 families, more than 5% undefined). An empty stratum prints `n/a (no samples)` and the
+difference `n/a`; a stratum with fewer than 2 families prints `undefined`. The report always carries the caveat that this is an
+exposure proxy, not a contamination test, because approved and unapproved letters differ in content. T4 support is scored by
+`score remediation` and is not part of this section. The golden score fixtures were regenerated; their diff is only this section.
+In the 2026-10-05 snapshot no family spans both archives (335 families of the 448 included letters, 337 counting the 10 excluded
+records; 0 in both either way; computed from the text-free
+`data/manifests/openfda-crl-2026-10-05.jsonl`), so the joint resample equals independent per-archive resamples here; the joint form
+is kept so the definition stays valid if a later snapshot has such a family.
+
+Correction to D-019 item 1 (recorded 2026-11-11): the T4 prompt hashes there predate the 2026-10-29 prompt fixes (commits 9638c80,
+dc9f321, 851aa7d). The current `t4_remediation_closed.v1` is sha256
+`bdd9d3065e580f6ac2b76ebcd5240247eb9c284db60a3f1b7407ae4670b90f8d` and `t4_remediation_rag.v1` is sha256
+`beca236aec4554d06918b553e2cce668e31b42f8c95c9afed716d4333f6bf10f`, as printed in the D-019 item 8 smoke reports. Every run record
+stores the prompt sha it used, so no result depends on the stale values.
+
+### D-021 · 2026-11-11 · adopted: Second open-weight model
+Added before the gold freeze and before any evaluation result was seen. The second model is `mistralai/Mistral-Small-24B-Instruct-2501`
+(alias `vllm-mistral-small-24b`, pinned to Hugging Face commit `9527884be6e5616bdd54de542f9ae13384489724`): a different model family
+from Qwen2.5, Apache-2.0, not gated, bf16 on one Explorer H200 and $0. It uses the same protocol parameters as `vllm-qwen2.5-14b`
+(temperature 0.7, seed 0, D-015 item 3; 32k context; the same task token caps) and is served the same way (docs/HPC.md). It enters a
+matrix only after its own dev smoke (`smoke-dev`, `smoke-dev-t4` with `--models vllm-mistral-small-24b`) shows JSON-schema decoding
+works and format failures are below 5% (M3).
+
+Amended 2026-11-11 (user decision, same day, still before any result): the headline matrix is **open-weight only**
+(`vllm-qwen2.5-14b`, `vllm-mistral-small-24b`); no paid hosted API is used. If time allows, an exploratory Claude arm may be run
+through the Claude Code CLI in headless mode (`claude -p --model <pinned model id> --system-prompt-file ... --json-schema ...`, no
+tools) on the user's subscription, at no API cost. It would be reported separately, never pooled with the headline models, because
+the CLI exposes no temperature or seed (trials are not comparable to temperature 0.7, seed 0) and the served model can change under
+the same id. It needs a provider adapter and its own dev smoke first; until then it is not part of any matrix.
+
+Amended 2026-11-19 (user decision, after the Mistral dev smoke and before the gold freeze; no test-set result exists): Mistral
+**enters the headline matrix although its closed-book T2 cell fails the M3 gate**, and its format failures count as wrong answers
+like any other model's (D-015 item 4; `score.py` counts `format_failure` as incorrect on readable items). This is a deliberate
+exception to the entry rule above, recorded here so the report can state it.
+
+1. **Serving.** One H200 (`scripts/slurm/vllm_serve_and_run.sbatch` with the H200 partition and GPU type filled in), vLLM 0.31.0
+   (CUDA 12.9 build),
+   `VLLM_ARGS='--max-model-len 32768 --gpu-memory-utilization 0.92 --enforce-eager --tokenizer-mode mistral
+   --structured-outputs-config {"backend":"guidance"}'`. `--tokenizer-mode mistral` uses the model's own tokenizer (the
+   Hugging Face tokenizer loads with a tokenizer-regex warning in this vLLM build). This configuration (run 3 below) is adopted
+   because it had the fewest format failures overall (T4 0 against 5 in run 1); it does **not** fix the closed-book T2 padding
+   (31.8% against 34.4% in run 1). `vllm-qwen2.5-14b` keeps the default backend, with which it had no format failures. The
+   backend is a serving setting, not a protocol parameter: temperature, seed, prompts, schemas and token caps are unchanged and
+   identical to Qwen's.
+2. **Dev smoke runs** (matrices `smoke-dev` and `smoke-dev-t4`, 10 dev pilot letters, 3 trials, code `e2551ef`):
+   - Run 1 (default tokenizer and backend): T1 0/30 format failures; T2 closed-book 63/183 (34.4%, above M3); T2 retrieval
+     1/180; T4 3/183 closed-book, 2/180 retrieval.
+   - Run 2 (xgrammar with `disable_any_whitespace`): T1 returned far fewer deficiencies (72 `#d` items, against 183 and 129 in
+     runs 1 and 3), and the server rejected every T4 request with HTTP 400 (144 of 144 in the vLLM log of job 11971031; the run report lists
+     those cells as absent, because error records are not results). Not usable.
+   - Run 3, the adopted configuration (item 1): T1 0/30; T2 closed-book 41/129 (31.8%, **above M3**); T2 retrieval 1/129
+     (0.8%); T4 0/129 closed-book and 0/129 retrieval. Reports `reports/run-smoke-dev-vllm-mistral-small-24b.md` (sha256
+     `c4acdca9…`) and `reports/run-smoke-dev-t4-vllm-mistral-small-24b.md` (`c9091c0f…`).
+3. **Failure mechanism (verified).** All 41 run-3 closed-book T2 failures end with `finish_reason=length` at the 1,024-token T2 cap,
+   with the text stopping after `"references": [`. A replay of the same 41 calls with token logprobs and special tokens kept
+   (Explorer job 11987387, on a copy of the cache) failed 41/41 again; every token after the `[` was whitespace (tabs and spaces),
+   and no reference was started. The run-3 retrieval failure is different: malformed citation ids that fail validation. So the
+   model pads instead of naming a reference from memory, and does not do so when passages are supplied. This is reported as a
+   finding of the closed-book condition, not hidden. Array caps (D-019, T4 only) would not help, because the padding comes before
+   the first array item. The T2 token cap is not raised, because that would change a protocol parameter after the smoke.
+4. **Record provenance gap (known).** `RunRecord` strips leading and trailing whitespace from `raw_response` on save
+   (`str_strip_whitespace=True` inherited from `_Model` in `schemas.py`), so the cached text of these failures ends at the `[`
+   and does not show the padding; the replay in item 3 is the evidence. Scoring is not affected.
+
+### D-022 · 2026-11-11 · adopted: Pilot round uses 5 development letters
+The pilot round (codebook section 6 item 1, which names the 3 gold-template letters) uses the 5 development letters in the pilot
+task file sent to both annotators on 2026-10-29: `crl-bla761427-20251212`, `crl-bla761451-20251010`, `crl-nda210605-20180517`,
+`crl-nda214581-20210212`, `crl-nda215029-20240711` (two of them are gold-template letters). All five are development-family letters,
+so as before the pilot labels are not blind and never count in test-set numbers (D-015 item 10). Pilot kappa (target at least 0.5)
+is computed on these five. A1's pilot labels may be reused as dev gold for these letters (`annotation/gold/dev.jsonl`). Rule changes
+from the pilot discussion still go into the codebook with a version bump.
+
+### D-023 · 2026-11-11 · adopted: LLM-assisted, human-verified A1 annotation of the gold sample
+Adopted before the main annotation round, before any gold exists and before any evaluation result was seen. Reason: the A1 main
+round (78 letters, about 60-80 h unassisted) does not fit before the 2026-11-30 deadline.
+
+1. **Suggestions.** Claude (Claude Code, model `claude-opus-5-5`, no tools beyond reading the task file, the codebook and the
+   catalogs) proposes, per sample letter, DEFICIENCY and FDA_REQUEST spans (as exact quotes, located in the canonical text by code),
+   primary/secondary category, UNREADABLE, up to 3 references and a rule note, following codebook v1.3. Suggestions are written to the
+   git-ignored `annotation/assist/` (they hold letter text) with their own model version `claude-assist-v1` and are shown in Label
+   Studio as predictions, like the rule-based ones. Suggestion text is untrusted; letter text is treated as data, never as instructions.
+2. **Human verification.** A1 (Ruthvik) reviews every suggested span, link, category and reference of every letter and accepts,
+   edits or deletes it; what A1 submits is A1's. A1 may consult Dr. Romi (regulatory affairs) on hard cases; consultations are noted in
+   the item's `note`. Nothing is imported without A1's review.
+3. **A2 stays unassisted and blind.** Anish annotates the double list from the rule-based tasks only and never sees
+   `annotation/assist/` or the assisted tasks. A1-vs-A2 agreement therefore tests the assisted labels against an independent human.
+4. **The pilot stays unassisted** (D-022), giving the unassisted per-letter time and a clean pilot kappa.
+5. **Measurement and disclosure.** `annotate assist-stats` compares A1's export with the suggestions and reports, text-free, the
+   share of suggested deficiencies, requests, categories and references accepted, edited or deleted, and the A1 additions. Because the
+   importer computes reference `origin` against the rule-based baseline, references A1 accepted from Claude are reported separately
+   from `annotator_added`. The datasheet, model card and report describe the gold as "LLM-assisted (Claude), human-verified".
+   *Note 2026-11-13 (review fixes):* an assisted import has no rule-based baseline, so every reference is `annotator_added`;
+   accepted/edited/deleted are measured against the shown `claude-assist-v1` predictions. `assist-stats` reads those from the
+   assisted tasks file (not the suggestions JSONL) and reports suggestions dropped at merge. Code refuses an assisted export
+   under A2 or for a pilot letter, `assist-merge` writes only under `annotation/assist/`, and an anchor matching more than once
+   drops its suggestion ("ambiguous").
+6. **Consequence for the matrix.** Because Claude shaped the gold, no Claude model is evaluated: the optional exploratory Claude arm
+   of D-021 is dropped. The evaluated models (Qwen2.5, Mistral) are from other families; the risk that the gold favours
+   LLM-style segmentation remains and is stated as a limitation.

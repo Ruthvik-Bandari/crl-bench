@@ -352,16 +352,26 @@ def bundle_queries(
 
 
 def plan_bundle_args(
-    loaded: LoadedContexts, versions: Mapping[str, str], t1_sha: str
+    loaded: LoadedContexts,
+    versions: Mapping[str, str],
+    t1_sha: str,
+    chunk_store: ChunkStore | None = None,
 ) -> dict[str, Any]:
-    """The bundle arguments of ``plan_matrix`` (hashes, params, query shas) for these contexts."""
+    """The bundle arguments of ``plan_matrix`` (hashes, params, query shas) for these contexts.
+    With a chunk store the bundles themselves go along, so T4 RAG cells hash their rendered
+    input (without one they match through params, which needs no corpus text)."""
     usable = usable_bundles(loaded, versions, t1_sha)
-    return {
+    out: dict[str, Any] = {
         "bundles": bundle_shas(usable),
         "bundle_params": bundle_params(loaded, versions, t1_sha),
         "bundle_queries": bundle_queries(usable),
         "bundle_skips": bundle_skips(loaded, versions, t1_sha),
     }
+    if chunk_store is not None:
+        out["chunk_store"] = chunk_store
+        out["bundle_objects"] = usable
+        out["bundle_views"] = usable_views(loaded, versions, t1_sha)
+    return out
 
 
 def usable_views(

@@ -26,7 +26,7 @@ from crl_bench.runs.matrix import (
     plan_matrix,
     resolve_letters,
 )
-from crl_bench.runs.report import _records_of as records_of
+from crl_bench.runs.report import records_of
 from crl_bench.runs.runner import build_key
 from crl_bench.runs.store import RunStore
 from crl_bench.schemas import (
@@ -77,9 +77,19 @@ def test_committed_matrices_load_and_hash_the_file() -> None:
         load_matrix(path, "nope")
 
 
-def test_rejects_t4() -> None:
-    with pytest.raises(ValidationError, match="no T4 prompt, gold or verifier: PR 7 scope, D-018"):
-        RunMatrix.model_validate(_spec(tasks=["T1", "T4"]))
+def test_t4_matrix_validates_and_oracle_on_model_inputs_is_refused() -> None:
+    m = RunMatrix.model_validate(
+        _spec(tasks=["T1", "T2", "T4"], conditions=["closed_book", "retrieval"], corpus="v1")
+    )
+    assert "T4" in m.tasks
+    assert (m.prompts.T4_closed, m.prompts.T4_rag) == (
+        "t4_remediation_closed.v1",
+        "t4_remediation_rag.v1",
+    )
+    with pytest.raises(ValidationError, match="oracle runs on gold inputs only"):
+        RunMatrix.model_validate(
+            _spec(tasks=["T4"], conditions=["oracle"], corpus="v1", t23_inputs=["model"])
+        )
 
 
 def test_rejects_test_with_pilot_gold_or_all() -> None:
@@ -598,6 +608,93 @@ def test_t1_trial0_tie_break_is_the_smallest_cache_key_in_any_order(tmp_path: Pa
     assert picked[0] == min(r.cache_key for r in ResponseCache(tmp_path / "0").iter_records())
 
 
+def test_test_t4_matrix_is_refused_by_the_cli_gate(tmp_path: Path) -> None:
+    man = _manifests(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "test-t4", "--dry-run", "--manifest-dir", str(man),
+         "--export", EXPORT, "--runs-dir", str(tmp_path / "runs")],
+    )  # fmt: skip
+    assert result.exit_code != 0
+    assert "refused" in result.output
+
+
+def test_t4_matrices_load_and_smoke_dry_run_has_no_cells_and_builds_no_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import crl_bench.cli as cli_mod
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("a provider was constructed in a dry run")
+
+    monkeypatch.setattr(cli_mod, "OpenAICompatibleProvider", boom)
+    path = REPO / "configs" / "runs.yaml"
+    for name in ("smoke-dev-t4", "dev-t4", "test-t4"):
+        m, _ = load_matrix(path, name)
+        assert m.tasks == ["T4"]
+        assert (m.prompts.T4_closed, m.prompts.T4_rag) == (
+            "t4_remediation_closed.v1",
+            "t4_remediation_rag.v1",
+        )
+    result = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "smoke-dev-t4", "--dry-run", "--export", EXPORT,
+         "--manifest-dir", str(_manifests(tmp_path)), "--runs-dir", str(tmp_path / "runs")],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "pending #d: " in result.output
+    assert "absent" not in result.output  # no T4 cell exists before T1 trial 0 is cached
+    assert "billing" in result.output
+    assert "T4 #d cells await T1 trial 0" in result.output
+    assert "run `crl-bench run --matrix smoke-dev` first" in result.output
+
+
+def test_pending_d_bound_prices_each_task_at_its_own_budget(tmp_path: Path) -> None:
+    cfg = ModelConfig(
+        name="m", provider="openai_compatible", base_url="http://localhost:1/v1", model="m",
+        price_in_per_mtok=1.0, price_out_per_mtok=2.0, context_window=8192,
+        task_max_tokens={"T2": 1024, "T4": 2048},
+    )  # fmt: skip
+    m = RunMatrix.model_validate(_spec(tasks=["T2", "T4"]))
+    plan = _plan(m, ResponseCache(tmp_path))
+    lines = matrix_mod.dry_run_lines(m, plan, {"m": cfg}, {"m": VERSION})
+    per = 2 * 25 * 3 * 1 * 2  # letters x deficiencies x trials x conditions x calls per cell
+    want = sum(
+        matrix_mod.cost_upper_bound(cfg, t, per) or 0.0
+        for t in (Task.T2_CLASSIFICATION, Task.T4_REMEDIATION)
+    )
+    assert any(
+        f"pending #d T2+T4 upper bound: {2 * per} calls, {want:.2f} USD" in ln for ln in lines
+    )
+
+
+def test_t4_cells_per_condition_oracle_gold_only(tmp_path: Path) -> None:
+    m = RunMatrix.model_validate(
+        _spec(
+            tasks=["T4"],
+            t23_inputs=["gold", "model"],
+            letters="gold",
+            dev_gold="g.jsonl",
+            conditions=["closed_book", "oracle"],
+            corpus="v1",
+            trials=3,
+        )
+    )
+    cache = ResponseCache(tmp_path)
+    _put(cache, Task.T1_EXTRACTION, "D1", 0, T1, raw=T1_RAW)
+    plan = _plan(
+        m, cache, golds=[_gold("D1", "q")],
+        bundles={("m", Condition.ORACLE): {"D1#g1": SHA}},
+    )  # fmt: skip
+    t4 = [c for c in plan.cells if c.task is Task.T4_REMEDIATION]
+    assert {(c.condition, c.inputs) for c in t4} == {
+        (Condition.CLOSED_BOOK, "g"),
+        (Condition.CLOSED_BOOK, "d"),
+        (Condition.ORACLE, "g"),
+    }
+    assert len({(c.item_id, c.condition, c.trial) for c in t4}) == len(t4)
+
+
 def test_duplicate_model_aliases_are_rejected() -> None:
     with pytest.raises(ValidationError, match=r"duplicate model aliases: .*'m'"):
         RunMatrix.model_validate(_spec(models=["m", "m"]))
@@ -642,3 +739,51 @@ def test_test_run_checks_the_ignore_rule_before_any_call(tmp_path: Path) -> None
         )  # fmt: skip
     assert calls == [runs / "cache"]  # refused at the first path
     assert not runs.exists()
+
+
+def _contexts(tmp_path: Path, *extra: str) -> Any:
+    tmp_path.mkdir(exist_ok=True)
+    return CliRunner().invoke(
+        app,
+        ["retrieval", "contexts", "--matrix", "smoke-dev", "--condition", "retrieval",
+         "--manifest-dir", str(_manifests(tmp_path)), "--export", EXPORT,
+         "--runs-dir", str(tmp_path / "runs"), "--corpus-dir", str(tmp_path / "corpus"), *extra],
+    )  # fmt: skip
+
+
+def test_contexts_model_outside_the_matrix_is_refused_without_models(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--model", "vllm-qwen2.5-14b")
+    assert res.exit_code == 1
+    assert "are not in matrix 'smoke-dev'" in res.output
+
+
+def test_contexts_models_override_admits_another_alias(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--models", "vllm-qwen2.5-14b", "--model", "vllm-qwen2.5-14b")
+    assert res.exit_code == 1
+    assert "not in matrix" not in res.output
+    assert "corpus v1: manifests or local text missing" in res.output  # past the model check
+
+
+def test_contexts_models_override_refuses_duplicates_and_unknown_aliases(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--models", "vllm-qwen2.5-14b,vllm-qwen2.5-14b")
+    assert res.exit_code == 1
+    assert "more than once" in res.output
+    res = _contexts(tmp_path / "unknown", "--models", "no-such-alias")
+    assert res.exit_code == 1
+    assert "unknown model aliases ['no-such-alias']" in res.output
+
+
+def test_an_empty_models_override_is_refused_by_contexts_and_run(tmp_path: Path) -> None:
+    res = _contexts(tmp_path, "--models", " , ")
+    assert res.exit_code == 1
+    assert "lists no model alias" in res.output
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    res = CliRunner().invoke(
+        app,
+        ["run", "--matrix", "smoke-dev", "--dry-run", "--models", " , ",
+         "--manifest-dir", str(_manifests(run_dir)), "--export", EXPORT,
+         "--runs-dir", str(run_dir / "runs")],
+    )  # fmt: skip
+    assert res.exit_code == 1
+    assert "lists no model alias" in res.output

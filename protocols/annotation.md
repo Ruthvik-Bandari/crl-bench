@@ -2,11 +2,12 @@
 
 Codebook v1.3.
 
-> **D-024 (2026-11-18) changes the procedure.** The test labels are now AI-assisted silver (the `claude-assist-v1` suggestions),
-> checked by two non-experts on a seeded sample of 10 letters; there is no expert or full human gold, no full double
-> annotation and no adjudication, and the M1/M2 kappa milestones are dropped. The codebook rules below still define every field
-> (the suggestions and the reviewers follow them). Sections on the double list, adjudication and kappa describe the unused
-> human-gold route. See `protocols/decisions.md` D-024 and `annotation/README.md` section 7.
+> **D-024 and D-024a (2026-11-18) change the procedure.** The test labels are now AI-only silver (the `claude-assist-v1`
+> suggestions after an AI-only review), with no human validation. D-024 planned a check by two non-experts on a seeded sample
+> of 10 letters; D-024a dropped it. There is no expert or full human gold, no full double annotation and no adjudication, and
+> the M1/M2 kappa milestones are dropped. The codebook rules below still define every field (the AI labeler and the AI
+> reviewers follow them). Sections on the double list, adjudication and kappa describe the unused human-gold route. See
+> `protocols/decisions.md` D-024 and D-024a and `annotation/README.md` sections 7 and 7a.
 
 <!-- Blocks between VERBATIM markers are hand-copied from <file>:<anchor>; to update, copy the
 source text, prefix each line with '> ', and run `pytest tests/unit/test_codebook.py`

@@ -105,8 +105,8 @@ git-ignored (`annotation/exports/`); do not commit them.
 
 ## 6. Main round → agreement → adjudication → freeze → score
 
-> D-024 (2026-11-18) changes the procedure for the test labels: they are AI-assisted silver, checked by non-experts on a seeded
-> sample. Section 7 is the route in use. This section is the human-gold route, kept working but not used.
+> D-024 and D-024a (2026-11-18) change the procedure for the test labels: they are AI-only silver with no human validation.
+> Section 7a is the route in use. This section is the human-gold route, kept working but not used.
 
 Every command below was run end to end in a scratch clone on synthetic Label Studio exports.
 Paths under `annotation/tasks/`, `annotation/exports/`, `annotation/gold/` and
@@ -244,9 +244,10 @@ unfrozen dev gold file (`--dev-gold`); a test score needs the frozen gold and it
 ## 7. Silver labels and the human check (D-024)
 
 No expert is available and neither annotator has regulatory knowledge, so the final labels of the 78 sample letters are the
-`claude-assist-v1` suggestions as merged (D-023), called **AI-assisted silver, not expert gold**. Two non-experts check 10 of them;
-the check measures quality and changes no label. Paths under `annotation/gold/` and `annotation/assist/` are git-ignored.
-Ruthvik runs every command; Anish only does step 5.
+`claude-assist-v1` suggestions as merged (D-023), called **AI-assisted silver, not expert gold**. D-024 planned for two
+non-experts to check 10 of them; **D-024a dropped that check (section 7a), so steps 3 to 6 below never ran.** Since the review
+of PR #12 the importer refuses every assisted A2 export, so step 6 can no longer import an A2 check. Paths under
+`annotation/gold/` and `annotation/assist/` are git-ignored.
 
 ```bash
 # 1. Silver file from the assisted tasks (validates spans against the canonical letters, resolves references,
@@ -267,7 +268,7 @@ cp annotation/assist/check-A1.json annotation/assist/check-A2.json
    JSON-MIN). Anish returns his export; neither opens the other's labels before submitting.
 
 ```bash
-# 6. Import both exports (an assisted export is accepted as A2 only for the check letters).
+# 6. Import both exports. (Dropped by D-024a: the importer now refuses an assisted A2 export for every letter.)
 uv run crl-bench annotate import annotation/exports/ls-check-A1.json --annotator-alias A1 --out annotation/gold/check-A1.jsonl
 uv run crl-bench annotate import annotation/exports/ls-check-A2.json --annotator-alias A2 --out annotation/gold/check-A2.jsonl
 # 7. The text-free measurement report (commit it).

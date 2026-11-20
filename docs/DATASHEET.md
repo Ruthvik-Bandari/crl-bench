@@ -120,13 +120,13 @@ needs the same Tesseract, traineddata, PDFium and OS; these are recorded in the 
 its sub-items. Fields: exact deficiency span, linked FDA-request spans, an UNREADABLE flag, a
 primary category (one of 11), an optional secondary category, up to 3 references, a note.
 
-**Label provenance (D-024).** The test labels are **AI-assisted silver labels, checked by non-experts on a seeded sample
-(D-024)**. They are the `claude-assist-v1` suggestions (Claude, following codebook v1.3) exactly as merged, not human or expert
-gold: neither annotator has regulatory expertise and no expert was available before the deadline. Two non-experts (A1 and A2)
-independently reviewed the AI suggestions on a seeded sample of 10 of the 78 letters; their reviews measure silver quality
-(`reports/silver-check.md`) and changed no label. Frozen meta: `label_source: "ai_assisted_silver"`. The Annotators table and the
-process, agreement and adjudication paragraphs below describe the superseded D-001/D-016 plan; full double annotation, kappa
-milestones and adjudication were dropped.
+**Label provenance (D-024, amended by D-024a).** The test labels are **AI-only silver labels with no human validation**.
+They started as the `claude-assist-v1` suggestions (Claude, following codebook v1.3), not human or expert gold: neither
+annotator has regulatory expertise and no expert was available before the deadline. D-024 planned a check in which two
+non-experts (A1 and A2) would review the suggestions on a seeded sample of 10 of the 78 letters. **That check never took place:
+D-024a dropped it, and no human reviewed any label.** `reports/silver-check.md` reports AI-to-AI agreement, not validation. The
+Annotators table and the process, agreement and adjudication paragraphs below describe the superseded D-001/D-016 plan; full
+double annotation, kappa milestones and adjudication were dropped.
 
 **Amendment (D-024a, 2026-11-18): the labels are AI-only.** The human check on 10 letters was dropped. **AI-only labels: no human
 validation (D-024 amendment).** Four independent AI reviewer agents each reviewed a quarter of the 78 letters against the codebook
@@ -135,6 +135,17 @@ accepted corrections produced the final silver. Two fresh AI agents re-annotated
 `reports/silver-check.md` reports AI-to-AI agreement, not accuracy. The reviewers and annotators are the same model family as
 the labeler, so their errors are correlated and agreement overstates accuracy. The evaluated models (Qwen2.5-14B,
 Mistral-Small-24B) are not Claude. Frozen meta: `label_source: "ai_only_silver"`.
+
+**Limits of the AI check (review of PR #12, 2026-11-19).** The blind check is not independent of the AI review: 7 of the 10
+check letters had already been corrected by review agents of the same model family. The blind annotators (AI1, AI2) were the
+same model family as the labeler (Claude Opus), followed the same codebook and output format as `claude-assist-v1`, and were
+given conventions taken from the first labeling pass, so a shared prior most likely explains silver's precision of 1.000 and
+category agreement of 1.000 against both. AI1 and AI2 agree with each other (deficiency F1 0.973) more than either agrees with
+silver (silver's recall 0.842 and 0.889), and they found 3 and 2 deficiencies that silver lacks, which points to a systematic
+recall gap in silver rather than noise. The review log's rule column includes ids that are not codebook rule ids
+(`anchor-only`, `format` and section-based ids such as `S2-request`), and the adjudicator accepted 47 of 54 proposals (0.870);
+neither can be audited without a human spot check. Silver may favour LLM-style segmentation, which could favour some evaluated
+models over others. Every score against these labels is agreement with AI-only silver labels, not accuracy.
 
 **Annotators.**
 

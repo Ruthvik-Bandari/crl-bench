@@ -1392,3 +1392,28 @@ the items below; D-024 otherwise stands.
    baseline and T4 report headers read `Labels: AI-only silver (D-024 amendment), no human validation`. With human check files
    (A1/A2) the meta stays `ai_assisted_silver`.
 5. **Anish.** He no longer annotates. He still must not see model outputs before the freeze, for blind PR review.
+
+**Amended 2026-11-19** (review of PR #12, before the gold freeze; no test-set result exists):
+
+1. **Label lines.** `labels_line` never calls AI labels human. A frozen meta decides first; without one, gold made only of A1/A2
+   rows reads as human gold, gold made only of SILVER/AI1/AI2 rows reads `Labels: AI-only silver (D-024 amendment), no human
+   validation`, and a mix of human and AI annotators is refused. This replaces D-024 item 4's "silver label line" for an
+   unfrozen SILVER dev file. The T4 and `retrieval eval` headers now read the frozen meta as well, every AI-only line carries
+   the disclosure, and the disclosure gains the sentence "Every metric computed against these labels is agreement with AI-only
+   silver labels, not accuracy."
+2. **Importer.** The D-024 item 6 exception is removed: an assisted export is refused as A2 for every letter, as before D-024.
+   One check letter is also on the gold sample's double-annotation list, so the exception let an assisted A2 import enter a
+   human-gold freeze as a blind double annotation. The D-024 human-check route (`annotation/README.md`
+   section 7, steps 3 to 6) therefore cannot be fed; its freeze code path and tests stay.
+3. **Review log.** `annotate silver-review-report` accepts only closed sets: letter ids of the gold-sample manifest, the action
+   and rule ids the real log uses, and a deficiency number or `letter`. Anything else is refused, not printed.
+4. **Limitations the report must state.** (a) The blind check is not independent of the AI review: 7 of the 10 check letters
+   had accepted review corrections. (b) R1 and R2 (AI1, AI2) were the same model family as the labeler (Claude Opus), followed
+   the same codebook (`protocols/annotation.md`) and output format as `claude-assist-v1`, and were given conventions taken from
+   the first labeling pass, so silver's precision of 1.000 and category agreement of 1.000 most likely reflect a shared prior.
+   (c) AI1 and AI2 agree with each other (deficiency F1 0.973) more than either agrees with silver (silver's recall 0.842 and
+   0.889), and they found 3 and 2 deficiencies that silver lacks: a likely systematic recall gap in silver. (d) The review log's
+   rule column includes ids that are not codebook rule ids (`anchor-only`, `format`, section-based ids), and the adjudicator
+   accepted 47 of 54 proposals (0.870); neither can be audited without a human spot check. (e) Headline numbers are agreement
+   with AI-only silver, never accuracy; silver may favour LLM-style segmentation, which could favour some evaluated models over
+   others.

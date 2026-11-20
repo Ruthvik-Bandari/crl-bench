@@ -34,6 +34,7 @@ annotation/tasks
 annotation/exports
 annotation/gold
 annotation/adjudication
+annotation/assist
 annotation/verifier
 annotation/audit
 

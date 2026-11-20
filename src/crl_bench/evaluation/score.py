@@ -48,6 +48,19 @@ predicted rows (only CFR sections and ICH codes beyond the family range can be v
 Hit@k does not de-duplicate: a citation repeated across reference strings takes a rank for every
 occurrence. Closed-book ``citation_ids`` are fabricated passage ids and are counted separately.
 
+Retrieval conditions (C7). ``--condition retrieval|oracle --contexts <file>`` scores the ``#g``
+items that have a frozen bundle. T1 is always scored under CLOSED_BOOK (the T1 call has no
+context). A T2+T3 record counts only when its input hash is the bundle's ``input_sha256`` and its
+params ``corpus_version``, ``retrieval_config_sha256`` and ``index_view_version`` equal the contexts
+meta's; any other record is stale and counted. Citation metrics, each a sample-level rate with a
+cluster-bootstrap CI and its number of eligible samples: the in-context id rate (cited ids that
+are in the item's passages, over samples that cite at least one id); the share of those samples
+citing an out-of-context id (the id count is reported too); the gold-passage citation rate (over
+samples whose context holds a gold passage: the share citing at least one; a chunk is gold when
+its document's targets match a gold target, chunk to document through the committed docs
+manifest); and, for ORACLE, the rate at which an inserted gold passage is cited (over samples
+with an inserted passage). Support of a citation is not judged (deferred to the verifier, C7).
+
 RQ4. Records are grouped by RunKey minus (trial_id, seed). The trial set is every trial id in
 ``--trials N`` (0..N-1), else the distinct ids present. A group is complete when every trial in
 the set has a non-error record (``missing_runs`` decides); only complete groups are scored and the
@@ -78,6 +91,7 @@ from pydantic import ValidationError
 
 from crl_bench.annotation.freeze import load_gold
 from crl_bench.annotation.tasks import committed_text_hashes, load_canonical
+from crl_bench.corpus.build import corpus_paths
 from crl_bench.evaluation.agreement import (
     N_RESAMPLES,
     BootstrapCI,
@@ -86,23 +100,30 @@ from crl_bench.evaluation.agreement import (
     fmt_metric,
 )
 from crl_bench.evaluation.t1 import T1Match, t1_match
+from crl_bench.hashing import sha256_text
 from crl_bench.pilot_refs import resolve_reference_string, shown_status
 from crl_bench.pilot_scored import paragraph_not_checked
 from crl_bench.prompts import load_prompt
 from crl_bench.references.resolve import Catalogs, load_catalogs
+from crl_bench.retrieval.base import ChunkStore
 from crl_bench.runs.cache import ResponseCache
 from crl_bench.runs.missing import ExpectedRun, MissingRun, missing_runs
 from crl_bench.schemas import (
     Category,
     ClassificationMappingOutput,
     Condition,
+    ContextBundle,
+    ContextsMeta,
+    CorpusDoc,
     ExtractionOutput,
     GoldDeficiency,
     GoldLetter,
+    GoldReference,
     LetterRecord,
     ResolvedReference,
     RunKey,
     RunRecord,
+    SourceArchive,
     Task,
 )
 
@@ -122,8 +143,20 @@ H1_CAVEAT: Final = (
 )
 
 
+T23_CLOSED_PROMPT: Final = "t2t3_classify_map_closed.v1"
+T23_RAG_PROMPT: Final = "t2t3_classify_map_rag.v1"  # the retrieval and oracle conditions
+
+
 class ScoreError(ValueError):
     """Scoring refused: stale anchor, mixed run parameters, ambiguous model version."""
+
+
+class DocsManifestMismatchError(ScoreError):
+    """A bundle names a passage whose document is not in the committed docs manifest."""
+
+
+class BundleGoldMismatchError(ScoreError):
+    """An ORACLE bundle's gold flags disagree with the gold the scorer computes."""
 
 
 # --- anchor and gold items -----------------------------------------------------------------
@@ -237,8 +270,12 @@ def select_current(
     condition: Condition,
     prompt_sha256: str,
     item_ids: set[str],
+    params: Mapping[str, str] | None = None,
 ) -> tuple[list[RunRecord], int]:
     """``select_records`` over only the records that match an expected run, plus the stale count.
+
+    ``params`` (retrieval conditions) are key params every kept record must carry with exactly
+    these values (corpus version, config sha, index view version).
 
     ``inputs`` maps item_id to the input_sha256 the current gold produces. A record of this
     task, model, prompt and items whose input differs (cached against an older gold) or whose
@@ -258,6 +295,7 @@ def select_current(
         for r in mine
         if inputs.get(r.key.item_id) == r.key.input_sha256
         and (trials is None or r.key.trial_id in trials)
+        and all(r.key.params.get(k) == v for k, v in (params or {}).items())
     ]
     chosen = select_records(
         keep,
@@ -527,10 +565,10 @@ def aurc(samples: Sequence[T2Sample]) -> float | None:
 
 # --- T3 ------------------------------------------------------------------------------------
 
-_ICH = re.compile(r"^([EQSM]\d+[A-Z]?)(\(R\d+\))?$")
+ICH_TARGET = re.compile(r"^([EQSM]\d+[A-Z]?)(\(R\d+\))?$")
 
 
-def _split_cfr(target: str) -> tuple[str, str | None] | None:
+def split_cfr(target: str) -> tuple[str, str | None] | None:
     if not target.startswith("21 CFR "):
         return None
     part, _, sec = target[len("21 CFR ") :].partition(".")
@@ -539,12 +577,12 @@ def _split_cfr(target: str) -> tuple[str, str | None] | None:
 
 def targets_match(pred: str, gold: str) -> bool:
     """Document-level match of one predicted and one gold target (see the module docstring)."""
-    pc, gc = _split_cfr(pred), _split_cfr(gold)
+    pc, gc = split_cfr(pred), split_cfr(gold)
     if pc is not None or gc is not None:
         if pc is None or gc is None or pc[0] != gc[0]:
             return False
         return gc[1] is None or pc[1] == gc[1]  # gold part: any section of it; else exact section
-    pi, gi = _ICH.match(pred), _ICH.match(gold)
+    pi, gi = ICH_TARGET.match(pred), ICH_TARGET.match(gold)
     if pi is not None or gi is not None:
         if pi is None or gi is None or pi[1] != gi[1]:
             return False
@@ -553,7 +591,7 @@ def targets_match(pred: str, gold: str) -> bool:
 
 
 def _cfr_sections(targets: Sequence[str] | frozenset[str]) -> frozenset[str]:
-    return frozenset(c[1] for t in targets if (c := _split_cfr(t)) is not None and c[1])
+    return frozenset(c[1] for t in targets if (c := split_cfr(t)) is not None and c[1])
 
 
 def offered_targets(found: Sequence[ResolvedReference]) -> tuple[str, ...]:
@@ -590,6 +628,28 @@ class T3Sample:
     n_fabricated_ids: int
 
 
+STATUTE_PREFIXES: Final = ("FD&C Act", "PHS Act")  # statutes are not in the retrieval corpus
+
+
+def counted_gold_references(d: GoldDeficiency) -> list[tuple[GoldReference, list[str]]]:
+    """The gold references that count for retrieval: status resolved or ambiguous (D-016 item 5),
+    each with its corpus targets (statutes dropped); a reference with none is left out."""
+    out: list[tuple[GoldReference, list[str]]] = []
+    for r in d.references:
+        if r.status.value in ("resolved", "ambiguous"):
+            targets = [t for t in r.targets if not t.startswith(STATUTE_PREFIXES)]
+            if targets:
+                out.append((r, targets))
+    return out
+
+
+def corpus_gold_targets(d: GoldDeficiency) -> frozenset[str]:
+    """The gold targets a corpus document can match: those of the counted references (resolved
+    or ambiguous), statutes dropped. The one definition behind the ORACLE gold-flag check, the
+    gold-passage citation rate and the contexts' ``ordered_gold_targets``."""
+    return frozenset(t for _, targets in counted_gold_references(d) for t in targets)
+
+
 def gold_targets(d: GoldDeficiency, *, chosen_only: bool = False) -> frozenset[str]:
     return frozenset(
         t
@@ -600,13 +660,19 @@ def gold_targets(d: GoldDeficiency, *, chosen_only: bool = False) -> frozenset[s
     )
 
 
-def t3_sample(
-    item: GoldItem,
-    trial: int,
-    out: ClassificationMappingOutput | None,
-    letter_date: date | None,
-    catalogs: Catalogs,
-) -> T3Sample:
+@dataclass(frozen=True)
+class ResolvedRefs:
+    offers: tuple[tuple[str, ...], ...]  # per predicted reference string: its citations
+    rows: tuple[RefRowLite, ...]
+    n_refs: int
+    n_fabricated_refs: int  # references with a non-empty citation_ids
+    n_fabricated_ids: int
+
+
+def reference_rows_for(
+    out: ClassificationMappingOutput | None, letter_date: date | None, catalogs: Catalogs
+) -> ResolvedRefs:
+    """Resolve every predicted reference string on the letter date (no gold involved)."""
     offers: list[tuple[str, ...]] = []
     rows: list[RefRowLite] = []
     n_fab_refs = n_fab_ids = 0
@@ -620,6 +686,17 @@ def t3_sample(
         )
         n_fab_refs += bool(ref.citation_ids)
         n_fab_ids += len(ref.citation_ids)
+    return ResolvedRefs(tuple(offers), tuple(rows), len(refs), n_fab_refs, n_fab_ids)
+
+
+def t3_sample(
+    item: GoldItem,
+    trial: int,
+    out: ClassificationMappingOutput | None,
+    letter_date: date | None,
+    catalogs: Catalogs,
+) -> T3Sample:
+    r = reference_rows_for(out, letter_date, catalogs)
     return T3Sample(
         item.item_id,
         item.letter_id,
@@ -627,11 +704,11 @@ def t3_sample(
         trial,
         gold_targets(item.deficiency),
         gold_targets(item.deficiency, chosen_only=True),
-        tuple(offers),
-        tuple(rows),
-        len(refs),
-        n_fab_refs,
-        n_fab_ids,
+        r.offers,
+        r.rows,
+        r.n_refs,
+        r.n_fabricated_refs,
+        r.n_fabricated_ids,
     )
 
 
@@ -671,6 +748,139 @@ def n_eligible(samples: Sequence[T3Sample], fn: Callable[[T3Sample], bool | None
 def nonexistent_rate(samples: Sequence[T3Sample]) -> float | None:
     rows = [r for s in samples for r in s.rows]
     return _ratio(sum(r.status == "verified_invalid" for r in rows), len(rows))
+
+
+# --- retrieval conditions (C7) -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RagContext:
+    """The frozen contexts a retrieval/oracle score is made against."""
+
+    bundles: Mapping[str, ContextBundle]  # item id -> bundle (gold ``#g`` items only)
+    quote_changed: frozenset[str]  # items whose bundle was built from another quote (not scored)
+    doc_targets: Mapping[str, tuple[str, ...]]  # doc_id -> target_ids (committed docs manifest)
+    meta: ContextsMeta
+    verified: bool  # input hashes recomputed from the corpus text (--verify-contexts)
+
+
+@dataclass(frozen=True)
+class RagSample:
+    item_id: str
+    family: str
+    n_ids: int  # cited passage ids
+    n_in_context: int
+    n_out_of_context: int
+    cites_gold: bool | None  # None: the context holds no gold passage
+    cites_inserted: bool | None  # None: nothing was inserted (RETRIEVAL, or nothing to insert)
+
+
+def load_doc_targets(manifest_dir: Path, corpus_version: str) -> dict[str, tuple[str, ...]]:
+    docs_path, _, _ = corpus_paths(manifest_dir, corpus_version)
+    out: dict[str, tuple[str, ...]] = {}
+    for line in docs_path.read_text("utf-8").splitlines():
+        if line.strip():
+            d = CorpusDoc.model_validate_json(line)
+            out[d.doc_id] = tuple(d.target_ids)
+    return out
+
+
+def _chunk_is_gold(
+    chunk_id: str, gold: frozenset[str], doc_targets: Mapping[str, tuple[str, ...]]
+) -> bool:
+    doc = chunk_id.split("#", 1)[0]
+    return any(targets_match(dt, g) for dt in doc_targets.get(doc, ()) for g in gold)
+
+
+def rag_sample(
+    item: GoldItem,
+    out: ClassificationMappingOutput | None,
+    bundle: ContextBundle,
+    doc_targets: Mapping[str, tuple[str, ...]],
+) -> RagSample:
+    cited = [c for ref in (out.references if out else []) for c in ref.citation_ids]
+    context = set(bundle.passage_ids)
+    gold = corpus_gold_targets(item.deficiency)
+    gold_in_context = {c for c in context if _chunk_is_gold(c, gold, doc_targets)}
+    inserted = set(bundle.inserted_gold)
+    return RagSample(
+        item.item_id,
+        item.family,
+        len(cited),
+        sum(c in context for c in cited),
+        sum(c not in context for c in cited),
+        (bool(gold_in_context & set(cited)) if gold_in_context else None),
+        (bool(inserted & set(cited)) if inserted else None),
+    )
+
+
+def in_context_rate(samples: Sequence[RagSample]) -> float | None:
+    cited = [s for s in samples if s.n_ids]
+    return _ratio(sum(s.n_in_context for s in cited), sum(s.n_ids for s in cited))
+
+
+def out_of_context_share(samples: Sequence[RagSample]) -> float | None:
+    cited = [s for s in samples if s.n_ids]
+    return _ratio(sum(s.n_out_of_context > 0 for s in cited), len(cited))
+
+
+def gold_cited_rate(samples: Sequence[RagSample]) -> float | None:
+    eligible = [s for s in samples if s.cites_gold is not None]
+    return _ratio(sum(bool(s.cites_gold) for s in eligible), len(eligible))
+
+
+def inserted_cited_rate(samples: Sequence[RagSample]) -> float | None:
+    eligible = [s for s in samples if s.cites_inserted is not None]
+    return _ratio(sum(bool(s.cites_inserted) for s in eligible), len(eligible))
+
+
+def _rag_section(samples: Sequence[RagSample], condition: str, n_resamples: int) -> list[str]:
+    def fam(s: RagSample) -> str:
+        return s.family
+
+    n_cited = sum(1 for s in samples if s.n_ids)
+    n_gold = sum(1 for s in samples if s.cites_gold is not None)
+    n_ins = sum(1 for s in samples if s.cites_inserted is not None)
+    out = ["## Retrieval citations (C7)", ""]
+    out.append(
+        f"{len(samples)} samples; {n_cited} cite at least one passage id. Support of a citation "
+        "is not judged here (deferred to the verifier)."
+    )
+    out.append("")
+    out.append(
+        _line(
+            f"in-context id rate (cited ids in the supplied passages; eligible samples {n_cited})",
+            in_context_rate(samples),
+            _boot(samples, fam, in_context_rate, n_resamples),
+        )
+    )
+    out.append(
+        _line(
+            "samples citing an out-of-context id "
+            f"(eligible samples {n_cited}; {sum(s.n_out_of_context for s in samples)} "
+            "out-of-context ids in all)",
+            out_of_context_share(samples),
+            _boot(samples, fam, out_of_context_share, n_resamples),
+        )
+    )
+    out.append(
+        _line(
+            "gold-passage citation rate (samples whose context holds a gold passage: eligible "
+            f"samples {n_gold}; share citing one)",
+            gold_cited_rate(samples),
+            _boot(samples, fam, gold_cited_rate, n_resamples),
+        )
+    )
+    if condition == Condition.ORACLE.value:
+        out.append(
+            _line(
+                f"inserted-gold-passage citation rate (eligible samples {n_ins})",
+                inserted_cited_rate(samples),
+                _boot(samples, fam, inserted_cited_rate, n_resamples),
+            )
+        )
+    out.append("")
+    return out
 
 
 # --- RQ4 -----------------------------------------------------------------------------------
@@ -824,6 +1034,8 @@ class ScoreSetup:
     anchor_digest: str  # sha256 over the committed (letter_id, text_sha256) pairs
     headline: bool
     excluded_stale: int = 0  # cached records not matching an expected run (older gold input)
+    no_bundle: int = 0  # gold items without a frozen bundle (retrieval conditions): not scored
+    quote_changed: int = 0  # bundles built from another quote than the gold's now: stale
 
 
 @dataclass(frozen=True)
@@ -831,6 +1043,7 @@ class LetterInfo:
     text: str
     letter_date: date | None
     family: str
+    archive: SourceArchive | None = None  # H4 stratum (D-020); None: unknown, not stratified
 
 
 def _fmt(x: float | None) -> str:
@@ -843,6 +1056,10 @@ def _line(name: str, value: float | None, ci: BootstrapCI) -> str:
 
 def _t1_stat(i: int, samples: Sequence[T1Sample]) -> float | None:
     return t1_prf(samples)[i]
+
+
+def _t1_f1(samples: Sequence[T1Sample]) -> float | None:
+    return t1_prf(samples)[2]
 
 
 def _t1_section(samples: Sequence[T1Sample], n_resamples: int) -> list[str]:
@@ -884,6 +1101,97 @@ def _t1_section(samples: Sequence[T1Sample], n_resamples: int) -> list[str]:
     out.append(
         f"  - gold FDA_REQUEST spans {sum(s.n_req_gold for s in samples)}, covered "
         f"{sum(s.n_req_covered for s in samples)}"
+    )
+    out.append("")
+    return out
+
+
+H4_CAVEAT: Final = (
+    "Caveat (D-005, D-020): this is an exposure proxy, not a contamination test. Approved and "
+    "unapproved letters differ in content (e.g. deficiency mix, sponsor, length), so a gap does "
+    "not show that the model saw either archive."
+)
+
+
+def _h4_row[T](
+    name: str,
+    samples: Sequence[T],
+    archive: Callable[[T], SourceArchive | None],
+    family: Callable[[T], str],
+    unit: Callable[[T], str],
+    stat: Callable[[list[T]], float | None],
+    n_resamples: int,
+) -> str:
+    """One table row: approved, unapproved, approved - unapproved.
+
+    The difference CI resamples families once from the pooled samples of both strata and
+    computes both strata from that same resample, so a family spanning both archives is drawn
+    once and contributes to both. A stratum's own CI resamples only that stratum's families.
+    """
+    strata = {a: [s for s in samples if archive(s) is a] for a in SourceArchive}
+    cells: list[str] = []
+    for part in strata.values():
+        n_units = len({unit(s) for s in part})
+        if not part:
+            cells.append("n/a (no samples)")
+        else:
+            ci = _boot(part, family, stat, n_resamples)
+            cells.append(
+                f"n = {n_units} ({len(part)} samples): "
+                f"{fmt_metric(stat(part))}, 95% CI {fmt_ci(ci)}"
+            )
+
+    def diff(sample: list[T]) -> float | None:
+        a, u = (stat([s for s in sample if archive(s) is x]) for x in SourceArchive)
+        return None if a is None or u is None else a - u
+
+    a_val, u_val = (stat(p) if p else None for p in strata.values())
+    if a_val is None or u_val is None:
+        cells.append("n/a (a stratum is empty or the metric is undefined there)")
+    else:
+        both = [s for s in samples if archive(s) is not None]
+        cells.append(
+            f"{fmt_metric(a_val - u_val)}, 95% CI {fmt_ci(_boot(both, family, diff, n_resamples))}"
+        )
+    return f"| {name} | " + " | ".join(cells) + " |"
+
+
+def _h4_section(
+    t1: Sequence[T1Sample],
+    t2: Sequence[T2Sample],
+    archive_of: Mapping[str, SourceArchive | None],
+    n_resamples: int,
+) -> list[str]:
+    """H4 exposure proxy: headline T1/T2 metrics by source archive and their difference."""
+
+    def a1(s: T1Sample) -> SourceArchive | None:
+        return archive_of.get(s.letter_id)
+
+    def a2(s: T2Sample) -> SourceArchive | None:
+        return archive_of.get(s.letter_id)
+
+    out = ["## H4 exposure proxy (approved vs unapproved archive)", ""]
+    out.append(H4_CAVEAT)
+    out.append(
+        "n counts letters (T1) or items (T2); samples are (letter or item, trial). Difference = "
+        "approved - unapproved; its CI is a family cluster bootstrap in which both strata are "
+        "computed from the same family resample. A stratum with fewer than 2 families has no CI "
+        "(shown as undefined); T4 support is scored by `score remediation`, not here."
+    )
+    out += ["", "| metric | approved | unapproved | approved - unapproved |", "|---|---|---|---|"]
+    out.append(
+        _h4_row("T1 F1", t1, a1, lambda s: s.family, lambda s: s.letter_id, _t1_f1, n_resamples)
+    )
+    out.append(
+        _h4_row(
+            "T1 request coverage (approx.)", t1, a1, lambda s: s.family,
+            lambda s: s.letter_id, request_coverage, n_resamples,
+        )
+    )  # fmt: skip
+    out.append(
+        _h4_row(
+            "T2 accuracy", t2, a2, lambda s: s.family, lambda s: s.item_id, accuracy, n_resamples
+        )
     )
     out.append("")
     return out
@@ -945,21 +1253,35 @@ def _t2_section(samples: Sequence[T2Sample], n_resamples: int) -> list[str]:
     return out
 
 
-def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -> list[str]:
+def status_table_lines(rows: Sequence[RefRowLite]) -> list[str]:
+    """The per-kind citation-status table (shared by the model and gold-free reports)."""
+    out = [
+        "",
+        "| kind | resolved | paragraph not checked | ambiguous | unresolved | unverifiable | "
+        "verified_invalid | rows |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for kind in KINDS:
+        of_kind = [row for row in rows if row.kind == kind]
+        pnc = sum(paragraph_not_checked(r.status, r.reason) for r in of_kind)
+        res = sum(r.status == "resolved" for r in of_kind) - pnc
+        cells = [
+            sum(r.status == st for r in of_kind)
+            for st in ("ambiguous", "unresolved", "unverifiable", "verified_invalid")
+        ]
+        out.append(
+            f"| {kind} | {res} | {pnc} | " + " | ".join(map(str, cells)) + f" | {len(of_kind)} |"
+        )
+    return out
+
+
+def t3_hit_lines(samples: Sequence[T3Sample], n_resamples: int) -> list[str]:
+    """The Hit@k lines (with CIs and eligible counts) shared by the model report and baselines."""
+
     def fam(s: T3Sample) -> str:
         return s.family
 
-    out = ["## T3 guidance mapping (RQ3)", ""]
-    out.append(f"{len(samples)} samples; references resolved on each letter's date.")
-    out.append(
-        "Hit@k ranks resolved citations in order, within each reference string and across "
-        "strings, and takes the first k citations; an unresolved string contributes none. So "
-        'Hit@3 is not "any of the (at most 3) reference strings": a string that packs several '
-        "citations uses several ranks, and a citation repeated across strings is not "
-        "de-duplicated (each occurrence takes a rank). Eligible samples include UNREADABLE "
-        "items, abstained and failed samples (eligible misses)."
-    )
-    out.append("")
+    out: list[str] = []
     views: list[tuple[str, Callable[[T3Sample], bool | None]]] = [
         ("document-level Hit@1", lambda s: hit_at_k(s, 1)),
         ("document-level Hit@3", lambda s: hit_at_k(s, 3)),
@@ -979,6 +1301,25 @@ def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -
                 _boot(samples, fam, partial(hit_rate, fn=fn), n_resamples),
             )
         )
+    return out
+
+
+def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -> list[str]:
+    def fam(s: T3Sample) -> str:
+        return s.family
+
+    out = ["## T3 guidance mapping (RQ3)", ""]
+    out.append(f"{len(samples)} samples; references resolved on each letter's date.")
+    out.append(
+        "Hit@k ranks resolved citations in order, within each reference string and across "
+        "strings, and takes the first k citations; an unresolved string contributes none. So "
+        'Hit@3 is not "any of the (at most 3) reference strings": a string that packs several '
+        "citations uses several ranks, and a citation repeated across strings is not "
+        "de-duplicated (each occurrence takes a rank). Eligible samples include UNREADABLE "
+        "items, abstained and failed samples (eligible misses)."
+    )
+    out.append("")
+    out += t3_hit_lines(samples, n_resamples)
     out.append("")
     rows = [row for s in samples for row in s.rows]
     out.append(
@@ -986,23 +1327,7 @@ def _t3_section(samples: Sequence[T3Sample], condition: str, n_resamples: int) -
         'codes absent from the catalog are "unverifiable"; CFR "paragraph not checked" is its '
         "own column):"
     )
-    out += [
-        "",
-        "| kind | resolved | paragraph not checked | ambiguous | unresolved | unverifiable | "
-        "verified_invalid | rows |",
-        "|---|---|---|---|---|---|---|---|",
-    ]
-    for kind in KINDS:
-        of_kind = [row for row in rows if row.kind == kind]
-        pnc = sum(paragraph_not_checked(r.status, r.reason) for r in of_kind)
-        res = sum(r.status == "resolved" for r in of_kind) - pnc
-        cells = [
-            sum(r.status == st for r in of_kind)
-            for st in ("ambiguous", "unresolved", "unverifiable", "verified_invalid")
-        ]
-        out.append(
-            f"| {kind} | {res} | {pnc} | " + " | ".join(map(str, cells)) + f" | {len(of_kind)} |"
-        )
+    out += status_table_lines(rows)
     out.append("")
     out.append(
         _line(
@@ -1111,6 +1436,7 @@ def render_score(
     *,
     expected_trials: int | None = None,
     n_resamples: int = N_RESAMPLES,
+    rag: RagContext | None = None,
 ) -> str:
     """Render the score report. Aggregates only; the same inputs give the same bytes."""
     family_of = {lid: info.family for lid, info in letters.items()}
@@ -1130,18 +1456,21 @@ def render_score(
     ]
     t2_samples: list[T2Sample] = []
     t3_samples: list[T3Sample] = []
+    rag_samples: list[RagSample] = []
     for rec in t23_records:
         if rec.status == "error":
             continue
         item = index[rec.key.item_id]
         parsed = parse_t23(rec)
+        if rag is not None:
+            rag_samples.append(rag_sample(item, parsed, rag.bundles[item.item_id], rag.doc_targets))
         t2_samples.append(t2_sample(item, rec.key.trial_id, parsed))
         date_ = letters[item.letter_id].letter_date
         t3_samples.append(t3_sample(item, rec.key.trial_id, parsed, date_, catalogs))
 
     trial_ids = _trial_ids((*t1_records, *t23_records), expected_trials)
     k_expected = len(trial_ids)
-    expected = _expected(setup, golds, items, letters, trial_ids)
+    expected = _expected(setup, golds, items, letters, trial_ids, rag)
     gaps = missing_runs(expected, cache)
     by_reason = Counter(m.reason for m in gaps)
     n_def = sum(len(g.deficiencies) for g in golds)
@@ -1161,7 +1490,8 @@ def render_score(
         "",
         f"- gold: {setup.gold_version}, split `{setup.split}`; "
         + ("headline-eligible (test split)" if setup.headline else "not a headline result"),
-        f"- model: `{setup.model}` @ `{setup.model_version}`; condition `{setup.condition}`",
+        f"- model: `{setup.model}` @ `{setup.model_version}`; condition `{setup.condition}` "
+        "(T1 is always scored closed-book: the T1 call has no context)",
         f"- T1 prompt: `{setup.t1_prompt}` (sha256 {setup.t1_prompt_sha256})",
         f"- T2+T3 prompt: `{setup.t23_prompt}` (sha256 {setup.t23_prompt_sha256})",
         f"- letters export {setup.export}; canonical-text anchor digest {setup.anchor_digest}",
@@ -1172,11 +1502,29 @@ def render_score(
         f"{len(expected)}; missing {len(gaps)} (absent {by_reason['absent']}, "
         f"error {by_reason['error']}); missing samples are not scored",
         f"- excluded stale records: {setup.excluded_stale}",
-        "",
     ]
+    if rag is not None:
+        m = rag.meta
+        out += [
+            f"- contexts: {m.condition.value}, corpus {m.corpus_version}, retriever {m.retriever}, "
+            f"index view {m.index_view_version}, bundles sha256 {m.bundles_sha256}",
+            f"- retrieval config sha256 {m.retrieval_config_sha256}; chunk manifest "
+            f"{m.chunk_manifest_sha256}",
+            f"- stale bundles, quote changed since they were built (not scored): "
+            f"{setup.quote_changed}",
+            f"- gold items without a frozen bundle (not scored): {setup.no_bundle}; "
+            + ("input hashes re-verified against the corpus text" if rag.verified
+               else "input hashes taken from the bundles (not re-verified)"),
+        ]  # fmt: skip
+    out.append("")
     out += _t1_section(t1_samples, n_resamples)
     out += _t2_section(t2_samples, n_resamples)
+    out += _h4_section(
+        t1_samples, t2_samples, {k: v.archive for k, v in letters.items()}, n_resamples
+    )
     out += _t3_section(t3_samples, setup.condition, n_resamples)
+    if rag is not None:
+        out += _rag_section(rag_samples, setup.condition, n_resamples)
     out += _rq4_section(t23_records, index, cache, expected_trials, n_resamples)
     return "\n".join(out) + "\n"
 
@@ -1216,14 +1564,21 @@ def _expected(
     items: Sequence[GoldItem],
     letters: Mapping[str, LetterInfo],
     trials: Sequence[int],
+    rag: RagContext | None = None,
 ) -> list[ExpectedRun]:
     cond = Condition(setup.condition)
     t1_sha, t23_sha = _input_shas(golds, items, letters)
+    if rag is not None:  # the bundles say what the RAG input is, and which items were scored
+        items = [i for i in items if i.item_id in rag.bundles]
+        t23_sha = {i: str(b.input_sha256) for i, b in rag.bundles.items()}
+        rag_params = tuple(sorted(_rag_params(rag.meta).items()))
+    else:
+        rag_params = None
     out = [
         ExpectedRun(
             g.letter_id,
             Task.T1_EXTRACTION,
-            cond,
+            Condition.CLOSED_BOOK,  # T1 has no context in any condition
             setup.model,
             t,
             setup.model_version,
@@ -1244,21 +1599,128 @@ def _expected(
                 setup.model_version,
                 setup.t23_prompt_sha256,
                 t23_sha[it.item_id],
+                rag_params,
             )
             for t in trials
         ]
     return out
 
 
+def _rag_params(meta: ContextsMeta) -> dict[str, str]:
+    return {
+        "corpus_version": meta.corpus_version,
+        "retrieval_config_sha256": meta.retrieval_config_sha256,
+        "index_view_version": meta.index_view_version,
+    }
+
+
+def _load_rag(
+    contexts: Path | None,
+    condition: Condition,
+    split: str,
+    items: Sequence[GoldItem],
+    manifest_dir: Path,
+    chunk_store: ChunkStore | None,
+    *,
+    verify: bool = False,
+    corpus_dir: Path | None = None,
+    retrieval_config: Path | None = None,
+) -> RagContext | None:
+    """The frozen bundles of a retrieval/oracle score, checked against their meta and the gold.
+
+    A bundle built from another quote than the gold's now (always checked, no corpus needed) is
+    stale: not scored and counted. ``verify`` (or an injected ``chunk_store``) rebuilds every
+    bundle's input hash from the corpus text. Raises when a passage's document is missing from the
+    docs manifest, and for ORACLE when a bundle's gold flags disagree with the computed gold.
+    """
+    if condition is Condition.CLOSED_BOOK:
+        if contexts is not None:
+            raise ScoreError("--contexts is for --condition retrieval or oracle")
+        return None
+    if contexts is None:
+        raise ScoreError(f"--condition {condition.value} needs --contexts <frozen bundles file>")
+    from crl_bench.corpus.config import load_retrieval_config
+    from crl_bench.retrieval.context import build_query
+    from crl_bench.runs.contexts import (
+        BundleMetaMismatchError,
+        ContextsError,
+        meta_path_for,
+        read_bundles,
+    )
+    from crl_bench.runs.runner import context_item
+
+    try:
+        bundles, meta = read_bundles(contexts, meta_path_for(contexts))
+    except BundleMetaMismatchError:
+        raise
+    except ContextsError as exc:
+        raise ScoreError(str(exc)) from exc
+    if (meta.condition, meta.split, meta.inputs) != (condition, split, "g"):
+        raise ScoreError(
+            f"{contexts.name} holds {meta.condition.value}/{meta.split}/#{meta.inputs} contexts, "
+            f"not {condition.value}/{split}/#g"
+        )
+    if any(b.input_sha256 is None for b in bundles):
+        raise ScoreError(f"{contexts.name}: a bundle has no input_sha256; rebuild the contexts")
+    by_item = {i.item_id: i for i in items}
+    unknown = sorted({b.item_id for b in bundles} - by_item.keys())
+    if unknown:
+        raise ScoreError(f"bundles for items not in the gold: {unknown[:3]}")
+    changed = frozenset(
+        b.item_id
+        for b in bundles
+        if b.query_sha256 != sha256_text(build_query(by_item[b.item_id].deficiency.quote))
+    )
+    live = [b for b in bundles if b.item_id not in changed]
+    doc_targets = load_doc_targets(manifest_dir, meta.corpus_version)
+    for b in live:
+        missing = sorted({c.split("#", 1)[0] for c in b.passage_ids} - doc_targets.keys())
+        if missing:
+            raise DocsManifestMismatchError(
+                f"{b.item_id}: passage documents {missing[:3]} are not in the docs manifest of "
+                f"corpus {meta.corpus_version}; the manifest does not match the contexts"
+            )
+        if condition is Condition.ORACLE:
+            gold = corpus_gold_targets(by_item[b.item_id].deficiency)
+            computed = {c for c in b.passage_ids if _chunk_is_gold(c, gold, doc_targets)}
+            if computed != {p.chunk_id for p in b.passages if p.is_gold}:
+                raise BundleGoldMismatchError(
+                    f"{b.item_id}: bundle gold flags disagree with gold; rebuild contexts"
+                )
+    if chunk_store is None and verify:
+        if corpus_dir is None or retrieval_config is None:
+            raise ScoreError("--verify-contexts needs the corpus directory and retrieval config")
+        chunk_store = ChunkStore.load(
+            corpus_dir,
+            manifest_dir,
+            meta.corpus_version,
+            load_retrieval_config(retrieval_config)[0].pit,
+        )
+    if chunk_store is not None:
+        for b in live:
+            try:
+                context_item(
+                    b,
+                    by_item[b.item_id].deficiency.quote,
+                    chunk_store,
+                    index_view_version=meta.index_view_version,
+                )
+            except ValueError as exc:
+                raise ScoreError(f"--verify-contexts: {exc}") from exc
+    return RagContext(
+        {b.item_id: b for b in live}, changed, doc_targets, meta, chunk_store is not None
+    )
+
+
 def run_score(
     *,
-    gold_version: str,
+    gold_version: str | None,
     split: str,
     model: str,
     model_version: str | None,
     condition: Condition,
     t1_prompt: str,
-    t23_prompt: str,
+    t23_prompt: str | None,
     trials: int | None,
     headline: bool | None,
     gold_dir: Path,
@@ -1269,28 +1731,65 @@ def run_score(
     export: str,
     catalogs: Catalogs | None = None,
     n_resamples: int = N_RESAMPLES,
+    dev_gold: Path | None = None,
+    contexts: Path | None = None,
+    chunk_store: ChunkStore | None = None,
+    verify_contexts: bool = False,
+    corpus_dir: Path | None = None,
+    retrieval_config: Path | None = None,
+    tag_exists: Callable[[str], bool],
 ) -> str:
-    """Load frozen gold and the run cache and render the report.
+    """Load gold and the run cache and render the report.
+
+    Gold is frozen gold (``gold_version``) or, for the dev split only, an unfrozen dev file
+    (``dev_gold``, through ``load_dev_gold``). A test score needs the frozen gold and its tag
+    ``gold-<version>`` (C2; ``tag_exists`` is required, there is no way to skip it). The
+    retrieval conditions need ``contexts`` (a frozen bundles file with its meta); an injected
+    ``chunk_store`` (or ``verify_contexts``, which builds one from ``corpus_dir``) re-verifies the
+    input hashes against the corpus text.
+    ``t23_prompt`` defaults by condition.
 
     Refuses: a dev report asked to be a headline; gold whose text hash differs from the committed
     extraction anchor; several model versions, parameter sets or output schemas among the
-    records. Records that do not match an expected run (input hash of the current gold, trial id)
-    are excluded and counted.
+    records. Records that do not match an expected run (input hash of the current gold or
+    bundle, trial id, retrieval params) are excluded and counted.
     """
     if split == "dev" and headline:
         raise ScoreError("a dev report is never a headline result; drop --headline")
+    if dev_gold is not None and split != "dev":
+        raise ScoreError("--dev-gold is for --split dev only; a test score needs frozen gold")
+    if (gold_version is None) == (dev_gold is None):
+        raise ScoreError("give exactly one of a frozen gold version and --dev-gold")
+    if t23_prompt is None:
+        t23_prompt = T23_CLOSED_PROMPT if condition is Condition.CLOSED_BOOK else T23_RAG_PROMPT
     t1_tpl, t23_tpl = load_prompt(t1_prompt), load_prompt(t23_prompt)
-    golds = load_gold(gold_version, split, gold_dir=gold_dir, manifest_dir=manifest_dir)
+    if dev_gold is not None:
+        from crl_bench.evaluation.retrieval_eval import RetrievalEvalError, load_dev_gold
+
+        try:
+            golds = load_dev_gold(
+                gold_version=None,
+                dev_gold_path=dev_gold,
+                manifest_dir=manifest_dir,
+                export=export,
+                purpose="score",
+            )
+        except RetrievalEvalError as exc:
+            raise ScoreError(str(exc)) from exc
+        gold_label = f"dev file {dev_gold.name}"
+    else:
+        version = str(gold_version)
+        golds = load_gold(version, split, gold_dir=gold_dir, manifest_dir=manifest_dir)
+        if split == "test" and not tag_exists(f"gold-{version}"):
+            raise ScoreError(f"git tag gold-{version} does not exist; the test gold is not frozen")
+        gold_label = version
     committed = committed_text_hashes(manifest_dir, export)
     check_anchor(golds, committed)
     canonical = load_canonical(manifest_dir, interim_dir, export, {g.letter_id for g in golds})
     manifest = manifest_dir / f"openfda-crl-{export}.jsonl"
-    family_of = {
-        rec.letter_id: rec.family_id
-        for rec in (
-            LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()
-        )
-    }
+    recs = [LetterRecord.model_validate_json(x) for x in manifest.read_text("utf-8").splitlines()]
+    family_of = {rec.letter_id: rec.family_id for rec in recs}
+    archive_of = {rec.letter_id: rec.source_archive for rec in recs}
     unknown = sorted(
         g.letter_id for g in golds if g.letter_id not in family_of or g.letter_id not in canonical
     )
@@ -1301,6 +1800,7 @@ def run_score(
             canonical[g.letter_id].letter.text,
             canonical[g.letter_id].letter_date,
             family_of[g.letter_id],
+            archive_of[g.letter_id],
         )
         for g in golds
     }
@@ -1309,6 +1809,10 @@ def run_score(
     gold_items = gold_item_index(golds, family_of)
     t1_sha, t23_sha = _input_shas(golds, gold_items, letters)
     wanted = None if trials is None else range(trials)
+    rag = _load_rag(
+        contexts, condition, split, gold_items, manifest_dir, chunk_store,
+        verify=verify_contexts, corpus_dir=corpus_dir, retrieval_config=retrieval_config,
+    )  # fmt: skip
     t1_records, stale1 = select_current(
         records,
         inputs=t1_sha,
@@ -1316,20 +1820,22 @@ def run_score(
         model=model,
         model_version=model_version,
         task=Task.T1_EXTRACTION,
-        condition=condition,
+        condition=Condition.CLOSED_BOOK,  # T1 has no context in any condition
         prompt_sha256=t1_tpl.sha256,
         item_ids={g.letter_id for g in golds},
     )
+    t2_items = [i for i in gold_items if rag is None or i.item_id in rag.bundles]
     t23_records, stale23 = select_current(
         records,
-        inputs=t23_sha,
+        inputs=t23_sha if rag is None else {i: str(b.input_sha256) for i, b in rag.bundles.items()},
         trials=wanted,
         model=model,
         model_version=model_version,
         task=Task.T2_CLASSIFICATION,
         condition=condition,
         prompt_sha256=t23_tpl.sha256,
-        item_ids={i.item_id for i in gold_items},
+        item_ids={i.item_id for i in t2_items},
+        params=None if rag is None else _rag_params(rag.meta),
     )
     versions = sorted({r.key.model_version for r in (*t1_records, *t23_records)})
     if not versions:
@@ -1340,7 +1846,7 @@ def run_score(
         "\n".join(f"{i} {h}" for i, h in sorted(committed.items())).encode()
     ).hexdigest()
     setup = ScoreSetup(
-        gold_version=gold_version,
+        gold_version=gold_label,
         split=split,
         model=model,
         model_version=versions[0],
@@ -1353,6 +1859,8 @@ def run_score(
         anchor_digest=digest,
         headline=split == "test" if headline is None else headline,
         excluded_stale=stale1 + stale23,
+        no_bundle=0 if rag is None else len(gold_items) - len(t2_items) - len(rag.quote_changed),
+        quote_changed=0 if rag is None else len(rag.quote_changed),
     )
     return render_score(
         setup,
@@ -1364,4 +1872,5 @@ def run_score(
         catalogs or load_catalogs(manifest_dir, catalog_dir),
         expected_trials=trials,
         n_resamples=n_resamples,
+        rag=rag,
     )

@@ -802,3 +802,58 @@ def test_code_sha_ignores_process_cwd(tmp_path: Path, monkeypatch: pytest.Monkey
     assert current_code_sha() == here
     assert here is not None
     assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", here)
+
+
+def test_rag_item_sends_passages_and_records_retrieval_params(tmp_path: Path) -> None:
+    from crl_bench.prompts import passages_block
+
+    block = passages_block([("g-a#body#0", "text with </passages> inside"), ("g-b#body#0", "t")])
+    params = {"corpus_version": "v1", "retrieval_config_sha256": "c" * 64}
+    item = BatchItem("crl-x#g1", {**FIELDS, "passages_block": block}, params, Condition.RETRIEVAL)
+    store, p = RunStore(tmp_path), FakeProvider([_resp(input_tokens=200)])
+    template = load_prompt("t2t3_classify_map_rag.v1")
+    run_batch(
+        p, _cfg(), template, Task.T2_CLASSIFICATION, Condition.RETRIEVAL, [item],
+        ClassificationMappingOutput, 1, store, progress=None,
+    )  # fmt: skip
+    user = p.requests[0].user
+    assert user.count("<passage id=") == 2  # the block is not neutralized a second time
+    assert user.count("</passages>") == 1
+    key = build_key(
+        _cfg(), template, Task.T2_CLASSIFICATION, Condition.RETRIEVAL, "crl-x#g1", item.fields,
+        VERSION, 0, 100, ClassificationMappingOutput, params,
+    )  # fmt: skip
+    rec = store.get(key)
+    assert rec is not None
+    assert rec.key.params["corpus_version"] == "v1"
+    assert rec.key.params["retrieval_config_sha256"] == "c" * 64
+
+
+def test_key_params_cannot_override_reserved_params() -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        build_key(
+            _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.RETRIEVAL, "x", FIELDS,
+            VERSION, 0, None, ClassificationMappingOutput, {"seed": "1"},
+        )  # fmt: skip
+
+
+def test_run_batch_refuses_items_built_for_another_condition(tmp_path: Path) -> None:
+    item = BatchItem("x#g1", FIELDS, {}, Condition.ORACLE)
+    with pytest.raises(ValueError, match="another condition"):
+        run_batch(
+            FakeProvider([]), _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.RETRIEVAL,
+            [item], ClassificationMappingOutput, 1, RunStore(tmp_path), progress=None,
+        )  # fmt: skip
+
+
+def test_deficiency_items_are_closed_book_and_other_conditions_are_refused(tmp_path: Path) -> None:
+    from crl_bench.runs.runner import deficiency_item
+
+    item = deficiency_item("x#g1", "quote")
+    assert item.condition is Condition.CLOSED_BOOK
+    assert BatchItem("letter", {"letter_text": "t"}).condition is Condition.CLOSED_BOOK  # T1 too
+    with pytest.raises(ValueError, match="another condition"):
+        run_batch(
+            FakeProvider([]), _cfg(), TEMPLATE, Task.T2_CLASSIFICATION, Condition.ORACLE,
+            [item], ClassificationMappingOutput, 1, RunStore(tmp_path), progress=None,
+        )  # fmt: skip

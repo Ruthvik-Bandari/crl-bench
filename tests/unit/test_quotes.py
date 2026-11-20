@@ -138,3 +138,11 @@ def test_near_verbatim_tier3_carries_the_letter_span() -> None:
     assert m.end is not None
     assert text[m.start : m.end].startswith("The stability")
     assert text[m.start : m.end].endswith("drug product")
+
+
+def test_furniture_covers_the_bla_original_header() -> None:
+    from crl_bench.evaluation.quotes import furniture_ranges
+
+    text = "keep\nBLA 761427/Original 2\nNDA 123456\nkeep too\n"
+    cut = [text[a:b].strip() for a, b in furniture_ranges(text)]
+    assert cut == ["BLA 761427/Original 2", "NDA 123456"]

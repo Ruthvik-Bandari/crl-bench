@@ -1,106 +1,202 @@
 {
   "$defs": {
-    "ActionBasis": {
-      "description": "Where a proposed action comes from; keeps FDA's words apart from model inference.",
-      "enum": [
-        "fda_explicit",
-        "guidance_supported",
-        "model_inference"
-      ],
-      "title": "ActionBasis",
-      "type": "string"
-    },
     "PlanAction": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "title": "Action",
+              "type": "string"
+            },
+            "addresses_requests": {
+              "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 16,
+              "title": "Addresses Requests",
+              "type": "array"
+            },
+            "basis": {
+              "enum": [
+                "guidance_supported"
+              ],
+              "type": "string"
+            },
+            "citation_ids": {
+              "description": "Passage IDs that support this action; at least one for guidance_supported.",
+              "items": {
+                "pattern": "^[a-z0-9][a-z0-9._-]*#[^#\\s]+#\\d+$",
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "title": "Citation Ids",
+              "type": "array"
+            }
+          },
+          "required": [
+            "action",
+            "basis",
+            "citation_ids",
+            "addresses_requests"
+          ],
+          "title": "GuidanceAction",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "title": "Action",
+              "type": "string"
+            },
+            "addresses_requests": {
+              "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 16,
+              "title": "Addresses Requests",
+              "type": "array"
+            },
+            "basis": {
+              "enum": [
+                "fda_explicit",
+                "model_inference"
+              ],
+              "type": "string"
+            },
+            "citation_ids": {
+              "description": "Passage IDs that support this action; at least one for guidance_supported.",
+              "items": {
+                "pattern": "^[a-z0-9][a-z0-9._-]*#[^#\\s]+#\\d+$",
+                "type": "string"
+              },
+              "maxItems": 8,
+              "title": "Citation Ids",
+              "type": "array"
+            }
+          },
+          "required": [
+            "action",
+            "basis",
+            "citation_ids",
+            "addresses_requests"
+          ],
+          "title": "OtherAction",
+          "type": "object"
+        }
+      ],
+      "title": "PlanAction"
+    }
+  },
+  "anyOf": [
+    {
       "additionalProperties": false,
       "properties": {
-        "action": {
+        "abstain_reason": {
           "minLength": 1,
-          "title": "Action",
+          "pattern": "\\S",
           "type": "string"
         },
-        "addresses_requests": {
-          "description": "Zero-based indexes into the deficiency's fda_requests this action covers.",
+        "actions": {
           "items": {
-            "type": "integer"
+            "$ref": "#/$defs/PlanAction"
           },
-          "title": "Addresses Requests",
+          "maxItems": 0,
           "type": "array"
         },
-        "basis": {
-          "$ref": "#/$defs/ActionBasis"
-        },
-        "citation_ids": {
-          "description": "Passage IDs that support this action.",
+        "assumptions": {
           "items": {
+            "minLength": 1,
             "type": "string"
           },
-          "title": "Citation Ids",
+          "title": "Assumptions",
           "type": "array"
+        },
+        "missing_information": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Missing Information",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "abstain"
+          ],
+          "type": "string"
         }
       },
       "required": [
-        "action",
-        "basis"
+        "status",
+        "actions",
+        "assumptions",
+        "missing_information",
+        "abstain_reason"
       ],
-      "title": "PlanAction",
+      "title": "AbstainPlan",
       "type": "object"
     },
-    "PlanStatus": {
-      "enum": [
-        "supported",
-        "requires_sponsor_info",
-        "requires_agency_clarification",
-        "abstain"
-      ],
-      "title": "PlanStatus",
-      "type": "string"
-    }
-  },
-  "additionalProperties": false,
-  "description": "T4: remediation plan. No fixed step count; abstention is a valid answer.",
-  "properties": {
-    "abstain_reason": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
+    {
+      "additionalProperties": false,
+      "properties": {
+        "abstain_reason": {
           "type": "null"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/PlanAction"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "assumptions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "missing_information": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Missing Information",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "requires_sponsor_info",
+            "requires_agency_clarification"
+          ],
+          "type": "string"
         }
+      },
+      "required": [
+        "status",
+        "actions",
+        "assumptions",
+        "missing_information",
+        "abstain_reason"
       ],
-      "default": null,
-      "title": "Abstain Reason"
-    },
-    "actions": {
-      "items": {
-        "$ref": "#/$defs/PlanAction"
-      },
-      "title": "Actions",
-      "type": "array"
-    },
-    "assumptions": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "title": "Assumptions",
-      "type": "array"
-    },
-    "missing_information": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "title": "Missing Information",
-      "type": "array"
-    },
-    "status": {
-      "$ref": "#/$defs/PlanStatus"
+      "title": "ActivePlan",
+      "type": "object"
     }
-  },
-  "required": [
-    "status"
   ],
-  "title": "RemediationOutput",
-  "type": "object"
+  "description": "T4: remediation plan. No fixed step count; abstention is a valid answer.\n\nThe exported schema is the anyOf built by ``_remediation_schema``; every key is required in\nit (an empty list or null when nothing applies), while Python keeps the defaults.",
+  "title": "RemediationOutput"
 }

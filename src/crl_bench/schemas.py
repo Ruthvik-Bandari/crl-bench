@@ -9,15 +9,29 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from pathlib import Path
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
+GitSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]  # a pinned commit
+
+# T4 array caps. They are maxItems in the JSON schema, which the server's grammar enforces, so a
+# small model cannot loop inside an index array until max_tokens (D-019, smoke-dev-t4). A plan
+# action cites at most every passage of a bundle (retrieval k = 8) and covers at most
+# T4_MAX_REQUEST_INDEXES requests (the 16k smoke's T1 maximum is 8 requests per deficiency).
+T4_MAX_CITATIONS: Final = 8
+T4_MAX_REQUEST_INDEXES: Final = 16
 
 # Chunk IDs look like ``ich-q1a-r2#2.1.4#0``: document, section path, chunk index.
 _CITATION_RE = re.compile(r"^(?P<doc>[a-z0-9][a-z0-9._-]*)#(?P<section>[^#\s]+)#(?P<chunk>\d+)$")
+
+
+# The same rule without named groups, for the T4 grammar (the shared CitationId type is left
+# alone: changing it would change the T2 schema sha).
+T4_CITATION_ID_PATTERN: Final = re.sub(r"\(\?P<\w+>(.*?)\)", r"\1", _CITATION_RE.pattern)
 
 
 def _check_citation_id(value: str) -> str:
@@ -27,6 +41,7 @@ def _check_citation_id(value: str) -> str:
 
 
 CitationId = Annotated[str, AfterValidator(_check_citation_id)]
+DocId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]*$")]  # the doc part of an id
 
 
 def parse_citation_id(value: str) -> tuple[str, str, int]:
@@ -426,16 +441,87 @@ class ClassificationMappingOutput(_Model):
         return self
 
 
+def _plan_action_schema(schema: dict[str, Any]) -> None:
+    """Express "guidance_supported needs a citation" in the JSON schema itself.
+
+    The server compiles this schema into a decoding grammar, which cannot see a Pydantic
+    validator: with an optional ``citation_ids`` the decoder simply omitted it (31 of 34 T4 plan
+    failures in the retrieval condition, D-019). So the action is a plain ``anyOf`` of two
+    branches, each pinning ``basis`` with an ``enum`` (no ``const``, ``oneOf`` or discriminator,
+    which grammar compilers support unevenly) and both requiring every key.
+    """
+    props: dict[str, Any] = schema["properties"]
+    keys = ["action", "basis", "citation_ids", "addresses_requests"]
+    if sorted(props) != sorted(keys):
+        raise RuntimeError(
+            f"PlanAction fields changed: update _plan_action_schema ({sorted(props)})"
+        )
+
+    def branch(title: str, values: list[str], min_items: int) -> dict[str, Any]:
+        branch_props: dict[str, Any] = {k: dict(v) for k, v in props.items()}
+        branch_props["basis"] = {"type": "string", "enum": values}
+        branch_props["action"]["pattern"] = r"\S"  # whitespace-only text fails the grammar too
+        citations = branch_props["citation_ids"]
+        citations["items"] = {**citations["items"], "pattern": T4_CITATION_ID_PATTERN}
+        if min_items:
+            citations["minItems"] = min_items
+        branch_props["addresses_requests"]["items"] = {
+            **branch_props["addresses_requests"]["items"],
+            "minimum": 0,
+        }
+        return {
+            "type": "object",
+            "title": title,
+            "additionalProperties": False,
+            "properties": branch_props,
+            "required": keys,
+        }
+
+    schema.clear()
+    schema["title"] = "PlanAction"
+    schema["anyOf"] = [
+        branch("GuidanceAction", [ActionBasis.GUIDANCE_SUPPORTED.value], 1),
+        branch(
+            "OtherAction",
+            [ActionBasis.FDA_EXPLICIT.value, ActionBasis.MODEL_INFERENCE.value],
+            0,
+        ),
+    ]
+
+
 class PlanAction(_Model):
+    """One plan action. citation_ids and addresses_requests are required keys (an empty list is
+    allowed), so a grammar-constrained decoder always emits them; the exported schema is the
+    anyOf built by ``_plan_action_schema``."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        str_strip_whitespace=True,
+        json_schema_extra=_plan_action_schema,
+    )
+
     action: NonEmptyStr
     basis: ActionBasis
     citation_ids: list[CitationId] = Field(
-        default_factory=list, description="Passage IDs that support this action."
+        max_length=T4_MAX_CITATIONS,
+        description="Passage IDs that support this action; at least one for guidance_supported.",
     )
     addresses_requests: list[int] = Field(
-        default_factory=list,
+        max_length=T4_MAX_REQUEST_INDEXES,
         description="Zero-based indexes into the deficiency's fda_requests this action covers.",
     )
+
+    @field_validator("addresses_requests")
+    @classmethod
+    def _request_indexes(cls, v: list[int]) -> list[int]:
+        """Non-negative and unique. The upper bound depends on the request count, which the
+        schema cannot know; the scorer counts an out-of-range index as invalid."""
+        if any(i < 0 for i in v):
+            raise ValueError("addresses_requests indexes must be >= 0")
+        if len(set(v)) != len(v):
+            raise ValueError("addresses_requests indexes must be unique")
+        return v
 
     @model_validator(mode="after")
     def _guidance_needs_citation(self) -> Self:
@@ -444,17 +530,89 @@ class PlanAction(_Model):
         return self
 
 
+def _remediation_schema(schema: dict[str, Any]) -> None:
+    """Express the status/abstain rules of ``RemediationOutput`` in the JSON schema itself.
+
+    Like ``_plan_action_schema``: the decoding grammar cannot see ``_status_consistent``, so the
+    schema is a plain ``anyOf`` of an abstain branch (no actions, a non-blank reason) and an
+    active branch (1..10 actions, null reason). ``status`` is an ``enum`` in each (no ``const``,
+    ``oneOf`` or discriminator) and every branch requires all keys so the decoder always emits
+    them. ``$defs`` stays at the top level, so ``#/$defs/PlanAction`` still resolves.
+    """
+    props: dict[str, Any] = schema["properties"]
+    keys = ["status", "actions", "assumptions", "missing_information", "abstain_reason"]
+    if sorted(props) != sorted(keys):
+        raise RuntimeError(
+            f"RemediationOutput fields changed: update _remediation_schema ({sorted(props)})"
+        )
+    actions = props["actions"]
+
+    def branch(
+        title: str, statuses: list[str], reason: dict[str, Any], min_items: int, max_items: int
+    ) -> dict[str, Any]:
+        branch_props: dict[str, Any] = {k: dict(v) for k, v in props.items()}
+        branch_props["status"] = {"type": "string", "enum": statuses}
+        branch_props["actions"] = {
+            "type": "array",
+            "items": actions["items"],
+            "maxItems": max_items,
+            **({"minItems": min_items} if min_items else {}),
+        }
+        branch_props["abstain_reason"] = reason
+        return {
+            "type": "object",
+            "title": title,
+            "additionalProperties": False,
+            "properties": branch_props,
+            "required": keys,
+        }
+
+    title, description = schema["title"], schema["description"]
+    schema.clear()  # pydantic attaches the top-level $defs after this hook runs
+    schema["title"] = title
+    schema["description"] = description
+    schema["anyOf"] = [
+        branch(
+            "AbstainPlan",
+            [PlanStatus.ABSTAIN.value],
+            {"type": "string", "minLength": 1, "pattern": r"\S"},
+            0,
+            0,
+        ),
+        branch(
+            "ActivePlan",
+            [s.value for s in PlanStatus if s is not PlanStatus.ABSTAIN],
+            {"type": "null"},
+            1,
+            10,
+        ),
+    ]
+
+
 class RemediationOutput(_Model):
-    """T4: remediation plan. No fixed step count; abstention is a valid answer."""
+    """T4: remediation plan. No fixed step count; abstention is a valid answer.
+
+    The exported schema is the anyOf built by ``_remediation_schema``; every key is required in
+    it (an empty list or null when nothing applies), while Python keeps the defaults."""
+
+    model_config = ConfigDict(json_schema_extra=_remediation_schema)
 
     status: PlanStatus
-    actions: list[PlanAction] = Field(default_factory=list)
+    actions: list[PlanAction] = Field(default_factory=list, max_length=10)
     assumptions: list[NonEmptyStr] = Field(default_factory=list)
     missing_information: list[NonEmptyStr] = Field(default_factory=list)
     abstain_reason: str | None = None
 
+    @field_validator("abstain_reason", mode="before")
+    @classmethod
+    def _blank_abstain_is_none(cls, v: object) -> object:
+        """Local models emit "" for "no reason"; that means None."""
+        return None if isinstance(v, str) and not v.strip() else v
+
     @model_validator(mode="after")
     def _status_consistent(self) -> Self:
+        if self.status is not PlanStatus.ABSTAIN and self.abstain_reason is not None:
+            raise ValueError("abstain_reason is allowed only when status is abstain")
         if self.status is PlanStatus.ABSTAIN:
             if not self.abstain_reason:
                 raise ValueError("abstain requires abstain_reason")
@@ -675,3 +833,466 @@ class GoldLetter(_Model):
     annotator: AnnotatorAlias
     deficiencies: list[GoldDeficiency]  # in letter order; item ids are ``<letter_id>#d<idx>``
     abstain_note: str | None = None
+
+
+# --- Retrieval corpus and configuration (PR 6) ---------------------------------------------
+
+CorpusKind = Literal["cfr", "ich", "fda_guidance"]
+CorpusProfile = Literal["full", "focused"]
+ValidFromSource = Literal["ecfr_version", "ich_step4_page1", "ich_dates_yaml", "catalog_issue_date"]
+_VALID_FROM_SOURCES: dict[str, frozenset[str]] = {
+    "cfr": frozenset({"ecfr_version"}),
+    "ich": frozenset({"ich_step4_page1", "ich_dates_yaml"}),
+    "fda_guidance": frozenset({"catalog_issue_date"}),
+}
+
+
+class CorpusDoc(_Model):
+    """One retrievable document: a CFR section version, an ICH guideline or an FDA guidance.
+
+    Point-in-time fields: eCFR ``valid_from`` is the version date and ``valid_to`` the next
+    version's date. ICH ``valid_from`` is the Step 4 (or adoption) date (``None`` when undated,
+    never eligible) and ``valid_to`` the next revision's date in its supersession chain
+    (``None`` for the newest revision and for addenda, which supersede nothing). Guidance has
+    ``valid_from = None`` (date unknown, eligible for every letter, controller ruling R2) and
+    the catalog issue date lives in ``version``.
+    """
+
+    doc_id: DocId
+    kind: CorpusKind
+    source_id: NonEmptyStr  # "314.50" | "Q1A(R2)" | guidance_id
+    version: NonEmptyStr  # eCFR version date iso | ICH revision | issue_date iso
+    target_ids: list[NonEmptyStr]  # resolver namespace: "21 CFR 314.50", "Q1A(R2)", guidance_id
+    title: str
+    url: str
+    source_sha256: Sha256
+    valid_from: date | None
+    valid_from_source: ValidFromSource
+    valid_to: date | None = None
+    pages: int | None = Field(default=None, ge=1)
+    text_sha256: Sha256
+    chunk_count: int = Field(ge=0)
+    extractor: NonEmptyStr
+    line_numbered: bool = False  # a draft with margin line numbers: the index view strips them
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.valid_from_source not in _VALID_FROM_SOURCES[self.kind]:
+            raise ValueError(
+                f"valid_from_source {self.valid_from_source!r} invalid for {self.kind}"
+            )
+        if self.valid_from and self.valid_to and self.valid_to <= self.valid_from:
+            raise ValueError("valid_to must be after valid_from")
+        if self.kind == "fda_guidance" and (self.valid_from or self.valid_to):
+            raise ValueError("fda_guidance carries no validity dates (ruling R2)")
+        if self.kind == "ich" and self.valid_to is not None and self.valid_from is None:
+            raise ValueError("an ich valid_to needs a valid_from")
+        if self.kind == "cfr" and self.valid_from is None:
+            raise ValueError("cfr documents need a version date")
+        return self
+
+
+SkipReason = Literal["no_alpha_token", "too_short", "numeral_only", "boilerplate"]
+
+
+class Chunk(_Model):
+    """One chunk of a document's normalized text. Offsets index that text; no text is stored.
+
+    ``indexable`` is False (with a ``skip_reason``) for junk the retriever should not rank:
+    the chunk keeps its id and offsets, so citations and the frozen manifest stay stable.
+    """
+
+    chunk_id: CitationId
+    doc_id: DocId
+    section_path: NonEmptyStr
+    chunk_index: int = Field(ge=0)
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    page_start: int | None = Field(default=None, ge=1)
+    page_end: int | None = Field(default=None, ge=1)
+    cfr_paragraph: str | None = None
+    approx_tokens: int = Field(ge=0)
+    text_sha256: Sha256
+    indexable: bool = True
+    skip_reason: SkipReason | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.indexable != (self.skip_reason is None):
+            raise ValueError("skip_reason is set exactly when indexable is False")
+        if parse_citation_id(self.chunk_id) != (self.doc_id, self.section_path, self.chunk_index):
+            raise ValueError("chunk_id must equal doc_id#section_path#chunk_index")
+        if self.end < self.start:
+            raise ValueError("end must not precede start")
+        if (self.page_start is None) != (self.page_end is None):
+            raise ValueError("page_start and page_end are set together")
+        if (
+            self.page_start is not None
+            and self.page_end is not None
+            and self.page_end < self.page_start
+        ):
+            raise ValueError("page_end must not precede page_start")
+        return self
+
+
+class CorpusMeta(_Model):
+    """Provenance of one built corpus. Committed text-free next to the manifests."""
+
+    version: NonEmptyStr
+    profile: CorpusProfile
+    inputs_sha256: dict[str, Sha256]  # guidance, ich, cfr catalogs and eCFR versions
+    config_sha256: Sha256  # sha256 of the canonical JSON of the ``chunking`` config section
+    chunker_version: NonEmptyStr
+    doc_count: int = Field(ge=0)
+    chunk_count: int = Field(ge=0)
+    counts_by_kind: dict[CorpusKind, int]
+    missing: list[str] = Field(default_factory=list)
+    docs_manifest_sha256: Sha256
+    chunks_manifest_sha256: Sha256
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if sum(self.counts_by_kind.values()) != self.doc_count:
+            raise ValueError("counts_by_kind must sum to doc_count")
+        return self
+
+
+class CorpusSection(_Model):
+    profile: CorpusProfile = "full"  # ruling R1
+    guidance_total: int = Field(default=150, ge=0)  # "focused" profile only
+    distractor_seed: int = 20261011
+
+
+class ChunkingSection(_Model):
+    max_approx_tokens: int = Field(default=400, ge=1)
+    min_approx_tokens: int = Field(default=40, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.min_approx_tokens >= self.max_approx_tokens:
+            raise ValueError("min_approx_tokens must be below max_approx_tokens")
+        return self
+
+
+class PitSection(_Model):
+    cfr_clamp: bool = True  # ruling R3
+    strict_guidance: bool = False  # True: exclude anachronistic guidance (R2 sensitivity)
+
+
+class Bm25Section(_Model):
+    k1: float = Field(default=1.5, gt=0)
+    b: float = Field(default=0.75, ge=0, le=1)
+    stemmer: Literal["english"] = "english"
+    stopwords: Literal["en"] = "en"
+
+
+def _check_pinned(revision: str | None, weights_sha256: str | None) -> None:
+    if revision is not None and weights_sha256 is None:
+        raise ValueError("a pinned revision needs weights_sha256 (never load unpinned weights)")
+
+
+class DenseSection(_Model):
+    model: NonEmptyStr = "BAAI/bge-m3"
+    revision: GitSha | None = "5617a9f61b028005a4858fdac845db406aefb181"
+    weights_file: NonEmptyStr = "pytorch_model.bin"
+    weights_sha256: Sha256 | None = (
+        "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38"
+    )
+    max_seq_length: int = Field(default=1024, ge=1)
+    batch: int = Field(default=16, ge=1)
+    dtype: Literal["float32"] = "float32"
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        _check_pinned(self.revision, self.weights_sha256)
+        return self
+
+
+class HybridSection(_Model):
+    depth: int = Field(default=100, ge=1)
+    rrf_k: int = Field(default=60, ge=1)
+
+
+class RerankSection(_Model):
+    enabled: bool = False
+    model: NonEmptyStr = "BAAI/bge-reranker-v2-m3"
+    revision: GitSha | None = None
+    weights_sha256: Sha256 | None = None
+    depth: int = Field(default=50, ge=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        _check_pinned(self.revision, self.weights_sha256)
+        if self.enabled and (self.revision is None or self.weights_sha256 is None):
+            raise ValueError("rerank.enabled needs revision and weights_sha256")
+        return self
+
+
+class ContextSection(_Model):
+    k: int = Field(default=8, ge=1)
+    max_gold: int = Field(default=3, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.max_gold > self.k:
+            raise ValueError("max_gold must not exceed k")
+        return self
+
+
+class M1Section(_Model):
+    k: int = Field(default=8, ge=1)
+    threshold: int = Field(default=8, ge=0)
+    query_seed: int = 20261011
+
+
+class RetrievalConfig(_Model):
+    """``configs/retrieval.yaml``: every retrieval knob and seed, validated and hashed.
+
+    ``hybrid.depth`` must cover the deep search both condition contexts share
+    (``context.k + context.max_gold + 8``), so RETRIEVAL and ORACLE start from one list.
+    """
+
+    corpus: CorpusSection = CorpusSection()
+    chunking: ChunkingSection = ChunkingSection()
+    pit: PitSection = PitSection()
+    bm25: Bm25Section = Bm25Section()
+    dense: DenseSection = DenseSection()
+    hybrid: HybridSection = HybridSection()
+    rerank: RerankSection = RerankSection()
+    context: ContextSection = ContextSection()
+    m1: M1Section = M1Section()
+
+    @model_validator(mode="after")
+    def _depth(self) -> Self:
+        need = self.context.k + self.context.max_gold + 8
+        if self.hybrid.depth < need:
+            raise ValueError(
+                f"hybrid.depth {self.hybrid.depth} is below context.k + max_gold + 8 = {need}"
+            )
+        return self
+
+
+class PassageRef(_Model):
+    """One passage shown to the model: ids and flags only, never text."""
+
+    chunk_id: CitationId
+    is_gold: bool | None = None  # ORACLE only (None in RETRIEVAL: gold is not known there)
+    retriever_rank: int | None = Field(default=None, ge=1)  # rank in the unrestricted search
+    # Metadata for analysis, never shown to the model (rulings R2, R3).
+    anachronistic: bool = False
+    clamped: bool = False
+
+
+class CutTarget(_Model):
+    """A gold target the ORACLE did not apply, with why."""
+
+    target: NonEmptyStr
+    reason: Literal["beyond_max_gold", "nothing_to_displace"]
+
+
+class ContextBundle(_Model):
+    """The passages of one RETRIEVAL or ORACLE item, in presentation order. Text-free."""
+
+    item_id: NonEmptyStr
+    condition: Condition
+    letter_date: date
+    query_sha256: Sha256
+    passages: list[PassageRef]
+    order_seed: Sha256  # sha256 of the item id; the same permutation rule in both conditions
+    corpus_version: NonEmptyStr
+    chunk_manifest_sha256: Sha256 | None = None  # the store's chunk manifest; None: synthetic
+    retrieval_config_sha256: Sha256  # context-relevant config sections only
+    # Which retriever ranked the passages (``Retriever.name``). Not in the config hash, so run keys
+    # do not change; None on bundles frozen before this field existed.
+    retriever: NonEmptyStr | None = None
+    gold_unavailable: list[str] = Field(default_factory=list)  # gold targets with no eligible chunk
+    # ORACLE (R6): chunks inserted for uncovered gold, the passages they displaced, gold targets
+    # not applied (beyond max_gold, or nothing non-gold left to displace), approx token total.
+    inserted_gold: list[str] = Field(default_factory=list)
+    displaced: list[str] = Field(default_factory=list)
+    cut_targets: list[CutTarget] = Field(default_factory=list)
+    passage_tokens: int = Field(default=0, ge=0)
+    # sha256 of the canonical JSON of the item's rendered input fields (the quote and the passage
+    # block), i.e. what the run key's ``input_sha256`` will be; None for a hand-made bundle.
+    input_sha256: Sha256 | None = None
+
+    @property
+    def passage_ids(self) -> list[str]:
+        return [p.chunk_id for p in self.passages]
+
+
+class DenseIndexMeta(_Model):
+    """Provenance of one dense embedding index. Committed text-free (no vectors, no text)."""
+
+    corpus_version: NonEmptyStr
+    model: NonEmptyStr
+    revision: GitSha
+    weights_sha256: Sha256
+    sentence_transformers: NonEmptyStr
+    transformers: NonEmptyStr
+    torch: NonEmptyStr
+    device: NonEmptyStr
+    dtype: Literal["float32"]
+    max_seq_length: int = Field(ge=1)
+    batch: int = Field(ge=1)
+    chunk_manifest_sha256: Sha256
+    config_sha256: Sha256  # the retrieval.yaml the index was built under
+    chunk_ids_sha256: Sha256  # sha256 of the newline-joined, sorted indexed chunk ids
+    index_texts_sha256: Sha256  # sha256 of the newline-joined index views that were embedded
+    embeddings_sha256: Sha256
+    shape: tuple[int, int]
+    encode_seconds: float = Field(ge=0)  # summed over every (resumed) session
+    chunks_per_second: float = Field(ge=0)
+
+
+# --- Run matrix (PR 7) --------------------------------------------------------------------
+
+
+class MatrixPrompts(_Model):
+    """Prompt names (``prompts/<name>.md``) a matrix runs with."""
+
+    T1: NonEmptyStr = "t1_extraction.v2"
+    T2_closed: NonEmptyStr = "t2t3_classify_map_closed.v1"
+    T2_rag: NonEmptyStr = "t2t3_classify_map_rag.v1"
+    T4_closed: NonEmptyStr = "t4_remediation_closed.v1"
+    T4_rag: NonEmptyStr = "t4_remediation_rag.v1"
+
+
+def _duplicates(items: list[str]) -> set[str]:
+    return {x for x in items if items.count(x) > 1}
+
+
+class RunMatrix(_Model):
+    """One named experiment matrix (``configs/runs.yaml``).
+
+    ``T2`` is the single T2+T3 call (D-015). T1 is always closed-book; ``conditions`` apply to
+    T2. ORACLE runs on gold inputs only (C13). ``t23_inputs``: ``gold`` = ``<letter>#g<idx>``
+    items, ``model`` = ``<letter>#d<idx>`` items from the cached T1 output.
+    """
+
+    name: NonEmptyStr
+    split: Literal["dev", "test"]
+    letters: Literal["pilot", "gold", "all", "sample", "unannotated"]
+    gold: NonEmptyStr | None = None  # frozen gold version (test: required)
+    dev_gold: Path | None = None  # unfrozen dev annotation file (dev only)
+    allow_unannotated_dev: bool = False  # C3: lets ``letters: all`` through
+    tasks: list[Literal["T1", "T2", "T4"]] = Field(min_length=1)
+    t23_inputs: list[Literal["gold", "model"]] = Field(min_length=1)
+    conditions: list[Condition] = Field(min_length=1)
+    models: list[NonEmptyStr] = Field(min_length=1)
+    trials: int = Field(ge=1)
+    prompts: MatrixPrompts = MatrixPrompts()
+    corpus: NonEmptyStr | None = None
+    retriever: Literal["bm25", "dense", "hybrid"] = "hybrid"
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.split == "test" and self.letters in ("pilot", "gold", "all"):
+            raise ValueError(f"test split cannot use letters: {self.letters}")
+        if self.split == "dev" and self.letters in ("sample", "unannotated"):
+            raise ValueError(f"dev split cannot use letters: {self.letters}")
+        if self.letters == "all" and not self.allow_unannotated_dev:
+            raise ValueError("letters: all needs allow_unannotated_dev (C3); use pilot or gold")
+        if self.split == "test" and self.gold is None:
+            raise ValueError("a test matrix needs a frozen gold version")
+        if self.split == "test" and self.dev_gold is not None:
+            raise ValueError("dev_gold is dev only")
+        if self.letters == "gold" and (self.gold is None) == (self.dev_gold is None):
+            raise ValueError("letters: gold needs exactly one of gold and dev_gold")
+        if "gold" in self.t23_inputs and self.letters not in ("gold", "sample"):
+            raise ValueError("gold inputs need letters: gold (dev) or sample (test)")
+        if set(self.conditions) != {Condition.CLOSED_BOOK} and self.corpus is None:
+            raise ValueError("retrieval and oracle conditions need a corpus version")
+        if Condition.ORACLE in self.conditions and "gold" not in self.t23_inputs:
+            raise ValueError("oracle runs on gold inputs only (C13): add gold to t23_inputs")
+        if len(set(self.conditions)) != len(self.conditions):
+            raise ValueError("duplicate conditions")
+        if len(set(self.models)) != len(self.models):
+            raise ValueError(f"duplicate model aliases: {sorted(_duplicates(self.models))}")
+        return self
+
+
+class ContextsMeta(_Model):
+    """Provenance of one frozen contexts file (``contexts-*.meta.json``). Text-free, no clock."""
+
+    corpus_version: NonEmptyStr
+    corpus_meta_sha256: Sha256
+    chunk_manifest_sha256: Sha256
+    docs_manifest_sha256: Sha256
+    index_meta_sha256: Sha256 | None  # the dense index meta; None for BM25-only
+    index_view_version: NonEmptyStr
+    retriever: Literal["bm25", "dense", "hybrid"]
+    retrieval_config_sha256: Sha256  # the context-relevant sections (as in each bundle)
+    retrieval_config_file_sha256: Sha256  # the whole configs/retrieval.yaml bytes
+    condition: Condition
+    split: Literal["dev", "test"]
+    inputs: Literal["g", "d"]
+    model: NonEmptyStr | None  # the model whose T1 output made the #d items; None for #g
+    items_source: NonEmptyStr  # e.g. "dev-gold:<file>", "gold:v1:test", "t1-cache:<model>@<ver>"
+    n_items: int = Field(ge=0)
+    bundles_sha256: Sha256  # sha256 of the bundles file bytes
+    # item id -> why it has no bundle (text-free, e.g. a quote that is only redactions); the run
+    # shows these items as skipped with this reason. Omitted from the file when empty.
+    skipped: dict[str, NonEmptyStr] = Field(default_factory=dict)
+
+
+# --- Support verifier ---------------------------------------------------------------------
+
+
+class VerifierConfig(_Model):
+    """``configs/verifier.yaml``: the pinned support verifier (MiniCheck, C-4). Weights are
+    checked against ``weights_sha256`` before anything is loaded."""
+
+    model: NonEmptyStr
+    revision: GitSha
+    weights_sha256: Sha256
+    weights_file: NonEmptyStr
+    weights_bytes: int | None = Field(default=None, ge=1)  # informational: the pin command's size
+    input_format: Literal["minicheck-ft5-v1"] = "minicheck-ft5-v1"
+    max_input_length: int = Field(default=2048, ge=1)
+    chunk_words: int = Field(default=500, ge=1)
+    dtype: Literal["float32"] = "float32"
+    batch: int = Field(default=8, ge=1)
+    device: NonEmptyStr = "auto"
+    threshold_grid_step: float = Field(default=0.01, gt=0, le=0.5)
+
+
+class SupportScoreRecord(_Model):
+    """One cached (premise, claim) support score. Text-free: shas only. ``n_chunks`` is the
+    number of 500-word windows the premise was scored in (the score is their max);
+    ``truncated`` is set by a verifier that had to cut its input."""
+
+    cache_key: Sha256
+    verifier_version: NonEmptyStr
+    config_sha256: Sha256
+    premise_sha256: Sha256
+    claim_sha256: Sha256
+    score: float = Field(ge=0.0, le=1.0)
+    n_chunks: int = Field(ge=1)
+    truncated: bool = False
+
+
+class ThresholdLock(_Model):
+    """``data/manifests/verifier-threshold-<devset>.json``: the verifier threshold fitted on the
+    human-labelled dev set (D-007) and everything that pins it. The one definition both the
+    writer (``verify threshold``) and the reader (``score remediation``) use."""
+
+    devset: NonEmptyStr  # the dev set label, e.g. "v1" or "v1-smoke"
+    tau: float = Field(gt=0.0, lt=1.0)
+    grid_step: float = Field(gt=0, le=0.5)
+    verifier_version: NonEmptyStr
+    config_sha256: Sha256
+    devset_manifest_sha256: Sha256
+    labels_sha256: Sha256  # the R1 label sheet
+    labels_r2_sha256: Sha256 | None  # the R2 sheet; None when there is none (no kappa)
+    n_units: int = Field(ge=2)
+    n_supported: int = Field(ge=1)
+    n_not_supported: int = Field(ge=1)
+    n_unclear: int = Field(ge=0)  # excluded from the fit
+    bacc_at_tau: float = Field(ge=0.0, le=1.0)
+    bacc_at_tau_ci: tuple[float | None, float | None]
+    bacc_at_0_5: float = Field(ge=0.0, le=1.0)
+    bacc_at_0_5_ci: tuple[float | None, float | None]
+    n_families: int = Field(ge=0)
+    kappa_r1_r2: float | None = None
+    n_overlap: int = Field(ge=0)

@@ -208,3 +208,43 @@ def test_rsync_excludes_only_top_level_runs(tmp_path: Path) -> None:
     work = next((e.scratch / "work").iterdir())
     assert (work / "src" / "pkg" / "runs" / "mod.py").read_text() == "X = 1"
     assert not (work / "runs").exists()
+
+
+VLLM_STUB = """#!/bin/bash
+echo "$@" > "$STUB_DIR/vllm.args"
+echo "$HF_HOME" > "$STUB_DIR/vllm.hf_home"
+echo $$ > "$STUB_DIR/server.pid"
+touch "$STUB_DIR/ready"
+exec sleep 300
+"""
+
+
+def test_vllm_bin_serves_directly_without_apptainer(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    (e.stub / "bin" / "apptainer").unlink()
+    (e.scratch / "img.sif").unlink()
+    vllm = e.stub / "vllm"
+    vllm.write_text(VLLM_STUB)
+    vllm.chmod(0o755)
+    e.env["APPTAINER_IMAGE"] = str(e.scratch / "missing.sif")
+    r = e.run("echo ran-cmd", VLLM_BIN=str(vllm), VLLM_ARGS="--max-model-len 32768")
+    assert r.returncode == 0, r.stderr
+    assert "ran-cmd" in r.stdout
+    assert (e.stub / "vllm.args").read_text().split() == [
+        *("serve", "org/model", "--revision", "abc123", "--port", "8000"),
+        *("--host", "127.0.0.1", "--max-model-len", "32768"),
+    ]
+    assert (e.stub / "vllm.hf_home").read_text().strip() == str(e.scratch / "hf")
+    assert not (e.stub / "apptainer.args").exists()
+    assert e.wait_server_dead()
+
+
+def test_vllm_bin_must_be_an_executable_file(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    not_exec = e.stub / "vllm"
+    not_exec.write_text(VLLM_STUB)
+    not_exec.chmod(0o644)
+    r = e.run("echo no", VLLM_BIN=str(not_exec))
+    assert r.returncode == 2
+    assert f"VLLM_BIN is not an executable file: {not_exec}" in r.stderr
+    assert not (e.stub / "server.pid").exists()

@@ -34,6 +34,10 @@ class DownloadError(RuntimeError):
     pass
 
 
+class ShaMismatchError(DownloadError):
+    """The downloaded bytes do not hash to the pinned sha256 (upstream changed)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Downloaded:
     path: Path
@@ -119,6 +123,6 @@ def download(
         raise DownloadError(f"{url} returned an empty body")
     if expected_sha256 is not None and sha != expected_sha256:
         part.unlink()
-        raise DownloadError(f"{url}: sha256 {sha} != expected {expected_sha256}")
+        raise ShaMismatchError(f"{url}: sha256 {sha} != expected {expected_sha256}")
     part.replace(dest)
     return Downloaded(dest, sha, size, reused=False)

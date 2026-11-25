@@ -29,6 +29,7 @@ from crl_bench.annotation.freeze import (
     GoldError,
     freeze,
     freeze_silver,
+    load_gold,
 )
 from crl_bench.annotation.importer import AnnotationImportError, import_export, letter_ids_in
 from crl_bench.annotation.sample import sample_path, split_letter_ids, write_sample
@@ -71,6 +72,7 @@ from crl_bench.corpus.config import RetrievalConfigError, load_retrieval_config
 from crl_bench.corpus.fetch import (
     CorpusSelectionError,
     fetch_corpus,
+    gold_guidance_targets,
     load_references,
     select_documents,
     source_file,
@@ -504,6 +506,11 @@ def corpus_fetch(
         bool,
         typer.Option(help="Deliberately re-freeze a changed corpus (every byte is still pinned)."),
     ] = False,
+    gold_version: Annotated[
+        str | None,
+        typer.Option(help="Frozen gold whose cited guidance joins the corpus (C12), e.g. v1."),
+    ] = None,
+    gold_dir: Annotated[Path, typer.Option(help="Gold directory.")] = Path("data/gold"),
 ) -> None:
     """Fetch the corpus sources (sha-pinned, paced, resumable) and freeze their manifest."""
     try:
@@ -515,10 +522,25 @@ def corpus_fetch(
                 update={"corpus": cfg.corpus.model_copy(update={"profile": profile})}
             )
         catalogs = load_catalogs(manifest_dir, catalog_dir)
+        gold_targets: set[str] = set()
+        if gold_version is not None:
+            golds = [
+                g
+                for split in ("test", "dev")
+                if (gold_dir / gold_version / f"gold-{gold_version}-{split}.jsonl").is_file()
+                for g in load_gold(
+                    gold_version, split, gold_dir=gold_dir, manifest_dir=manifest_dir
+                )
+            ]
+            if not golds:
+                raise FileNotFoundError(f"no frozen gold {gold_version!r} under {gold_dir}")
+            gold_targets = gold_guidance_targets(golds, (r.guidance_id for r in catalogs.guidance))
+            typer.echo(f"gold {gold_version}: {len(gold_targets)} cited guidance targets")
         selection = select_documents(
             catalogs,
             load_references(manifest_dir),
             cfg,
+            gold_targets=gold_targets,
             ich_dates=load_ich_dates(catalog_dir / "ich-dates.yaml"),
             ich_chains=load_ich_chains(catalog_dir / "ich-chains.yaml"),
         )
@@ -536,6 +558,7 @@ def corpus_fetch(
     except (
         CatalogsMissingError,
         CorpusSelectionError,
+        GoldError,
         RetrievalConfigError,
         SnapshotError,
         DownloadError,

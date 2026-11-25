@@ -20,6 +20,7 @@ from crl_bench.corpus.fetch import (
     CorpusSelectionError,
     DocSelection,
     fetch_corpus,
+    gold_guidance_targets,
     select_documents,
     sources_paths,
 )
@@ -33,6 +34,7 @@ from crl_bench.ingest.download import (
 from crl_bench.ingest.snapshot import SnapshotError
 from crl_bench.references.resolve import Catalogs
 from crl_bench.schemas import (
+    GoldLetter,
     GuidanceRecord,
     IchRecord,
     LetterReference,
@@ -810,3 +812,80 @@ def test_committed_ich_dates_and_chains_cover_the_committed_catalog() -> None:
     assert windows["S6(R1)"] == (date(2011, 6, 30), None)
     assert windows["E6(R2)"][1] == windows["E6(R3)"][0]  # a chain closes at the next revision
     assert all(v[1] is None or v[0] < v[1] for v in windows.values())
+
+
+# ---- C12: frozen gold's cited guidance joins the corpus (D-025) ---------------------------------
+
+
+def _gold_with_refs(*targets: list[str]) -> GoldLetter:
+    from crl_bench.schemas import Category, CharSpan, CitationStatus, GoldDeficiency, GoldReference
+
+    refs = [
+        GoldReference(
+            text="ref",
+            source="named_in_letter",
+            origin="ai_suggested",
+            status=CitationStatus.RESOLVED if t else CitationStatus.UNRESOLVED,
+            targets=t,
+        )
+        for t in targets
+    ]
+    return GoldLetter(
+        letter_id="crl-a",
+        text_sha256="a" * 64,
+        annotator="SILVER",
+        deficiencies=[
+            GoldDeficiency(
+                span=CharSpan(start=0, end=1),
+                quote="x",
+                primary_category=Category.OTHER,
+                references=refs,
+            )
+        ],
+    )
+
+
+def test_gold_guidance_targets_keeps_only_catalog_guidance_ids() -> None:
+    golds = [
+        _gold_with_refs(["21 CFR 211"], ["g-device"], []),
+        _gold_with_refs(["ICH E6(R3)", "g-cited"]),
+    ]
+    got = gold_guidance_targets(golds, ["g-device", "g-cited", "g-unused"])
+    assert got == {"g-device", "g-cited"}
+    assert gold_guidance_targets([], ["g-device"]) == set()
+
+
+def test_cli_gold_version_passes_gold_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    import crl_bench.cli as cli
+    from crl_bench.cli import app
+
+    _, args = _cli_world(tmp_path, monkeypatch)
+    seen: dict[str, set[str]] = {}
+    real_select = select_documents
+
+    def spy(*a: Any, **k: Any) -> list[DocSelection]:
+        seen["gold"] = set(k["gold_targets"])
+        return real_select(*a, **k)
+
+    monkeypatch.setattr(cli, "select_documents", spy)
+    gold_dir = tmp_path / "gold"
+    missing = CliRunner().invoke(app, [*args, "--gold-version", "v9", "--gold-dir", str(gold_dir)])
+    assert missing.exit_code == 1
+    assert "no frozen gold 'v9'" in missing.stderr
+
+    (gold_dir / "v1").mkdir(parents=True)
+    (gold_dir / "v1" / "gold-v1-test.jsonl").write_text("{}\n", "utf-8")
+    golds = [_gold_with_refs(["21 CFR 211"])]
+    monkeypatch.setattr(cli, "load_gold", lambda v, split, **k: golds if split == "test" else [])
+    monkeypatch.setattr(cli, "gold_guidance_targets", lambda g, ids: {"stub-target"})
+    res = CliRunner().invoke(app, [*args, "--gold-version", "v1", "--gold-dir", str(gold_dir)])
+    assert "gold v1: 1 cited guidance targets" in res.stdout
+    assert seen["gold"] == {"stub-target"}
+
+    seen.clear()
+    assert CliRunner().invoke(app, args).exit_code == 0
+    assert seen["gold"] == set()

@@ -1,0 +1,18 @@
+{
+  "version": "v2",
+  "profile": "full",
+  "doc_count": 1719,
+  "ok_count": 1712,
+  "removed_count": 5,
+  "counts_by_kind": {
+    "cfr": 491,
+    "fda_guidance": 1137,
+    "ich": 84
+  },
+  "missing": {
+    "fdag-data-standards-catalog": "https://www.fda.gov/media/185927/download: not a PDF (body does not start with %PDF-)",
+    "fdag-diversity-action-plans-improve-enrollment-participants-underrepresented-populations-clinical-studies": "no pdf_url in the catalog"
+  },
+  "total_bytes": 402457409,
+  "manifest_sha256": "58ff4539de3f321f986fc88b502f725d9fa1ffe18a3cba15f045b05ffe766f17"
+}

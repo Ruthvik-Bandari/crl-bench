@@ -1433,5 +1433,9 @@ the items below; D-024 otherwise stands.
 3. **Corpus v2 (C12).** The frozen labels (test and dev) cite 47 distinct targets. Five are not target ids of corpus v1: the
    part-level `21 CFR 210` and `21 CFR 211` (v1 holds 3 and 60 of their sections, so v2 adds nothing for them) and three
    guidance documents outside CDER and CBER (two from CDRH, one from the Office of the Commissioner; all in the guidance catalog
-   with a PDF). `corpus fetch --gold-version v1` passes the frozen labels' guidance targets to `select_documents`, and v2 is v1
-   plus those three documents.
+   with a PDF). `corpus fetch --gold-version v1` (new) passes the frozen labels' guidance targets to `select_documents`. The v2
+   fetch ledger was seeded with v1's frozen source hashes, so every v1 file is reused byte for byte and nothing FDA has revised
+   since is fetched. v2 is v1 plus four documents: the three gold-cited guidance documents and one guidance PDF whose v1 download
+   had failed and now succeeded (a distractor; no letter or label cites it). The 1,713 shared documents have identical text and
+   chunks. v2: 1,717 documents, 64,119 chunks (v1: 1,713 and 63,760), same config and chunker (`chunk-2`), docs manifest sha256
+   a38bbeadd3fe…, chunks manifest sha256 04fb0abaf95d…. The test matrices use v2; dev results stay on v1.

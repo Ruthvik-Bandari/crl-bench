@@ -1,0 +1,92 @@
+# Run matrices (PR 7). `crl-bench run --matrix <name> [--dry-run]`.
+# T2 is the single T2+T3 call (D-015). T1 is always closed-book; `conditions` apply to T2.
+# t23_inputs: gold = <letter>#g<idx> items, model = <letter>#d<idx> items from cached T1 trial 0.
+# ORACLE runs on gold inputs only (C13). 3 trials at temperature 0.7, seed 0 (C4; the models.yaml
+# params), effective seed = seed + trial.
+
+# Smoke: the 10 pilot letters on the 16k model (C5). Pilot letters have no gold, so model inputs.
+smoke-dev:
+  split: dev
+  letters: pilot
+  tasks: [T1, T2]
+  t23_inputs: [model]
+  conditions: [closed_book, retrieval]
+  models: [ollama-crl-qwen2.5-14b-16k]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T2_closed: t2t3_classify_map_closed.v1, T2_rag: t2t3_classify_map_rag.v1}
+  corpus: v1
+  retriever: hybrid
+
+# T4 smoke: remediation plans for the model-segmented #d deficiencies of the pilot letters. Needs
+# the cached T1 trial 0 and the committed #d bundles (RETRIEVAL reuses the T2 bundles, no new
+# contexts files). The prompts are the T4 pair; the T4 request list comes from the T1 output.
+smoke-dev-t4:
+  split: dev
+  letters: pilot
+  tasks: [T4]
+  t23_inputs: [model]
+  conditions: [closed_book, retrieval]
+  models: [ollama-crl-qwen2.5-14b-16k]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T4_closed: t4_remediation_closed.v1, T4_rag: t4_remediation_rag.v1}
+  corpus: v1
+  retriever: hybrid
+
+# Dev: every dev letter with gold. dev_gold is the `annotate import` output for the dev split
+# (written by the annotation workflow, not committed); a frozen dev gold uses `gold: <version>`.
+dev:
+  split: dev
+  letters: gold
+  dev_gold: data/gold/dev-annotation.jsonl
+  tasks: [T1, T2]
+  t23_inputs: [gold, model]
+  conditions: [closed_book, retrieval, oracle]
+  models: [ollama-crl-qwen2.5-14b-32k]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T2_closed: t2t3_classify_map_closed.v1, T2_rag: t2t3_classify_map_rag.v1}
+  corpus: v1
+  retriever: hybrid
+
+# Test: the gold sample, scored once. Refused until the test gold is frozen and tagged
+# gold-v1 (C2), and until corpus v2 exists (C12).
+test:
+  split: test
+  letters: sample
+  gold: v1
+  tasks: [T1, T2]
+  t23_inputs: [gold, model]
+  conditions: [closed_book, retrieval, oracle]
+  models: [ollama-crl-qwen2.5-14b-32k]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T2_closed: t2t3_classify_map_closed.v1, T2_rag: t2t3_classify_map_rag.v1}
+  corpus: v2
+  retriever: hybrid
+
+# T4 dev: as `dev` with remediation plans. Closed-book is a reference condition outside H3.
+dev-t4:
+  split: dev
+  letters: gold
+  dev_gold: data/gold/dev-annotation.jsonl
+  tasks: [T4]
+  t23_inputs: [gold, model]
+  conditions: [closed_book, retrieval, oracle]
+  models: [ollama-crl-qwen2.5-14b-32k]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T4_closed: t4_remediation_closed.v1, T4_rag: t4_remediation_rag.v1}
+  corpus: v1
+  retriever: hybrid
+
+# T4 test: as `test`. Refused until the test gold is frozen and tagged gold-v1 (C2), corpus v2
+# exists (C12) and the verifier is locked.
+test-t4:
+  split: test
+  letters: sample
+  gold: v1
+  tasks: [T4]
+  t23_inputs: [gold, model]
+  conditions: [closed_book, retrieval, oracle]
+  models: [ollama-crl-qwen2.5-14b-32k]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T4_closed: t4_remediation_closed.v1, T4_rag: t4_remediation_rag.v1}
+  corpus: v2
+  retriever: hybrid

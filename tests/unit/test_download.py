@@ -1,15 +1,23 @@
 from __future__ import annotations
 
 import io
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from http.client import HTTPMessage
 from pathlib import Path
 from typing import IO
 
 import pytest
 
 from crl_bench.hashing import sha256_bytes
-from crl_bench.ingest.download import DownloadError, Opener, check_url, download
+from crl_bench.ingest.download import (
+    CheckedRedirectHandler,
+    DownloadError,
+    Opener,
+    check_url,
+    download,
+)
 
 URL = "https://download.open.fda.gov/x.zip"
 
@@ -36,11 +44,40 @@ class _Boom(io.BytesIO):
         "https://evil.example.com/x.zip",
         "file:///etc/passwd",
         "https://download.open.fda.gov.evil.com/x.zip",
+        "https://www.fda.gov.evil.com/files/x.json",
+        "https://evil.com/www.fda.gov/x",
+        "https://www.ecfr.gov.evil.com/api/x",
+        "https://database.ich.org.evil.com/x.pdf",
+        "https://admin.ich.org.evil.com/api/v1/nodes",
+        "https://admin.ich.org/api/v1/nodes?bundle=guideline",  # no longer allowed (unused)
+        "https://ich.org/x.pdf",
+        "http://www.fda.gov/files/x.json",
+        "http://www.ecfr.gov/api/x",
+        "https://www.fda.gov@evil.com/x",
+        "https://www.fda.gov:443@evil.com/x",
+        "https://evil-www.fda.gov/x",
+        "https://fda.gov/x",
     ],
 )
 def test_rejects_non_fda_or_non_https(url: str) -> None:
     with pytest.raises(DownloadError, match="refusing"):
         check_url(url)
+
+
+def test_userinfo_does_not_change_the_real_host() -> None:
+    check_url("https://evil.com@www.fda.gov/x")  # the host is what follows the @
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.fda.gov/files/api/datatables/static/search-for-guidance.json",
+        "https://www.ecfr.gov/api/versioner/v1/titles.json",
+        "https://database.ich.org/sites/default/files/Q1A%28R2%29%20Guideline.pdf",
+    ],
+)
+def test_accepts_new_regulatory_hosts(url: str) -> None:
+    check_url(url)
 
 
 def test_downloads_and_hashes(tmp_path: Path) -> None:
@@ -88,3 +125,51 @@ def test_empty_body_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(DownloadError, match="empty"):
         download(URL, tmp_path / "a.zip", opener=opener_for(b""))
     assert list(tmp_path.iterdir()) == []
+
+
+def _redirect(newurl: str) -> urllib.request.Request | None:
+    return CheckedRedirectHandler().redirect_request(
+        urllib.request.Request(URL), io.BytesIO(), 302, "Found", HTTPMessage(), newurl
+    )
+
+
+@pytest.mark.parametrize(
+    "newurl",
+    ["https://evil.example.com/x", "http://download.open.fda.gov/x"],
+)
+def test_redirect_to_disallowed_target_is_refused(newurl: str) -> None:
+    with pytest.raises(DownloadError, match="refusing"):
+        _redirect(newurl)
+
+
+def test_redirect_to_allowed_target_is_followed() -> None:
+    new = _redirect("https://download.open.fda.gov/y")
+    assert new is not None
+    assert new.full_url == "https://download.open.fda.gov/y"
+
+
+def test_caller_host_header_is_dropped_but_accept_encoding_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crl_bench.ingest import download as dl
+
+    seen: list[urllib.request.Request] = []
+
+    class _Resp(io.BytesIO):
+        def geturl(self) -> str:
+            return "https://www.ecfr.gov/x"
+
+    class _Director:
+        def open(self, request: urllib.request.Request, timeout: int) -> _Resp:
+            seen.append(request)
+            return _Resp(b"")
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _Director())
+    dl.https_open(
+        "https://www.ecfr.gov/x",
+        {"Host": "evil.example.com", "hOsT": "evil2", "Accept-Encoding": "gzip"},
+    )
+    (request,) = seen
+    assert "host" not in {k.lower() for k in request.headers}
+    assert request.get_header("Accept-encoding") == "gzip"
+    assert request.get_header("User-agent", "").startswith("crl-bench/")

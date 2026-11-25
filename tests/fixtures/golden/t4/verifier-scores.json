@@ -1,0 +1,46 @@
+{
+ "_note": "fixed hash-derived scores for the golden T4 test; not a measurement",
+ "_synthetic": true,
+ "scores": [
+  {
+   "chunk_id": "cfr-211.22-v2000#body#0",
+   "claim": "E",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "G",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "cfr-211.68-v2000#body#0",
+   "claim": "R",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "g-syn00#body#0",
+   "claim": "D",
+   "score": 0.95
+  },
+  {
+   "chunk_id": "g-syn02#body#0",
+   "claim": "D",
+   "score": 0.62
+  },
+  {
+   "chunk_id": "g-syn03#body#0",
+   "claim": "D",
+   "score": 0.38
+  },
+  {
+   "chunk_id": "g-syn03#body#0",
+   "claim": "G",
+   "score": 0.12
+  },
+  {
+   "chunk_id": "ich-q1a-r2#body#0",
+   "claim": "G",
+   "score": 0.95
+  }
+ ]
+}

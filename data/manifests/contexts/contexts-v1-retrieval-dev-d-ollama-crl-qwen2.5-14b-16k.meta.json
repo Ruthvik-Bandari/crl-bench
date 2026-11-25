@@ -1,0 +1,18 @@
+{
+  "corpus_version": "v1",
+  "corpus_meta_sha256": "10189b8a8733320a8ec97d9b01d9017459fa53b93f732725f28b0f29270fd4f2",
+  "chunk_manifest_sha256": "2249ce155c50fd676dfd5066f7459e1b936aea8b2d03dab51630b69648f9d0ee",
+  "docs_manifest_sha256": "8722edbb272c6ade949768316290feeff0cd16e7763e0b5df749dbfae033cbdc",
+  "index_meta_sha256": "b973382addf88719b91b25eea0715c6f725c70b32f8ed80e905cc6391f0c970d",
+  "index_view_version": "index-2",
+  "retriever": "hybrid",
+  "retrieval_config_sha256": "b34fbb5644b42490d874923bf84c440cab845581bf78b363343a89bb1c7e21d7",
+  "retrieval_config_file_sha256": "3c3287b4e2d7c0ae0164fa9f2c6f4f7931df8ac889a7a399b7a752ea8db99e9f",
+  "condition": "retrieval",
+  "split": "dev",
+  "inputs": "d",
+  "model": "ollama-crl-qwen2.5-14b-16k",
+  "items_source": "t1-cache:ollama-crl-qwen2.5-14b-16k@crl-qwen2.5-14b-16k:latest@sha256:dce32098f420#t1prompt=72b698cf8d8d7173643012a5df4ff4f80d3f2e7b999160fd766bc52be36dd5f4",
+  "n_items": 49,
+  "bundles_sha256": "46ec8762f6a1f75d57f7432c91c4776fd25f5d2bbb0fbbee4b82a318ba056147"
+}

@@ -28,10 +28,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from crl_bench.hashing import sha256_text
 from crl_bench.ingest.download import Opener, download, fetch_bytes, https_open
+from crl_bench.ingest.snapshot import SnapshotError as SnapshotError
+from crl_bench.ingest.snapshot import guard_frozen, to_jsonl, write_snapshot
 from crl_bench.io import atomic_write_text
 from crl_bench.schemas import (
     ApplicationType,
@@ -53,10 +55,6 @@ _HEADER_CHARS = 2000
 _CRL_HEADER_LINE_RE = re.compile(r"^\s*COMPLETE\s+RESPONSE\s*$", re.IGNORECASE | re.MULTILINE)
 _APPROVABLE_RE = re.compile(r"application\s+is\s+(not\s+)?approvable", re.IGNORECASE)
 _STATUS = {"Approved": SourceArchive.APPROVED, "Unapproved": SourceArchive.UNAPPROVED}
-
-
-class SnapshotError(RuntimeError):
-    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,10 +262,6 @@ def manifest_paths(manifest_dir: Path, export_date: date) -> tuple[Path, Path]:
     return manifest_dir / f"{stem}.jsonl", manifest_dir / f"{stem}.meta.json"
 
 
-def _jsonl(rows: Sequence[BaseModel]) -> str:
-    return "".join(row.model_dump_json() + "\n" for row in rows)
-
-
 def load_letters(snap_dir: Path) -> list[Letter]:
     """Read ``letters.jsonl`` back, verifying every text against its recorded sha256."""
     letters = []
@@ -306,17 +300,16 @@ def ingest_snapshot(
     )
 
     letters = build_letters(read_archive(got.path))
-    manifest_text = _jsonl([letter.record for letter in letters])
+    manifest_text = to_jsonl([letter.record for letter in letters])
     manifest_sha = sha256_text(manifest_text)
-    if previous and previous.manifest_sha256 != manifest_sha:
-        raise SnapshotError(
-            f"classification or IDs changed for frozen export {partition.export_date} "
-            f"(manifest sha256 {manifest_sha[:12]} != frozen {previous.manifest_sha256[:12]}); "
-            f"nothing was written. Re-freeze deliberately by deleting {meta_path.name}"
-        )
+    guard_frozen(
+        previous.manifest_sha256 if previous else None,
+        manifest_sha,
+        meta_path,
+        f"export {partition.export_date}",
+    )
     rows = [LetterRow(**letter.record.model_dump(), text=letter.text) for letter in letters]
-    atomic_write_text(snap_dir / "letters.jsonl", _jsonl(rows))
-    atomic_write_text(manifest_path, manifest_text)
+    atomic_write_text(snap_dir / "letters.jsonl", to_jsonl(rows))
 
     meta = previous or SnapshotMeta(
         source="openfda_crl",
@@ -329,5 +322,5 @@ def ingest_snapshot(
         included_count=sum(letter.record.exclusion is None for letter in letters),
         manifest_sha256=manifest_sha,
     )
-    atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
+    write_snapshot(manifest_path, manifest_text, meta_path, meta)
     return meta

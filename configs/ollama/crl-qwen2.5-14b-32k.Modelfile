@@ -1,0 +1,4 @@
+# Base: qwen2.5:14b, digest 7cdf5a0187d5. Verify the derived digest with `ollama list` after
+# `ollama create` and record it in the run notes.
+FROM qwen2.5:14b
+PARAMETER num_ctx 32768

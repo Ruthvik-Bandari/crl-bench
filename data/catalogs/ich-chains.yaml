@@ -1,0 +1,15 @@
+# ICH supersession chains and non-superseding addenda (point-in-time validity).
+# A chain lists revisions oldest to newest; each revision is valid until the next one's date
+# (see ich-dates.yaml). Revisions of one guideline that are in no chain must be addenda: an
+# addendum is valid alongside its parent and supersedes nothing (E9(R1) adds to E9; E11(R1)
+# adds to E11). Chains are asserted mutually exclusive at build time.
+chains:
+  - [E6(R2), E6(R3)]
+  - [M7(R1), M7(R2)]
+  - [Q2(R1), Q2(R2)]
+  - [Q3C(R8), Q3C(R9)]
+  - [Q3D(R1), Q3D(R2)]
+  - [Q5A(R1), Q5A(R2)]
+addenda:
+  - E9(R1)
+  - E11(R1)

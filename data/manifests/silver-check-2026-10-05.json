@@ -15,7 +15,7 @@
  ],
  "n": 10,
  "rule": "random.Random('20261118/silver-check').sample(sorted(gold-sample letter ids), 10), ids sorted; no person picks letters",
- "sample_sha256": "f89472b3982bd746a96cc0a728814998554f3c39d64677435541c974ab13bade",
+ "sample_sha256": "0828ef840fd51e50883cb5b9fa741e413fc36163c6284c7c87034e5af6350304",
  "seed": 20261118,
  "split_sha256": "2d45d563fc63729faccb42f3952b3450e46a996a7d1b2884e8d7e46862623ff0"
 }

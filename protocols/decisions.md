@@ -1417,3 +1417,21 @@ the items below; D-024 otherwise stands.
    accepted 47 of 54 proposals (0.870); neither can be audited without a human spot check. (e) Headline numbers are agreement
    with AI-only silver, never accuracy; silver may favour LLM-style segmentation, which could favour some evaluated models over
    others.
+
+### D-025 · 2026-11-25 · adopted: Gold v1 freeze (AI-only silver) and corpus v2
+
+1. **Freeze.** `gold freeze --silver` (section 7a, step E) froze v1 on 2026-11-25: 78 test letters with 214 deficiencies and
+   5 dev letters, `label_source: "ai_only_silver"`. It ran on the PR #12 code (`feat/silver` at d78bc2c, the same files Anish
+   approved at f3cce6b on 2026-11-22) before that PR merged, so the test runs could start before the 2026-11-30 report deadline.
+   The freeze commit is on `feat/freeze-v1`, which stacks on `feat/silver`; tag `gold-v1`.
+2. **Two stale pins refreshed (no letter list changed).** The Oct 29 merge of `feat/pilot` regenerated the extraction manifest
+   and re-wrote the split (`gold split --force`, same split), which changed only the split's `inputs_sha256.extraction_manifest`.
+   The gold sample still pinned the old split file (`split_sha256` cfa911c3… instead of 2d45d563…), so the freeze refused. The
+   split's `letter_ids` are identical in both versions (228 dev, 220 test), and the sample's letter lists are unchanged. The fix
+   rewrites that one field in `gold-sample-2026-10-05.json` and, in turn, `sample_sha256` in `silver-check-2026-10-05.json`
+   (f89472b3… to 0828ef84…). Nothing else pins either file.
+3. **Corpus v2 (C12).** The frozen labels (test and dev) cite 47 distinct targets. Five are not target ids of corpus v1: the
+   part-level `21 CFR 210` and `21 CFR 211` (v1 holds 3 and 60 of their sections, so v2 adds nothing for them) and three
+   guidance documents outside CDER and CBER (two from CDRH, one from the Office of the Commissioner; all in the guidance catalog
+   with a PDF). `corpus fetch --gold-version v1` passes the frozen labels' guidance targets to `select_documents`, and v2 is v1
+   plus those three documents.

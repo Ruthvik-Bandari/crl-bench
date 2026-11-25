@@ -1,0 +1,68 @@
+{
+ "anchor": {
+  "extraction_manifest_sha256": "3a9c69bc438e343a2feec3c7efa0788c68fb7010acfb948fdc165de4635b3d05",
+  "extraction_meta_sha256": "762c7c1aec4debd07302bd19888d9b1032f4d40467fe95ce7ea5305c186458c1",
+  "letters_extractor_version": "letters-2",
+  "letters_in_digest": 448,
+  "text_sha256_digest": "88587f4351be84fcacce0f811449aeb99e1d57d1d6bff1fba5ac61127e32602a"
+ },
+ "annotator_aliases": [
+  "AI1",
+  "AI2",
+  "SILVER"
+ ],
+ "check_report_sha256": "95e205fd2640bd2b6c07686cdc220d446875ec582aa390663ee37fa5edd805f9",
+ "codebook_version": "1.3",
+ "counts": {
+  "check_letters": 10,
+  "dev_deficiencies_by_primary_category": {
+   "clinical_efficacy": 1,
+   "clinical_pharmacology_biopharmaceutics": 3,
+   "device_human_factors": 1,
+   "facility_inspections": 1,
+   "labeling": 24,
+   "product_quality": 1,
+   "study_conduct_data_integrity": 2
+  },
+  "dev_gold_letters": 5,
+  "sample_letters": 78,
+  "test_deficiencies": 214,
+  "test_deficiencies_by_primary_category": {
+   "clinical_efficacy": 15,
+   "clinical_pharmacology_biopharmaceutics": 8,
+   "clinical_safety": 10,
+   "device_human_factors": 24,
+   "facility_inspections": 62,
+   "labeling": 26,
+   "nonclinical": 8,
+   "other": 1,
+   "product_quality": 53,
+   "regulatory_administrative": 5,
+   "study_conduct_data_integrity": 2
+  },
+  "test_gold_letters": 78,
+  "test_letters_not_in_sample": 142
+ },
+ "decision": "D-024 amendment",
+ "export": "2026-10-05",
+ "inputs_sha256": {
+  "check_a1": "990ec110d4432dc7d599e1c9abc2fb43e5dabb80ca2a00b592d335a557e28719",
+  "check_a2": "9d1c16fb8228f84efcc68e0d0dc9d50d1e759cf47188280d3d60be1b419327ea",
+  "check_manifest": "4354ae36ea3156545d5e14c681d8885bdb383fba799712aa7df826c039cf675d",
+  "check_report": "95e205fd2640bd2b6c07686cdc220d446875ec582aa390663ee37fa5edd805f9",
+  "codebook": "728fc6b188899a5a0dd1fb9ae5faf5b9d4a419b507be5d259087fd19c3784822",
+  "dev_gold": "ce31f5a8f9e3b41e005be833f81817b5345f02917618a852926d37bb5fab1782",
+  "sample_manifest": "0828ef840fd51e50883cb5b9fa741e413fc36163c6284c7c87034e5af6350304",
+  "silver": "67047c74ce2c74627ee0130ee03e2bf37c4b598c0de5de0da109d1d739fdbb0b",
+  "split_manifest": "2d45d563fc63729faccb42f3952b3450e46a996a7d1b2884e8d7e46862623ff0"
+ },
+ "label_source": "ai_only_silver",
+ "label_source_statement": "Labels: AI-only silver (D-024 amendment), no human validation",
+ "outputs_sha256": {
+  "dev": "ce31f5a8f9e3b41e005be833f81817b5345f02917618a852926d37bb5fab1782",
+  "test": "67047c74ce2c74627ee0130ee03e2bf37c4b598c0de5de0da109d1d739fdbb0b"
+ },
+ "sample_sha256": "0828ef840fd51e50883cb5b9fa741e413fc36163c6284c7c87034e5af6350304",
+ "split_sha256": "2d45d563fc63729faccb42f3952b3450e46a996a7d1b2884e8d7e46862623ff0",
+ "version": "v1"
+}

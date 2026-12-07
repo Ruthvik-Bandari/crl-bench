@@ -1439,3 +1439,27 @@ the items below; D-024 otherwise stands.
    had failed and now succeeded (a distractor; no letter or label cites it). The 1,713 shared documents have identical text and
    chunks. v2: 1,717 documents, 64,119 chunks (v1: 1,713 and 63,760), same config and chunker (`chunk-2`), docs manifest sha256
    a38bbeadd3fe…, chunks manifest sha256 04fb0abaf95d…. The test matrices use v2; dev results stay on v1.
+
+### D-026 · 2026-12-07 · adopted: Exploratory Claude arm on the dev gold only (amends D-024 item 6)
+
+User decision, 2026-12-07, after the gold v1 freeze. No test-set result of any model has been seen; this arm never runs on the
+test split.
+
+1. **What ran.** Claude Sonnet 5.5 (`claude-sonnet-5-5`) through the Claude Code CLI 2.1.337 in headless mode, on the user's
+   subscription, bridged to the OpenAI-compatible provider by `scripts/claude_cli_shim.py` on 127.0.0.1 (alias
+   `claude-cli-sonnet-5-5` in `configs/exploratory/models.yaml`). Each call is a fresh `claude -p` process: the benchmark system
+   prompt replaces Claude Code's, `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--no-session-persistence`, an
+   empty working directory (no CLAUDE.md), and the task schema passed to `--json-schema`. Matrix `claude-dev` in
+   `configs/exploratory/runs.yaml`: frozen dev gold v1 (5 letters, 33 deficiencies), T1 and gold-input T2+T3, closed-book,
+   3 trials. The same matrix ran `ollama-crl-qwen2.5-14b-16k` (T1 reused from the cache) as the open-weight comparison.
+2. **Why it is exploratory and never pooled.** (a) The labels are AI-only silver written by Claude Opus 5.5 (D-024, D-024a);
+   Sonnet 5.5 is the same family, so its agreement with the labels is likely inflated. This is the reason D-024 item 6 dropped
+   the arm; D-026 reinstates it only as a disclosed dev-only check. (b) The CLI exposes no temperature, seed or max_tokens, so
+   its trials are not comparable to temperature 0.7, seed 0 (D-021 amendment of 2026-11-11). (c) The served model can change
+   under the same id; the version records the CLI build. (d) 5 letters and 5 families: every CI carries the few-clusters
+   warning.
+3. **Results** (`reports/exploratory/score-dev-*.md`): Claude T1 F1 0.372 (P 0.800, R 0.242; 30 predicted vs 99 gold),
+   request coverage 0.321, T2 accuracy 0.939, macro-F1 0.788, ECE 0.101, document Hit@3 0.145, nonexistent-citation rate 0.000.
+   Qwen 16k: T1 F1 0.181 (P 0.205, R 0.162), coverage 0.088, T2 accuracy 0.879, macro-F1 0.735, ECE 0.110, Hit@3 0.087,
+   nonexistent 0.020. 213 calls, all `ok`, 0 format failures. Claude's CLI-reported list price was USD 0.55 (billed to the
+   subscription; the run records cost 0.0 because the bridge is local).

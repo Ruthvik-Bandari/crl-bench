@@ -157,3 +157,15 @@ without `--dry-run`.
 
 For the dev-set packet he receives only `packet-<devset>-R2.md`, after returning his A2 export; for the audit, only `annotation/audit/packet-R2.md`
 (never the key), and he returns his sheets before any audit report is made.
+
+## Exploratory Claude arm (D-026)
+
+Dev gold only, never the test split, never pooled with the headline models. Needs the Claude Code CLI logged in.
+
+```bash
+python scripts/claude_cli_shim.py --model claude-sonnet-5-5 --port 18930 &      # local bridge to `claude -p`
+uv run crl-bench run --matrix claude-dev --matrix-path configs/exploratory/runs.yaml \
+    --models-path configs/exploratory/models.yaml --reports-dir reports/exploratory
+uv run crl-bench score --split dev --gold v1 --model claude-cli-sonnet-5-5 \
+    --out reports/exploratory/score-dev-claude-cli-sonnet-5-5.md
+```

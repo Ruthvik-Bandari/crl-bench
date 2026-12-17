@@ -419,11 +419,11 @@ He does not run `verify run`, `verify devset export`, `score remediation` on dev
 - **Torch-free CI:** no import of `verification/minicheck.py` reachable from the CLI at import time.
 
 ### Critical Files for Implementation
-- /Users/ruthvikbandari/Desktop/Gen AI/crl-bench/src/crl_bench/schemas.py
-- /Users/ruthvikbandari/Desktop/Gen AI/crl-bench/src/crl_bench/runs/runner.py
-- /Users/ruthvikbandari/Desktop/Gen AI/crl-bench/src/crl_bench/runs/matrix.py
-- /Users/ruthvikbandari/Desktop/Gen AI/crl-bench/src/crl_bench/runs/execute.py
-- /Users/ruthvikbandari/Desktop/Gen AI/crl-bench/src/crl_bench/retrieval/dense.py (`fetch_verified`, the weights_only pattern to reuse)
+- src/crl_bench/schemas.py
+- src/crl_bench/runs/runner.py
+- src/crl_bench/runs/matrix.py
+- src/crl_bench/runs/execute.py
+- src/crl_bench/retrieval/dense.py (`fetch_verified`, the weights_only pattern to reuse)
 
 ---
 

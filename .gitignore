@@ -55,3 +55,8 @@ annotation/assist/
 annotation/verifier/
 # The audit key (audit id to run, model, condition) and the rater packets
 annotation/audit/
+
+# Test answer key: withheld from the public repo (kept in a private store)
+data/gold/v1/gold-v1-test.jsonl
+data/gold/v1/check/AI1.jsonl
+data/gold/v1/check/AI2.jsonl

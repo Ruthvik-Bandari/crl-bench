@@ -1,0 +1,11 @@
+CRL-Bench
+Copyright 2026 Ruthvik Nath Bandari
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+FDA Complete Response Letters and FDA guidance documents are works of the U.S. Government
+and are in the public domain (17 U.S.C. 105). ICH guidelines are not redistributed in this
+repository; only download scripts, metadata and hashes are included.
+
+The development answer key in data/gold/v1/gold-v1-dev.jsonl is licensed under the
+Creative Commons Attribution 4.0 International License (CC BY 4.0).

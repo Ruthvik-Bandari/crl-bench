@@ -1,18 +1,81 @@
 # CRL-Bench
 
-A citation-grounded assistant and benchmark for FDA **Complete Response Letters** (CRLs).
+[![CI](https://github.com/Ruthvik-Bandari/crl-bench/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruthvik-Bandari/crl-bench/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
+![Data: openFDA](https://img.shields.io/badge/data-openFDA-0b7285.svg)
 
-Given a CRL, the pipeline extracts each deficiency and the explicit FDA requests in it,
-classifies it, maps it to the governing FDA/ICH/CFR guidance, and drafts a remediation
-plan. Every guidance-backed action cites a passage, and a verifier flags actions the
-cited passage does not support. The benchmark compares models on extraction,
-citation support, request coverage, consistency, and calibration, using real FDA letters.
+**A citation-grounded benchmark for AI models reading FDA Complete Response Letters (CRLs).**
+
+When FDA cannot approve a drug or biologic application, it sends a Complete Response Letter
+listing every deficiency the sponsor must resolve. FDA now publishes these letters through
+openFDA. CRL-Bench tests whether language models can read them the way a regulatory reviewer
+would, and checks every answer in code.
 
 > Outputs are drafts for qualified regulatory reviewers, not regulatory advice.
 
-## Status
-Week 1 of 8. See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) and the amendment log
-[`protocols/decisions.md`](protocols/decisions.md).
+## Tasks
+
+| Task | The model must | Scored by |
+|---|---|---|
+| **T1 Extract** | Find each deficiency and quote the explicit FDA requests in it | Span-matched precision, recall, F1 against the answer key |
+| **T2 Classify** | Assign one of 11 review disciplines (CMC, clinical safety, facility, labeling, ...) | Accuracy, macro-F1, calibration (ECE) |
+| **T3 Cite** | Name the governing FDA guidance, ICH guideline or 21 CFR section | Hit@1 and Hit@3; citations to nonexistent documents are counted |
+| **T4 Plan** | Draft a remediation plan where every action cites a retrieved passage | Request coverage; a verifier flags actions the cited passage does not support |
+
+T2 to T4 run closed-book and with retrieved guidance passages, so the benchmark also measures
+how well a model uses sources.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Data
+    A[openFDA CRL snapshot<br/>448 letters] --> B[Extraction<br/>pypdfium2 + Tesseract OCR<br/>FOIA redactions preserved]
+    C[FDA guidance, ICH, eCFR<br/>catalogs] --> D[Corpus v2<br/>1,717 documents<br/>64,119 chunks]
+  end
+  D --> E[Retrieval<br/>BM25 + BGE-M3 dense<br/>hybrid RRF, point-in-time CFR]
+  B --> F[Runner<br/>pinned prompts, seeds, schemas<br/>content-addressed cache]
+  E --> F
+  M[Models<br/>vLLM, Ollama, hosted APIs] <--> F
+  F --> G[Checks<br/>JSON schema, citation resolver,<br/>support verifier]
+  G --> H[Scoring vs frozen answer key<br/>family-cluster bootstrap CIs]
+  H --> I[Reports and demo]
+```
+
+- **Reproducible by construction:** every model answer is cached with its model version, prompt
+  hash and schema hash, so scores replay without calling a model. Paid APIs need an explicit flag
+  and a budget cap.
+- **Leakage controls:** letters are split by application family (172 dev, 163 test families),
+  and the test split stays locked until its answer key is frozen and tagged.
+- **Tested:** `make verify` runs ruff, strict mypy, a schema-drift check and the unit and
+  golden-record tests (1,603 passing at release).
+
+## Early results (development letters)
+
+Four models on the 5 development letters (33 deficiencies, 3 trials each). These are early
+numbers: the answer key was drafted with AI assistance and is under expert review, and
+intervals are wide with 5 letters.
+
+| Measure | Claude Sonnet 5.5 | Qwen 2.5 14B (Ollama) | Qwen 2.5 14B (vLLM) | Mistral Small 24B (vLLM) |
+|---|---|---|---|---|
+| T1 F1 | 0.372 | 0.181 | 0.137 | 0.277 |
+| T1 recall | 0.242 | 0.162 | 0.111 | 0.242 |
+| T2 accuracy, closed-book | 0.939 | 0.879 | 0.909 | 0.566 |
+| T2 accuracy, with passages | 0.939 | 0.960 | 0.949 | 0.919 |
+| T3 Hit@3, closed-book | 0.145 | 0.087 | 0.087 | 0.029 |
+| T3 Hit@3, with passages | 0.797 | 0.159 | 0.217 | 0.377 |
+| Answers in the required format | 100% | 99.8% | 100% | 91.0% |
+
+Source reports: [`reports/exploratory/`](reports/exploratory/). Mistral's closed-book T2 score
+reflects answers that broke the required format (37 of 99), which count as wrong.
+
+## Answer key availability
+
+The development answer key (`data/gold/v1/gold-v1-dev.jsonl`) is public so the demo and scoring
+run end to end. The **test answer key is withheld** to keep it out of model training data; its
+SHA-256 is recorded in `data/gold/v1/gold-v1.meta.json` so results can be verified. Researchers
+who want to score a model on the test split can open an issue.
 
 ## Quickstart
 Requires [uv](https://docs.astral.sh/uv/), Python 3.12, and Tesseract (`brew install tesseract` / `apt-get install tesseract-ocr`).
@@ -266,4 +329,16 @@ guidance PDFs under `data/corpus-inputs/` (public domain, 17 U.S.C. §105; D-017
 
 Code is licensed under [Apache-2.0](LICENSE).
 
-Authors: Ruthvik Nath Bandari, Anish Indurthy (Northeastern University, AAI 6665).
+Letter text and FDA guidance are U.S. government works in the public domain. The development
+answer key is released under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+Copyright 2026 Ruthvik Nath Bandari. See [NOTICE](NOTICE).
+
+## Citation
+
+If you use CRL-Bench, please cite it with the metadata in [`CITATION.cff`](CITATION.cff).
+
+## Authors
+
+Ruthvik Nath Bandari (design and implementation) and Anish Indurthy (verification and
+annotation), Northeastern University.

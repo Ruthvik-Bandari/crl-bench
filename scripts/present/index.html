@@ -27,7 +27,7 @@ section{padding:56px 0;border-bottom:1px solid var(--line)}
 h1{font:800 clamp(40px,7vw,76px)/1 ui-serif,Georgia,"Times New Roman",serif;letter-spacing:-.02em;margin:0 0 14px}
 h2{font:800 clamp(28px,4vw,40px)/1.1 ui-serif,Georgia,serif;margin:0 0 8px;letter-spacing:-.01em}
 h3{font-size:19px;margin:0 0 6px}
-.kicker{text-transform:uppercase;letter-spacing:.12em;font-size:13px;font-weight:700;color:var(--claude);margin:0 0 10px}
+.kicker{font-size:17px;font-weight:600;color:var(--claude);margin:-4px 0 12px}
 .lede{font-size:clamp(18px,2.2vw,22px);color:var(--ink2);max-width:760px;margin:0}
 .muted{color:var(--ink2)}
 .small{font-size:14px}
@@ -50,7 +50,7 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft
 .step p{margin:0;font-size:15px;color:var(--ink2)}
 .uses{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:20px}
 /* caveat */
-.caveat{border-left:6px solid var(--warn);background:#fbf1dc;border-radius:10px;padding:14px 18px;margin:22px 0}
+.caveat{border:1px solid var(--warn);background:#fbf1dc;border-radius:10px;padding:14px 18px;margin:22px 0}
 .caveat strong{color:#5e3d00}
 .caveat ul{margin:6px 0 0;padding-left:20px}
 /* charts */
@@ -112,15 +112,15 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 
 <main>
 <section id="what"><div class="wrap">
-  <p class="kicker">AAI 6665 final project</p>
   <h1>CRL-Bench</h1>
+  <p class="kicker">AAI 6665 final project</p>
   <p class="lede">When the FDA refuses to approve a drug, it sends a Complete Response Letter listing every problem. CRL-Bench tests whether large language models can read these real letters, find each problem, classify it, cite the right FDA guidance, and draft a fix plan.</p>
   <div class="grid stats" id="stats" aria-live="polite"></div>
 </div></section>
 
 <section id="genai"><div class="wrap">
-  <p class="kicker">The pipeline</p>
   <h2>How generative AI is used</h2>
+  <p class="kicker">The pipeline</p>
   <p class="lede">Four steps are done by a language model. Every model answer is then checked by code that does not trust the model.</p>
   <div class="flow">
     <div class="step"><span class="chip data">DATA</span><h3>Real FDA letters</h3><p>Public letters from openFDA. Scanned PDFs are read with OCR.</p></div>
@@ -138,8 +138,8 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 </div></section>
 
 <section id="scores"><div class="wrap">
-  <p class="kicker">Results on the 5 development letters</p>
   <h2>Which model scored what</h2>
+  <p class="kicker">Results on the 5 development letters</p>
   <div class="caveat" role="note"><strong>Read these as a first look, not a final ranking.</strong>
     <ul>
       <li>Claude wrote the answer key, so a Claude model is likely to agree with it more than it deserves.</li>
@@ -153,16 +153,16 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 </div></section>
 
 <section id="reliability"><div class="wrap">
-  <p class="kicker">Does the model follow the required format?</p>
   <h2>Reliability</h2>
+  <p class="kicker">Does the model follow the required format?</p>
   <p class="lede">A benchmark needs answers it can parse. This is the share of answers that broke the required JSON format, per task. Green is under the 5% limit we set in advance.</p>
   <div class="tablewrap"><table id="reltable"><caption class="hidden">Format failure rate by model and task</caption></table></div>
   <p class="src" id="relsrc"></p>
 </div></section>
 
 <section id="explore"><div class="wrap">
-  <p class="kicker">Look inside one letter</p>
   <h2>Letter explorer</h2>
+  <p class="kicker">Look inside one letter</p>
   <p class="lede">Pick a letter and a model. The letter is shown with the answer key's problems shaded, and the model's quotes highlighted green when they match the key and amber when they don't.</p>
   <div class="controls">
     <label>Letter<select id="selLetter"></select></label>
@@ -180,8 +180,8 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 </div></section>
 
 <section id="caveats"><div class="wrap">
-  <p class="kicker">What these results can and cannot say</p>
   <h2>Honest caveats and next steps</h2>
+  <p class="kicker">What these results can and cannot say</p>
   <div class="grid uses">
     <div class="card"><h3>AI-written answer key</h3><p class="muted small" id="labelsrc"></p></div>
     <div class="card"><h3>Small sample</h3><p class="muted small">Development results use 5 letters. The real test set (78 letters, 214 problems) is frozen and has not been scored yet.</p></div>

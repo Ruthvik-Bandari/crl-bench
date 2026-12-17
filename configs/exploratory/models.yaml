@@ -1,0 +1,58 @@
+# Exploratory Claude arm (D-026). Not a headline matrix; never pooled with configs/models.yaml models.
+# The Qwen alias is a verbatim copy of the one in configs/models.yaml so both models run from one file.
+# Start the bridge first: python scripts/claude_cli_shim.py --model claude-sonnet-5-5 --port 18930
+
+ollama-crl-qwen2.5-14b-16k:
+  provider: openai_compatible
+  base_url: http://localhost:11434/v1
+  model: crl-qwen2.5-14b-16k:latest  # Ollama lists locally created models with :latest
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  version_probe: ollama_digest
+  context_window: 16384
+  task_max_tokens: {T1: 4096, T2: 1024, T4: 2048}  # T2 covers the T2+T3 call
+
+# Claude Sonnet 5.5 through the Claude Code CLI (subscription), bridged by claude_cli_shim.py on 127.0.0.1:18930.
+# temperature, seed and max_tokens are not controllable through the CLI; the runner still records them.
+claude-cli-sonnet-5-5:
+  provider: openai_compatible
+  base_url: http://127.0.0.1:18930/v1
+  model: claude-sonnet-5-5
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 1
+  supports_json_schema: true
+  revision: claude-cli-2.1.337
+  context_window: 1000000
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}
+
+# Verbatim copies of the configs/models.yaml vLLM aliases, so the full-dev matrix runs from this one file.
+vllm-qwen2.5-14b:
+  provider: openai_compatible
+  base_url: http://localhost:18917/v1  # not vLLM's default 8000: shared GPU nodes run other users' servers
+  model: Qwen/Qwen2.5-14B-Instruct
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  revision: cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}
+
+vllm-mistral-small-24b:
+  provider: openai_compatible
+  base_url: http://localhost:18917/v1
+  model: mistralai/Mistral-Small-24B-Instruct-2501
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  revision: 9527884be6e5616bdd54de542f9ae13384489724
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}

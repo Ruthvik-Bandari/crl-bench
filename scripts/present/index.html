@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRL-Bench: benchmarking LLMs on FDA Complete Response Letters</title>
+<style>
+:root{
+  --paper:#ffffff; --card:#f5f6f6; --ink:#1d2b30; --ink2:#46535a; --line:#dde1e3; --soft:#eceff0;
+  --claude:#5f3dc4; --qlap:#1971c2; --qgpu:#0c8599; --mistral:#c2410c; --accent:#0b7285;
+  --gold:#6b6558; --ok:#17713a; --bad:#b3261e; --warn:#8a5a00;
+  --r:14px; --max:1120px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+a{color:inherit}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 20px}
+nav{position:sticky;top:0;z-index:5;background:rgba(255,255,255,.94);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;gap:6px;align-items:center;overflow-x:auto;padding-top:10px;padding-bottom:10px}
+nav b{margin-right:10px;white-space:nowrap}
+nav a{text-decoration:none;padding:6px 12px;border-radius:99px;font-size:15px;white-space:nowrap;color:var(--ink2)}
+nav a:hover,nav a:focus-visible{background:var(--soft);color:var(--ink)}
+:focus-visible{outline:3px solid var(--qlap);outline-offset:2px}
+section{padding:56px 0;border-bottom:1px solid var(--line);scroll-margin-top:56px}
+h1{font:800 clamp(40px,7vw,76px)/1 ui-serif,Georgia,"Times New Roman",serif;letter-spacing:-.02em;margin:0 0 14px}
+h2{font:800 clamp(28px,4vw,40px)/1.1 ui-serif,Georgia,serif;margin:0 0 8px;letter-spacing:-.01em}
+h3{font-size:19px;margin:0 0 6px}
+.kicker{font-size:17px;font-weight:600;color:var(--accent);margin:-4px 0 12px}
+.lede{font-size:clamp(18px,2.2vw,22px);color:var(--ink2);max-width:760px;margin:0}
+.muted{color:var(--ink2)}
+.small{font-size:14px}
+code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+.grid{display:grid;gap:14px}
+.stats{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-top:34px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px}
+.stat .n{font:800 40px/1 ui-serif,Georgia,serif;font-variant-numeric:tabular-nums}
+.stat .l{color:var(--ink2);font-size:15px;margin-top:6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px}
+/* pipeline */
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:28px;counter-reset:s}
+.step{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 16px 18px}
+.step::before{counter-increment:s;content:counter(s);position:absolute;top:-12px;left:14px;width:26px;height:26px;border-radius:50%;
+  background:var(--ink);color:#fff;font-weight:700;font-size:14px;display:grid;place-items:center}
+.chip{display:inline-block;font-size:12px;font-weight:700;letter-spacing:.04em;padding:3px 9px;border-radius:99px;margin:6px 0 8px}
+.chip.ai{background:#dbe4ff;color:#2b3a8c}
+.chip.chk{background:#dcefe2;color:#0f5129}
+.chip.data{background:#e6e3dc;color:#3f3b33}
+.step p{margin:0;font-size:15px;color:var(--ink2)}
+.uses{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:20px}
+/* caveat */
+.caveat{border:1px solid var(--warn);background:#fbf1dc;border-radius:10px;padding:14px 18px;margin:22px 0}
+.caveat strong{color:#5e3d00}
+.caveat ul{margin:6px 0 0;padding-left:20px}
+/* charts */
+.legend{display:flex;flex-wrap:wrap;gap:16px;margin:18px 0 6px;font-size:15px}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.sw{width:14px;height:14px;border-radius:4px;display:inline-block}
+.charts{grid-template-columns:repeat(auto-fit,minmax(min(100%,470px),1fr));margin-top:16px}
+.chart h3{display:flex;justify-content:space-between;gap:8px}
+.chart .q{font-size:14px;color:var(--ink2);margin:0 0 10px}
+.chart svg{width:100%;height:auto;display:block;overflow:visible}
+.bar{transform-origin:left;animation:grow .9s cubic-bezier(.2,.8,.2,1) both}
+@keyframes grow{from{transform:scaleX(0)}}
+.src{font-size:12px;color:var(--ink2);margin-top:8px}
+.verdicts{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));margin-top:20px}
+.verdict{border-top:6px solid var(--c)}
+.verdict ul{margin:8px 0 0;padding-left:20px}
+.verdict li{margin:4px 0}
+/* reliability */
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.tablewrap{overflow-x:auto;margin-top:18px;border:1px solid var(--line);border-radius:var(--r);background:var(--card)}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:15px}
+th{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink2)}
+td.cell{font-weight:700;text-align:center}
+.lvl0{background:#dcefe2;color:#0f5129}.lvl1{background:#fbf1dc;color:#5e3d00}.lvl2{background:#f8d7d3;color:#7d1a14}
+/* explorer */
+.controls{display:flex;flex-wrap:wrap;gap:14px;align-items:end;margin-top:20px}
+label{font-size:14px;font-weight:700;display:grid;gap:5px}
+select{font:inherit;font-size:16px;padding:9px 12px;border-radius:10px;border:1px solid #a9b2b7;background:#fff;color:var(--ink);min-width:200px;max-width:100%}
+.score3{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:18px}
+.explore{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px;margin-top:16px}
+@media (max-width:860px){.explore{grid-template-columns:1fr}}
+.letter{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:18px;max-height:560px;overflow:auto;
+  font:14px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.g{background:repeating-linear-gradient(135deg,#e9e5dc 0 6px,#f3f0e9 6px 12px)}
+.pm{background:#bfe5cb;box-shadow:inset 0 -3px 0 var(--ok)}
+.pu{background:#fde2b8;box-shadow:inset 0 -3px 0 var(--warn)}
+.g.pm{background:#bfe5cb}
+.flash{outline:3px solid var(--ink);outline-offset:1px;border-radius:2px}
+.letter{position:relative}
+.mark-legend{display:flex;flex-wrap:wrap;gap:14px;font-size:14px;margin-top:10px}
+.mark-legend i{display:inline-block;width:28px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px}
+.dlist{display:grid;gap:10px;max-height:560px;overflow:auto;padding-right:4px}
+.d{border:1px solid var(--line);border-left:6px solid var(--c);border-radius:10px;padding:10px 12px;background:var(--card);font-size:15px}
+.d button{all:unset;cursor:pointer;display:block}
+.d button:focus-visible{outline:3px solid var(--qlap);outline-offset:3px;border-radius:4px}
+.d .tag{font-size:12px;font-weight:700;letter-spacing:.04em}
+.yes{color:var(--ok)}.no{color:var(--bad)}
+.hidden{display:none}
+.empty{padding:20px;text-align:center;color:var(--ink2)}
+footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
+/* story */
+.hero{padding:72px 0 56px}
+.hero h1{max-width:900px}
+.journey{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:28px}
+.jstep{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;position:relative}
+.jstep .ico{font-size:30px;line-height:1}
+.jstep h3{margin-top:10px}
+.jstep p{margin:0;font-size:15px;color:var(--ink2)}
+.outcomes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px}
+.out{border-radius:var(--r);padding:18px;border:2px solid}
+.out.yes{border-color:#2b8a3e;background:#ebfbee}
+.out.no{border-color:#c92a2a;background:#fff5f5}
+.out h3{color:var(--ink)}
+.out p{margin:0;color:var(--ink2);font-size:15px}
+.excerpt{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;margin-top:24px}
+@media (max-width:860px){.excerpt{grid-template-columns:1fr}}
+.paper{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:22px;font:16px/1.7 ui-serif,Georgia,serif;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.paper mark{background:#fff3bf;box-shadow:inset 0 -3px 0 #f08c00;padding:1px 2px}
+.paper .tagline{font:600 13px ui-sans-serif,system-ui,sans-serif;color:var(--ink2);margin-bottom:10px}
+.tasks{display:grid;gap:10px}
+.task{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.task b{display:block;font-size:15px}
+.task span{font-size:15px;color:var(--ink2)}
+.why{grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-top:24px}
+.big{font:800 clamp(22px,3vw,30px)/1.25 ui-serif,Georgia,serif;max-width:900px;margin:26px 0 0}
+.heat{margin-top:20px}
+.heat td.hv{text-align:center;font-weight:700;font-size:17px;min-width:96px}
+.heat th[scope=row]{text-transform:none;letter-spacing:0;font-size:15px;color:var(--ink);font-weight:600}
+.heat .sub{display:block;font-weight:400;color:var(--ink2);font-size:13px}
+.scale{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);margin-top:8px}
+.scale i{display:inline-block;width:120px;height:10px;border-radius:5px;background:linear-gradient(90deg,#f1f3f5,#0b7285)}
+.gloss{grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-top:20px}
+.gloss dt{font-weight:700}
+.gloss dd{margin:2px 0 0;color:var(--ink2);font-size:15px}
+
+</style>
+</head>
+<body>
+<nav aria-label="Sections"><div class="wrap">
+  <b>CRL-Bench</b>
+  <a href="#crl">What is a CRL?</a><a href="#why">Why it matters</a><a href="#how">How we test</a>
+  <a href="#glance">Results at a glance</a><a href="#scores">Details</a><a href="#explore">Look inside a letter</a><a href="#caveats">Limits</a><a href="#words">Glossary</a>
+</div></nav>
+
+<main>
+<section class="hero"><div class="wrap">
+  <h1>Can AI read the letters that hold back new medicines?</h1>
+  <p class="kicker">CRL-Bench, AAI 6665 Generative AI final project</p>
+  <p class="lede">Before a new medicine reaches patients, the U.S. Food and Drug Administration (FDA) must approve it. When the answer is "not yet", the FDA sends a letter listing every problem. We built a fair test of whether AI models can read those letters the way an expert would.</p>
+  <div class="grid stats" id="stats" aria-live="polite"></div>
+</div></section>
+
+<section id="crl"><div class="wrap">
+  <h2>Start here: what is a CRL?</h2>
+  <p class="kicker">A Complete Response Letter is the FDA's "not yet, fix these first"</p>
+  <div class="journey" role="list">
+    <div class="jstep" role="listitem"><div class="ico" aria-hidden="true">&#129514;</div><h3>1. A company makes a drug</h3><p>Years of lab work and clinical trials in patients.</p></div>
+    <div class="jstep" role="listitem"><div class="ico" aria-hidden="true">&#128228;</div><h3>2. It applies to the FDA</h3><p>It sends all the evidence that the drug is safe, works, and is made well.</p></div>
+    <div class="jstep" role="listitem"><div class="ico" aria-hidden="true">&#128269;</div><h3>3. FDA experts review it</h3><p>Doctors, chemists and inspectors check every part, including the factory.</p></div>
+  </div>
+  <div class="outcomes">
+    <div class="out yes"><h3>&#10003; Approved</h3><p>The medicine can be sold to patients.</p></div>
+    <div class="out no"><h3>&#10007; Complete Response Letter (CRL)</h3><p>Not approved yet. The letter lists every problem the company must fix before it can try again.</p></div>
+  </div>
+  <h3 style="margin-top:34px">What is inside a CRL?</h3>
+  <p class="muted" style="margin:0">A short <strong>made-up example</strong> written in the style of a real letter, and the four jobs we ask the AI to do with it:</p>
+  <div class="excerpt">
+    <div class="paper"><div class="tagline">Illustrative example, not from a real letter</div>
+      During the inspection of your manufacturing facility, FDA investigators found that <mark>cleaning procedures for shared equipment were not validated</mark>. Before you resubmit, provide cleaning validation data for all shared equipment.</div>
+    <div class="tasks">
+      <div class="task"><b>Job 1: Find the problem</b><span>Quote it: "cleaning procedures for shared equipment were not validated".</span></div>
+      <div class="task"><b>Job 2: Sort it</b><span>Which kind of problem? Here: <em>facility inspection</em> (one of 11 kinds).</span></div>
+      <div class="task"><b>Job 3: Point to the rule</b><span>Which FDA rule or guidance covers it? Here: 21 CFR 211.67, equipment cleaning.</span></div>
+      <div class="task"><b>Job 4: Plan the fix</b><span>Run cleaning validation studies and send the reports with the resubmission.</span></div>
+    </div>
+  </div>
+</div></section>
+
+<section id="why"><div class="wrap">
+  <h2>Why it matters</h2>
+  <p class="kicker">Every missed problem can mean another round of review</p>
+  <div class="grid why">
+    <div class="card"><h3>Patients wait</h3><p class="muted small">A drug that gets a CRL is not available until every problem is fixed and the FDA reviews it again.</p></div>
+    <div class="card"><h3>Letters are long and technical</h3><p class="muted small">One letter can mix clinical, manufacturing and labeling problems. Missing one means the fix is incomplete.</p></div>
+    <div class="card"><h3>The FDA now publishes them</h3><p class="muted small">Hundreds of real letters are public, so for the first time AI can be tested on the real thing.</p></div>
+    <div class="card"><h3>AI could help, if it is accurate</h3><p class="muted small">Companies and reviewers could use AI as a second reader. Before anyone trusts it, it has to be measured. That is what CRL-Bench does.</p></div>
+  </div>
+</div></section>
+
+<section id="how"><div class="wrap">
+  <h2>How we test it fairly</h2>
+  <p class="kicker">Same letters, same questions, same answer key, same scoring for every model</p>
+  <div class="flow">
+    <div class="step"><span class="chip data">DATA</span><h3>Real FDA letters</h3><p>Public letters from openFDA. Scanned pages are turned into text with OCR.</p></div>
+    <div class="step"><span class="chip ai">AI</span><h3>Job 1: Find</h3><p>The model quotes each problem in the letter.</p></div>
+    <div class="step"><span class="chip ai">AI</span><h3>Job 2: Sort</h3><p>It puts each problem into one of 11 kinds.</p></div>
+    <div class="step"><span class="chip ai">AI</span><h3>Job 3: Point to the rule</h3><p>It names the FDA guidance or regulation. In one setting it also gets matching passages from 1,717 FDA documents.</p></div>
+    <div class="step"><span class="chip ai">AI</span><h3>Job 4: Plan the fix</h3><p>It writes a fix plan that cites its sources.</p></div>
+    <div class="step"><span class="chip chk">CHECK</span><h3>Code checks the AI</h3><p>Our code checks the answer format, catches made-up regulations, and compares every answer with the answer key.</p></div>
+  </div>
+  <div class="grid uses">
+    <div class="card"><h3>Models tested</h3><p class="muted small" id="modellist"></p></div>
+    <div class="card"><h3>The answer key</h3><p class="muted small">Labeling was done with AI help (drafted with Claude Opus 5.5) and frozen before any model was tested. Domain experts are now reviewing the labels.</p></div>
+    <div class="card"><h3>Repeatable</h3><p class="muted small">Every answer is saved with the model version and prompt, so the scores can be recomputed without calling a model again.</p></div>
+  </div>
+</div></section>
+
+<section id="glance"><div class="wrap">
+  <h2>Results at a glance</h2>
+  <p class="kicker">Each number is a percentage. Darker means higher. Higher is better.</p>
+  <p class="big" id="headline"></p>
+  <div class="tablewrap heat"><table id="heattable"><caption class="hidden">Scores by task and model</caption></table></div>
+  <div class="scale"><span>0%</span><i aria-hidden="true"></i><span>100%</span></div>
+  <p class="src">5 development letters with 33 problems, 3 tries each. Read as a first look: the full 78-letter test set comes next.</p>
+</div></section>
+
+<section id="scores"><div class="wrap">
+  <h2>The details, task by task</h2>
+  <p class="kicker">The thin black line on each bar shows the range the true score could be in</p>
+  <div class="caveat" role="note"><strong>Read these as a first look, not a final ranking.</strong>
+    <ul>
+      <li>The answer key was labeled with AI help and is under expert review; scores will be updated when the review is final.</li>
+      <li>Only 5 letters (33 problems). The thin lines on each bar show the 95% range; wide lines mean we cannot be sure.</li>
+      <li>Same prompts and 3 tries per item for every model.</li>
+    </ul></div>
+  <div class="legend" id="legend"></div>
+  <div class="grid charts" id="charts"></div>
+  <h3 style="margin-top:34px">How good is each model at this job?</h3>
+  <div class="grid verdicts" id="verdicts"></div>
+</div></section>
+
+<section id="reliability"><div class="wrap">
+  <h2>Does the AI answer in the required form?</h2>
+  <p class="kicker">An answer a computer cannot read counts as a wrong answer</p>
+  <p class="lede">Share of answers that broke the required format, per job. Green means under the 5% limit we set before testing.</p>
+  <div class="tablewrap"><table id="reltable"><caption class="hidden">Format failure rate by model and task</caption></table></div>
+  <p class="src" id="relsrc"></p>
+</div></section>
+
+<section id="explore"><div class="wrap">
+  <h2>Look inside a real letter</h2>
+  <p class="kicker">See which problems each model found and which it missed</p>
+  <p class="lede">Pick a letter and a model. The letter is shown with the answer key's problems shaded, and the model's quotes highlighted green when they match the key and amber when they don't.</p>
+  <div class="controls">
+    <label>Letter<select id="selLetter"></select></label>
+    <label>Model<select id="selModel"></select></label>
+    <label>Try<select id="selTrial"><option value="0">1 of 3</option><option value="1">2 of 3</option><option value="2">3 of 3</option></select></label>
+  </div>
+  <div class="grid score3" id="lscore" aria-live="polite"></div>
+  <div class="mark-legend"><span><i class="g"></i>In the answer key</span><span><i class="pm"></i>Model quote that matches the key</span><span><i class="pu"></i>Model quote with no match</span></div>
+  <div class="explore">
+    <div class="letter" id="letter" tabindex="0" aria-label="Letter text"></div>
+    <div><h3>What the model found</h3><div class="dlist" id="dlist"></div>
+      <div id="t2box"></div></div>
+  </div>
+  <p class="src">Letter text is read from your local copy of the data and is never stored in the repository.</p>
+</div></section>
+
+<section id="caveats"><div class="wrap">
+  <h2>Limits and next steps</h2>
+  <p class="kicker">What these results can and cannot say</p>
+  <div class="grid uses">
+    <div class="card"><h3>AI-assisted labels, under expert review</h3><p class="muted small" id="labelsrc"></p></div>
+    <div class="card"><h3>Small sample</h3><p class="muted small">Development results use 5 letters. The real test set (78 letters, 214 problems) is frozen and has not been scored yet.</p></div>
+    <div class="card"><h3>Next steps</h3><p class="muted small">Finish the expert review of the labels, then score every model on the 78-letter test set.</p></div>
+  </div>
+</div></section>
+
+<section id="words"><div class="wrap">
+  <h2>Glossary</h2>
+  <dl class="grid gloss">
+    <div class="card"><dt>FDA</dt><dd>U.S. Food and Drug Administration, which approves medicines.</dd></div>
+    <div class="card"><dt>CRL</dt><dd>Complete Response Letter: the FDA's "not approved yet" letter that lists the problems.</dd></div>
+    <div class="card"><dt>Answer key</dt><dd>The list of problems, kinds and rules for each letter that every model is graded against.</dd></div>
+    <div class="card"><dt>Precision</dt><dd>Of the problems a model flagged, the share that are really in the answer key.</dd></div>
+    <div class="card"><dt>Recall</dt><dd>Of the problems in the answer key, the share the model found.</dd></div>
+    <div class="card"><dt>F1</dt><dd>One number that balances precision and recall.</dd></div>
+    <div class="card"><dt>Passages</dt><dd>Paragraphs from FDA guidance that a search engine finds and gives the model to read first.</dd></div>
+    <div class="card"><dt>Open weights</dt><dd>A model anyone can download and run on their own computer, such as Qwen or Mistral.</dd></div>
+  </dl>
+</div></section>
+</main>
+<footer><div class="wrap">Every number on this page is parsed from a report file in the repository when the server starts; the source file is named under each chart. Replay only: no model is called.</div></footer>
+
+<script>
+"use strict";
+const COLORS={"claude-cli-sonnet-5-5":"var(--claude)","ollama-crl-qwen2.5-14b-16k":"var(--qlap)","vllm-qwen2.5-14b":"var(--qgpu)","vllm-mistral-small-24b":"var(--mistral)"};
+const CAT=c=>c?c.replace(/_/g," "):"no answer";
+const pct=v=>{if(v==null)return"n/a";const p=Math.round(v*1000)/10;return(p>=99&&!Number.isInteger(p)?p:Math.round(p))+"%"};
+const $=id=>document.getElementById(id);
+function el(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(attrs||{})){if(k==="class")e.className=v;else if(k==="style")e.style.cssText=v;else e.setAttribute(k,v)}for(const k of kids){if(k!=null)e.append(k instanceof Node?k:document.createTextNode(String(k)))}return e}
+function svg(tag,attrs){const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs||{}))e.setAttribute(k,v);return e}
+const fmt=n=>n.toLocaleString("en-US");
+
+let OV=null;
+fetch("/api/overview").then(r=>r.json()).then(ov=>{OV=ov;renderStats(ov);renderModels(ov);renderHeat(ov);renderCharts(ov);renderVerdicts(ov);renderRel(ov);initExplorer()});
+
+function renderStats(ov){
+  const d=ov.dataset,box=$("stats");
+  [[fmt(d.letters),"real FDA letters ("+d.families+" application families)"],
+   [d.gold_test_letters+" / "+d.gold_test_deficiencies,"test letters / problems in the answer key"],
+   [fmt(d.corpus_docs),"FDA, ICH and regulation documents"],
+   [fmt(d.corpus_chunks),"searchable passages for retrieval"]]
+  .forEach(([n,l])=>box.append(el("div",{class:"stat"},el("div",{class:"n"},n),el("div",{class:"l"},l))));
+  $("labelsrc").textContent="Labels: "+d.label_source+". Every model is scored against the same frozen key.";
+}
+
+function wellFormed(m){const c=m.reliability.reduce((a,r)=>a+r.cells,0),f=m.reliability.reduce((a,r)=>a+r.format_failure,0);return c?1-f/c:null}
+const ROWS=[
+  ["Finds the problems in a letter","F1: balance of the two rows below",m=>m.score&&m.score.metrics.t1_f1],
+  ["Flags that are real problems","precision",m=>m.score&&m.score.metrics.t1_precision],
+  ["Real problems it finds","recall",m=>m.score&&m.score.metrics.t1_recall],
+  ["Sorts a problem into the right kind","no passages",m=>m.score&&m.score.metrics.t2_accuracy],
+  ["Sorts a problem into the right kind","with guidance passages",m=>m.score_rag&&m.score_rag.metrics.t2_accuracy],
+  ["Names the right rule (in its top 3)","no passages",m=>m.score&&m.score.metrics.t3_hit3],
+  ["Names the right rule (in its top 3)","with guidance passages",m=>m.score_rag&&m.score_rag.metrics.t3_hit3],
+  ["Answers in the required form","all jobs",m=>({value:wellFormed(m)})],
+];
+function shade(v){const t=Math.max(0,Math.min(1,v)),a=[241,243,245],b=[11,114,133];const c=a.map((x,i)=>Math.round(x+(b[i]-x)*t));return `rgb(${c})`}
+function renderHeat(ov){
+  const t=$("heattable"),hr=el("tr",{},el("th",{scope:"col"},"Job"));
+  ov.models.forEach(m=>hr.append(el("th",{scope:"col"},el("span",{class:"sw",style:"background:"+COLORS[m.alias]+";margin-right:6px"}),m.name)));
+  t.append(el("thead",{},hr));const tb=el("tbody");
+  for(const [lab,sub,get] of ROWS){const tr=el("tr",{},el("th",{scope:"row"},lab,el("span",{class:"sub"},sub)));
+    for(const m of ov.models){const v=get(m);const x=v&&v.value!=null?v.value:null;
+      tr.append(x==null?el("td",{class:"hv muted"},"pending"):el("td",{class:"hv",style:`background:${shade(x)};color:${x>.55?"#fff":"#1d2b30"}`},pct(x)))}
+    tb.append(tr)}
+  t.append(tb);
+  const vals=(f)=>ov.models.map(m=>f(m)).filter(v=>v&&v.value!=null).map(v=>v.value);
+  const t2=vals(m=>m.score_rag&&m.score_rag.metrics.t2_accuracy),rc=vals(m=>m.score&&m.score.metrics.t1_recall);
+  if(t2.length&&rc.length)$("headline").textContent=`Given a problem and some guidance to read, every model sorts it correctly ${Math.min(...t2)>=.85?"about 9 times in 10":"most of the time"} (${pct(Math.min(...t2))} to ${pct(Math.max(...t2))}). Reading a whole letter, no model finds more than ${pct(Math.max(...rc))} of the problems. AI can help, but a person still has to read the letter.`;
+}
+function renderModels(ov){
+  $("modellist").textContent=ov.models.map(m=>m.name+" ("+m.kind+")").join("; ")+".";
+  const lg=$("legend");
+  ov.models.filter(m=>m.score).forEach(m=>lg.append(el("span",{},el("i",{class:"sw",style:"background:"+COLORS[m.alias]}),m.name)));
+}
+
+const CHARTS=[
+  ["t1_f1","T1: Finding problems (F1)","Overall balance of finding the key's problems without extra ones.",true],
+  ["t1_precision","T1: Precision","Of the problems the model flagged, the share that match the key.",true],
+  ["t1_recall","T1: Recall","Of the key's problems, the share the model found.",true],
+  ["t1_coverage","T1: FDA requests captured","Share of FDA's explicit requests the model wrote down.",true],
+  ["t2_accuracy","T2: Classifying problems","No passages given: share of problems put in the same category as the key.",true],
+  ["t2_accuracy","T2: Classifying, with passages","Given retrieved guidance passages: share put in the same category as the key.",true,"score_rag"],
+  ["t3_hit3","T3: Right guidance in top 3","No passages given: does a correct document appear in its first 3 citations?",true],
+  ["t3_hit3","T3: Right guidance, with passages","Given retrieved passages: does a correct document appear in its first 3 citations?",true,"score_rag"],
+  ["nonexistent","Invented citations","Share of cited regulations that provably do not exist. Lower is better.",false],
+];
+function renderCharts(ov){
+  const box=$("charts");
+  for(const [key,title,q,higher,src="score"] of CHARTS){
+    const rows=ov.models.filter(m=>m[src]).map(m=>({m,sc:m[src],v:m[src].metrics[key]})).filter(r=>r.v&&r.v.value!=null);
+    if(!rows.length)continue;
+    const W=460,rowH=58,H=rows.length*rowH+26,X0=0,XW=W-80;
+    const s=svg("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":title+": "+rows.map(r=>r.m.name+" "+pct(r.v.value)).join(", ")});
+    [0,.25,.5,.75,1].forEach(t=>{s.append(svg("line",{x1:X0+t*XW,x2:X0+t*XW,y1:0,y2:H-20,stroke:"#dde1e3","stroke-width":1}));
+      const tx=svg("text",{x:X0+t*XW,y:H-4,"font-size":13,fill:"#46535a","text-anchor":"middle"});tx.textContent=Math.round(t*100)+"%";s.append(tx)});
+    rows.forEach((r,i)=>{
+      const y=i*rowH+6,v=r.v.value;
+      s.append(svg("rect",{x:X0,y,width:Math.max(3,v*XW),height:30,rx:6,fill:COLORS[r.m.alias],class:"bar"}));
+      if(r.v.ci){const [a,b]=r.v.ci;s.append(svg("line",{x1:X0+a*XW,x2:X0+b*XW,y1:y+39,y2:y+39,stroke:"#1b1a17","stroke-width":2}));
+        [a,b].forEach(c=>s.append(svg("line",{x1:X0+c*XW,x2:X0+c*XW,y1:y+35,y2:y+43,stroke:"#1b1a17","stroke-width":2})))}
+      const t=svg("text",{x:Math.min(X0+v*XW+8,W-56),y:y+21,"font-size":18,"font-weight":700,fill:"#1b1a17"});t.textContent=pct(v);s.append(t);
+    });
+    const srcs=rows.map(r=>r.sc.source.split("/").pop()).join(", ");
+    box.append(el("div",{class:"card chart"},el("h3",{},title,el("span",{class:"small muted"},higher?"higher is better":"lower is better")),el("p",{class:"q"},q),s,el("p",{class:"src"},"Source: "+srcs)));
+  }
+}
+function renderVerdicts(ov){
+  const box=$("verdicts");
+  for(const m of ov.models){
+    const li=[];const s=m.score;
+    if(s){const x=s.metrics,c=s.t1_counts;
+      li.push(`Over 3 tries on the 5 letters it flagged ${c.predicted} problems in total; the key's ${s.gold.deficiencies} problems add up to ${c.gold} over 3 tries. ${c.matched} of the flags match.`);
+      li.push(`About ${Math.round(x.t1_precision.value*10)} in 10 of the problems it flags match the key; it finds ${pct(x.t1_recall.value)} of the key's problems.`);
+      if(x.t2_accuracy&&x.t2_accuracy.value!=null)li.push(`Classifies ${pct(x.t2_accuracy.value)} of problems the same way as the key.`);
+      if(x.t3_hit3&&x.t3_hit3.value!=null)li.push(`From memory alone, a correct guidance document is in its top 3 only ${pct(x.t3_hit3.value)} of the time.`);
+      if(x.nonexistent&&x.nonexistent.value!=null)li.push(`Invented citations: ${pct(x.nonexistent.value)}.`);
+      const g=m.score_rag&&m.score_rag.metrics;
+      if(g&&g.t2_accuracy&&g.t2_accuracy.value!=null)li.push(`With retrieved passages: classifies ${pct(g.t2_accuracy.value)} the same as the key; correct guidance in its top 3 ${g.t3_hit3?pct(g.t3_hit3.value):"n/a"} of the time.`);
+    }else{li.push("Score not available yet.")}
+    const worst=m.reliability.reduce((a,r)=>r.fail_pct>a.fail_pct?r:a,{fail_pct:-1});
+    if(worst.fail_pct>=0)li.push(worst.fail_pct>5?`Format problems: ${worst.fail_pct}% of ${worst.task} answers (${worst.condition.replace("_"," ")}) broke the required format.`:`Format: at most ${worst.fail_pct}% broken answers on any task.`);
+    box.append(el("div",{class:"card verdict",style:"--c:"+COLORS[m.alias]},el("h3",{},m.name),el("p",{class:"small muted",style:"margin:0"},m.kind),el("ul",{},...li.map(t=>el("li",{},t)))));
+  }
+}
+function renderRel(ov){
+  const cols=[["T1","closed_book","letters","T1 find"],["T2","closed_book",null,"T2 classify, no passages"],["T2","retrieval",null,"T2 classify, with passages"],["T4","closed_book",null,"T4 plan, no passages"],["T4","retrieval",null,"T4 plan, with passages"]];
+  const t=$("reltable"),hr=el("tr",{},el("th",{scope:"col"},"Model"));cols.forEach(c=>hr.append(el("th",{scope:"col"},c[3])));t.append(el("thead",{},hr));
+  const tb=el("tbody");const srcs=new Set();
+  for(const m of ov.models){const tr=el("tr",{},el("th",{scope:"row"},m.name));
+    for(const [task,cond] of cols){const r=m.reliability.find(x=>x.task===task&&x.condition===cond);
+      if(r){srcs.add(r.source);const lv=r.fail_pct===0?0:r.fail_pct<=5?1:2;tr.append(el("td",{class:"cell lvl"+lv,title:`${r.format_failure} of ${r.cells} answers broke the format`},r.fail_pct+"%"))}
+      else tr.append(el("td",{class:"cell muted"},"not run"))}
+    tb.append(tr)}
+  t.append(tb);$("relsrc").textContent="Sources: "+[...srcs].join(", ")+". Claude and the laptop Qwen: the 5 answer-key letters and the key's 33 problems, 3 tries each."+([...srcs].some(x=>x.includes("smoke"))?" H200 models: the earlier 10-letter development run (their answer-key run is queued on the cluster).":"");
+}
+
+/* explorer */
+async function initExplorer(){
+  const r=await fetch("/api/letters").then(r=>r.json());
+  r.letters.forEach(l=>$("selLetter").append(el("option",{value:l},l)));
+  const names=Object.fromEntries(OV.models.map(m=>[m.alias,m.name]));
+  r.models.forEach(a=>$("selModel").append(el("option",{value:a},names[a])));
+  $("selLetter").value=r.letters.includes("crl-nda210605-20180517")?"crl-nda210605-20180517":r.letters[0];
+  ["selLetter","selModel","selTrial"].forEach(id=>$(id).addEventListener("change",loadLetter));
+  loadLetter();
+}
+async function loadLetter(){
+  const q=new URLSearchParams({id:$("selLetter").value,model:$("selModel").value,trial:$("selTrial").value});
+  const d=await fetch("/api/letter?"+q).then(r=>r.json());
+  const color=COLORS[d.model];
+  const sc=$("lscore");sc.replaceChildren();
+  const tiles=d.preds?[[d.gold.length,"problems in the key"],[d.preds.length,"problems the model flagged"],[d.match.matched,"flagged problems that match"],[d.match.gold?pct(d.match.recall):"n/a","of the key's problems found"]]:[[d.gold.length,"problems in the key"],[d.failed==="format_failure"?"broken":"none",d.failed==="format_failure"?"this try broke the required format (scored as finding nothing)":"no saved answer for this try"]];
+  tiles.forEach(([n,l])=>sc.append(el("div",{class:"stat"},el("div",{class:"n"},n),el("div",{class:"l"},l))));
+  renderLetter(d);renderList(d,color);renderT2(d);
+  const first=$("letter").querySelector("span.pm,span.pu,span.g");$("letter").scrollTop=first?Math.max(0,first.offsetTop-40):0;
+}
+function renderLetter(d){
+  const text=d.text,pts=new Set([0,text.length]);
+  const spans=[];d.gold.forEach(g=>{spans.push([g.start,g.end,"g"]);pts.add(g.start);pts.add(g.end)});
+  (d.preds||[]).forEach((p,i)=>{if(p.start!=null){spans.push([p.start,p.end,p.matched_gold!=null?"pm":"pu",i]);pts.add(p.start);pts.add(p.end)}});
+  const cuts=[...pts].sort((a,b)=>a-b),box=$("letter");box.replaceChildren();
+  for(let i=0;i<cuts.length-1;i++){const a=cuts[i],b=cuts[i+1];if(a>=b)continue;
+    const cls=new Set();let pid=null;for(const s of spans)if(s[0]<=a&&s[1]>=b){cls.add(s[2]);if(s[3]!=null)pid=s[3]}
+    if(cls.has("pm"))cls.delete("pu");
+    const seg=text.slice(a,b);
+    if(!cls.size){box.append(document.createTextNode(seg));continue}
+    const sp=el("span",{class:[...cls].join(" ")},seg);if(pid!=null)sp.dataset.p=pid;box.append(sp)}
+}
+function renderList(d,color){
+  const box=$("dlist");box.replaceChildren();
+  if(!d.preds){box.append(el("p",{class:"empty"},d.failed==="format_failure"?"This try broke the required JSON format, so the benchmark scores it as finding nothing.":"No saved answer for this try."));return}
+  if(!d.preds.length){box.append(el("p",{class:"empty"},"The model reported no problems in this letter."));return}
+  d.preds.forEach((p,i)=>{
+    const ok=p.matched_gold!=null;
+    const b=el("button",{type:"button","aria-label":`Show quote ${i+1} in the letter`},
+      el("div",{class:"tag "+(ok?"yes":"no")},ok?"MATCHES THE KEY":(p.tier==="0"?"QUOTE NOT FOUND IN LETTER":"NOT IN THE KEY")),
+      el("div",{},p.summary),el("div",{class:"small muted"},`${p.requests} FDA request${p.requests===1?"":"s"} listed`));
+    b.addEventListener("click",()=>{const L=$("letter"),t=L.querySelector(`span[data-p="${i}"]`);if(t){L.scrollTo({top:Math.max(0,t.offsetTop-60),behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});t.classList.add("flash");setTimeout(()=>t.classList.remove("flash"),1600)}});
+    box.append(el("div",{class:"d",style:"--c:"+(ok?"var(--ok)":"var(--warn)")},b));
+  });
+  if(d.gold.length===0)box.prepend(el("p",{class:"small muted"},"The answer key lists no deficiencies in this letter, so every flag counts as extra."));
+}
+function renderT2(d){
+  const box=$("t2box");box.replaceChildren();
+  if(!d.t2||!d.t2.length)return;
+  const right=d.t2.filter(x=>x.pred===x.gold).length;
+  const t=el("table",{},el("caption",{class:"hidden"},"Classification of the answer key's problems"),
+    el("thead",{},el("tr",{},el("th",{scope:"col"},"#"),el("th",{scope:"col"},"Key says"),el("th",{scope:"col"},"Model says"))));
+  const tb=el("tbody");d.t2.forEach((x,i)=>tb.append(el("tr",{},el("td",{},i+1),el("td",{},CAT(x.gold)),el("td",{class:x.pred===x.gold?"yes":"no"},(x.pred===x.gold?"✓ ":"✗ ")+CAT(x.pred)))));
+  t.append(tb);
+  box.append(el("h3",{style:"margin-top:18px"},`T2: classified ${right} of ${d.t2.length} the same as the key`),el("div",{class:"tablewrap",style:"max-height:300px;overflow:auto;margin-top:8px"},t));
+}
+</script>
+</body>
+</html>

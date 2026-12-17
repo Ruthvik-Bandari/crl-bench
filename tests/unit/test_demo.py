@@ -207,8 +207,15 @@ def _args(s: DemoSettings, letter: str) -> list[str]:
 
 
 def test_cli_show_prints_markdown_writes_html_and_refuses_a_test_letter(
-    world: World, tmp_path: Path
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # the real repo is frozen and tagged since D-025: simulate the pre-freeze state
+    import crl_bench.runs.matrix as rm
+
+    real_git = rm._git  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        rm, "_git", lambda args, cwd: None if "refs/tags/gold-v1" in args else real_git(args, cwd)
+    )
     _, s = world
     runner = CliRunner()
     res = runner.invoke(app, _args(s, _letter()))

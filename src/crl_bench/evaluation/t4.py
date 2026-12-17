@@ -44,6 +44,8 @@ from typing import Final, Literal
 
 from pydantic import ValidationError
 
+from crl_bench.annotation.freeze import frozen_meta, labels_line
+from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI
 from crl_bench.evaluation.agreement import (
     N_RESAMPLES,
     BootstrapCI,
@@ -86,6 +88,7 @@ from crl_bench.schemas import (
     Condition,
     ContextBundle,
     GoldDeficiency,
+    GoldLetter,
     LetterRecord,
     PlanStatus,
     RemediationOutput,
@@ -805,6 +808,17 @@ def default_out_path(split: str, matrix: str, model: str) -> Path:
     return Path("runs/reports" if split == "test" else "reports") / name
 
 
+def gold_label(golds: Sequence[GoldLetter], version: str | None, gold_dir: Path) -> str:
+    """The report header's gold line; ``version`` is the frozen gold (None: an unfrozen dev file),
+    whose meta says what the labels are. The AI-only line always carries the disclosure."""
+    if not golds:
+        return "none (model inputs only)"
+    line = labels_line(golds, frozen_meta(version, gold_dir) if version else None)
+    return f"{len(golds)} letters; {line}" + (
+        f". {AI_DISCLOSURE}" if LABELS_LINE_AI in line else ""
+    )
+
+
 def run_score_remediation(
     *,
     matrix: str,
@@ -906,11 +920,9 @@ def run_score_remediation(
         n_requests=requests, usable=usable, chunk_store=chunk_store,
         doc_targets=doc_targets or {}, index=index,
     )  # fmt: skip
-    gold_label = (
-        f"{len(resolved.golds)} gold letters" if resolved.golds else "none (model inputs only)"
-    )
+    label = gold_label(resolved.golds, None if m.dev_gold is not None else m.gold, gold_dir)
     info = ScoreInfo(
-        matrix=m.name, split=m.split, model=model, model_version=version, gold_label=gold_label,
+        matrix=m.name, split=m.split, model=model, model_version=version, gold_label=label,
         tau=locked.tau if locked else PROVISIONAL_TAU, locked=locked is not None,
         lock_sha256=sha256_file(lock) if lock is not None else None,
         devset=locked.devset if locked else None,

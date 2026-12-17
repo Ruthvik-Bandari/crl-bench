@@ -79,6 +79,10 @@ git-ignored (`annotation/exports/`); do not commit them.
 - Nobody picks letters for annotation or double annotation; use `crl-bench gold sample` (the
   gold sample, ~80 letters) and its double list (20% of the sample).
 - If a rule seems wrong, write a note (rule id E1 to E9) rather than improvising.
+- D-024a (2026-11-18): Anish no longer annotates and sees no AI suggestions or check files. The bullet below is superseded.
+- D-024: Anish sees AI suggestions only for the 10 check-sample letters (`annotation/assist/check-A2.json`). He still never opens
+  `annotation/assist/sample-assisted.json`, `annotation/assist/suggestions-v1.jsonl`, `annotation/gold/silver.jsonl` or A1's check
+  files, and the rest of this list applies unchanged (no model outputs, no `reports/` before the freeze tag).
 - PR 6 (retrieval) adds `reports/retrieval-m1-v1.md` and `reports/retrieval-silver-v1.md`. Both sit under
   `reports/`, so Anish must NOT open them before the freeze tag, even though the silver report holds only
   model-free, letter-cited references of the development pilot letters. He may run `make verify` and, after
@@ -100,6 +104,9 @@ git-ignored (`annotation/exports/`); do not commit them.
   (`run --matrix test-t4 --dry-run`, `audit sample --matrix test-t4`, `score remediation --matrix test-t4 ...`). See `docs/RUNS.md`.
 
 ## 6. Main round → agreement → adjudication → freeze → score
+
+> D-024 and D-024a (2026-11-18) change the procedure for the test labels: they are AI-only silver with no human validation.
+> Section 7a is the route in use. This section is the human-gold route, kept working but not used.
 
 Every command below was run end to end in a scratch clone on synthetic Label Studio exports.
 Paths under `annotation/tasks/`, `annotation/exports/`, `annotation/gold/` and
@@ -131,7 +138,7 @@ uv run crl-bench annotate assist-merge --tasks annotation/tasks/sample.json \
 # 2. Import annotation/assist/sample-assisted.json into A1's OWN Label Studio project (section 2),
 #    review EVERY suggested span, link, category and reference (accept, edit or delete), add what is
 #    missing, then Export > JSON to annotation/exports/ls-A1.json.
-# 3. Import it like any export (an assisted task has no rule-based baseline: references are annotator_added; never as A2 or a pilot letter):
+# 3. Import it like any export (an assisted task has no rule-based baseline: references are annotator_added; never as a pilot letter, and as A2 only for the D-024 check letters):
 uv run crl-bench annotate import annotation/exports/ls-A1.json --annotator-alias A1 \
     --out annotation/gold/A1.jsonl
 # 4. Text-free statistics (reads the suggestions from the assisted tasks file; reports drops at merge):
@@ -233,3 +240,81 @@ runs in `runs/cache`, keeps only records that match the current gold's inputs (i
 `excluded stale records: N`), and refuses mixed model versions, parameter sets or output schemas.
 `crl-bench run` (PR 7) produces the records: T1 and T2/T3 for a matrix; see `docs/RUNS.md`. A dev score can use an
 unfrozen dev gold file (`--dev-gold`); a test score needs the frozen gold and its tag `gold-v1`.
+
+## 7. Silver labels and the human check (D-024)
+
+No expert is available and neither annotator has regulatory knowledge, so the final labels of the 78 sample letters are the
+`claude-assist-v1` suggestions as merged (D-023), called **AI-assisted silver, not expert gold**. D-024 planned for two
+non-experts to check 10 of them; **D-024a dropped that check (section 7a), so steps 3 to 6 below never ran.** Since the review
+of PR #12 the importer refuses every assisted A2 export, so step 6 can no longer import an A2 check. Paths under
+`annotation/gold/` and `annotation/assist/` are git-ignored.
+
+```bash
+# 1. Silver file from the assisted tasks (validates spans against the canonical letters, resolves references,
+#    reference origin = ai_suggested). --out must be git-ignored. Prints letters / deficiencies / requests.
+uv run crl-bench annotate assist-silver --tasks annotation/assist/sample-assisted.json \
+    --out annotation/gold/silver.jsonl
+# 2. Draw the check sample by seed (ids only; commit data/manifests/silver-check-2026-10-05.json).
+uv run crl-bench annotate silver-sample --n 10 --seed 20261118
+# 3. The assisted tasks of just those 10 letters (git-ignored, under annotation/assist/).
+uv run crl-bench annotate export-tasks --split check --assisted-from annotation/assist/sample-assisted.json \
+    --out annotation/assist/check-A1.json
+cp annotation/assist/check-A1.json annotation/assist/check-A2.json
+```
+
+4. Ruthvik sends Anish only `annotation/assist/check-A2.json`.
+5. Each reviewer, in their OWN Label Studio project (section 2) and without looking at the other's: import the tasks file, review
+   every suggested span, link, category and reference (accept, edit or delete), add what is missing, then Export > JSON (not
+   JSON-MIN). Anish returns his export; neither opens the other's labels before submitting.
+
+```bash
+# 6. Import both exports. (Dropped by D-024a: the importer now refuses an assisted A2 export for every letter.)
+uv run crl-bench annotate import annotation/exports/ls-check-A1.json --annotator-alias A1 --out annotation/gold/check-A1.jsonl
+uv run crl-bench annotate import annotation/exports/ls-check-A2.json --annotator-alias A2 --out annotation/gold/check-A2.jsonl
+# 7. The text-free measurement report (commit it).
+uv run crl-bench annotate silver-check --silver annotation/gold/silver.jsonl \
+    --a1 annotation/gold/check-A1.jsonl --a2 annotation/gold/check-A2.jsonl --out reports/silver-check.md
+# 8. Freeze (never tags; prints the tag command). --dev-gold may be a SILVER dev file (D-024 item 4).
+uv run crl-bench gold freeze --silver annotation/gold/silver.jsonl --check-a1 annotation/gold/check-A1.jsonl \
+    --check-a2 annotation/gold/check-A2.jsonl --check-report reports/silver-check.md --version v1
+```
+
+Dev letters (the 5 pilot letters) get silver labels the same way from a suggestions JSONL: export the letters with `--split dev` or
+`--letters`, `assist-merge` the suggestions, `assist-silver --out annotation/gold/dev-silver.jsonl`, and pass that as `--dev-gold`.
+Full double annotation, adjudication and the M1/M2 kappa milestones are dropped (D-024 item 7).
+
+### 7a. AI-only path (D-024 amendment, 2026-11-18)
+
+The human check (steps 3 to 6) is dropped; **AI-only labels: no human validation (D-024 amendment)**. The reviewers and annotators
+are the same model family as the labeler, so their errors are correlated and agreement overstates accuracy; the evaluated models
+(Qwen2.5-14B, Mistral-Small-24B) are not Claude. Anish does not annotate and must not see model outputs before the freeze.
+
+```bash
+# A. 4 AI reviewer agents (a quarter of the 78 letters each) propose corrections with a codebook rule; an adjudicator agent
+#    accepts or rejects each. Accepted corrections give annotation/assist/suggestions-v2.jsonl; decisions go to a JSONL
+#    {letter_id, def, action, rule, decision: accepted|rejected} (git-ignored; rationales stay out of reports).
+# B. v2 merge -> silver (replaces annotation/gold/silver.jsonl).
+uv run crl-bench annotate assist-merge --tasks annotation/tasks/sample.json \
+    --suggestions annotation/assist/suggestions-v2.jsonl --out annotation/assist/sample-assisted-v2.json
+uv run crl-bench annotate assist-silver --tasks annotation/assist/sample-assisted-v2.json \
+    --out annotation/gold/silver.jsonl --force
+# C. Blind R1/R2 re-annotate the 10 check letters from scratch (they never see silver). Rule-based tasks of just those 10 letters:
+uv run crl-bench annotate export-tasks --out annotation/tasks/check.json \
+    --letters "$(python3 -c "import json;print(','.join(json.load(open('data/manifests/silver-check-2026-10-05.json'))['letter_ids']))")"
+uv run crl-bench annotate assist-merge --tasks annotation/tasks/check.json \
+    --suggestions annotation/assist/suggestions-R1.jsonl --out annotation/assist/check-R1.json
+uv run crl-bench annotate assist-merge --tasks annotation/tasks/check.json \
+    --suggestions annotation/assist/suggestions-R2.jsonl --out annotation/assist/check-R2.json
+uv run crl-bench annotate assist-silver --tasks annotation/assist/check-R1.json --alias AI1 \
+    --out annotation/gold/check-AI1.jsonl
+uv run crl-bench annotate assist-silver --tasks annotation/assist/check-R2.json --alias AI2 \
+    --out annotation/gold/check-AI2.jsonl
+# D. AI-to-AI agreement report (--a1/--a2 are accepted as aliases of --check1/--check2) and the review log report (commit both).
+uv run crl-bench annotate silver-check --silver annotation/gold/silver.jsonl \
+    --check1 annotation/gold/check-AI1.jsonl --check2 annotation/gold/check-AI2.jsonl --out reports/silver-check.md
+uv run crl-bench annotate silver-review-report --log annotation/assist/review-decisions.jsonl \
+    --out reports/silver-review-log.md
+# E. Freeze: records label_source "ai_only_silver" (never tags; prints the tag command).
+uv run crl-bench gold freeze --silver annotation/gold/silver.jsonl --check-a1 annotation/gold/check-AI1.jsonl \
+    --check-a2 annotation/gold/check-AI2.jsonl --check-report reports/silver-check.md --version v1
+```

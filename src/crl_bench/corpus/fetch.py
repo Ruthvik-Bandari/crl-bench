@@ -34,6 +34,7 @@ from crl_bench.ingest.snapshot import SnapshotError, guard_frozen, to_jsonl, wri
 from crl_bench.references.resolve import Catalogs
 from crl_bench.schemas import (
     CorpusKind,
+    GoldLetter,
     GuidanceRecord,
     LetterReference,
     RetrievalConfig,
@@ -141,6 +142,20 @@ def load_references(manifest_dir: Path) -> list[LetterReference]:
 
 def _guidance_targets(references: Iterable[LetterReference]) -> set[str]:
     return {t for r in references if r.ref.kind == "fda_guidance" for t in r.targets}
+
+
+def gold_guidance_targets(golds: Iterable[GoldLetter], guidance_ids: Iterable[str]) -> set[str]:
+    """Guidance ids cited by frozen gold references (C12). CFR and ICH targets are not guidance
+    ids and are dropped: the CFR versions and every verified ICH revision are selected anyway."""
+    known = set(guidance_ids)
+    return {
+        t
+        for g in golds
+        for d in g.deficiencies
+        for r in d.references
+        for t in r.targets
+        if t in known
+    }
 
 
 def _select_guidance(

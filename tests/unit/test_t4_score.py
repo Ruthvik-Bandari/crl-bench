@@ -384,7 +384,11 @@ def test_unscored_plans_are_counted_when_a_pair_is_missing(
 # --- gates ----------------------------------------------------------------------------------
 
 
-def test_a_test_split_matrix_is_refused_before_anything_is_read() -> None:
+def test_a_test_split_matrix_is_refused_before_anything_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the real repo is frozen and tagged since D-025: simulate the pre-freeze state
+    monkeypatch.setattr("crl_bench.cli.git_tag_exists", lambda _t: False)
     res = CliRunner().invoke(
         app,
         ["score", "remediation", "--matrix", "test-t4", "--model", "ollama-crl-qwen2.5-14b-32k"],

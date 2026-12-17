@@ -154,7 +154,11 @@ def test_refused_before_the_gate_holds(tmp_path: Path, monkeypatch: pytest.Monke
         _run(w, None)
 
 
-def test_cli_refuses_without_the_frozen_gold_and_with_redirected_inputs(tmp_path: Path) -> None:
+def test_cli_refuses_without_the_frozen_gold_and_with_redirected_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the real repo is frozen and tagged since D-025: simulate the pre-freeze state
+    monkeypatch.setattr("crl_bench.cli.git_tag_exists", lambda _t: False)
     runner = CliRunner()
     base = ["score", "gold-free", "--gold", "v1", "--model", "m", "--out", str(tmp_path / "o.md")]
     res = runner.invoke(app, base)

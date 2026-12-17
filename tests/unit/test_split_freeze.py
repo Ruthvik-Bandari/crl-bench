@@ -979,10 +979,9 @@ def test_no_gold_sample_letter_id_appears_in_docs() -> None:
     ids = json.loads((ROOT / "data/manifests/gold-sample-2026-10-05.json").read_text())[
         "letter_ids"
     ]
-    files = [ROOT / "README.md"] + [
-        p
-        for d in ("annotation", "protocols", "data/gold", "docs")
-        for p in (ROOT / d).rglob("*.md")
+    # data/gold/<version>/ is frozen gold (letter ids by design, D-025); only its README is a doc
+    files = [ROOT / "README.md", ROOT / "data/gold/README.md"] + [
+        p for d in ("annotation", "protocols", "docs") for p in (ROOT / d).rglob("*.md")
     ]
     found = [(p.name, i) for p in files for i in ids if i in p.read_text("utf-8")]
     assert not found, found  # Anish annotates the double list blind: no real sample id in docs

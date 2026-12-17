@@ -89,7 +89,8 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from crl_bench.annotation.freeze import load_gold
+from crl_bench.annotation.freeze import frozen_meta, labels_line, load_gold
+from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI
 from crl_bench.annotation.tasks import committed_text_hashes, load_canonical
 from crl_bench.corpus.build import corpus_paths
 from crl_bench.evaluation.agreement import (
@@ -1036,6 +1037,7 @@ class ScoreSetup:
     excluded_stale: int = 0  # cached records not matching an expected run (older gold input)
     no_bundle: int = 0  # gold items without a frozen bundle (retrieval conditions): not scored
     quote_changed: int = 0  # bundles built from another quote than the gold's now: stale
+    labels: str = ""  # the label-source statement (D-024), e.g. "Labels: AI-assisted silver ..."
 
 
 @dataclass(frozen=True)
@@ -1490,6 +1492,8 @@ def render_score(
         "",
         f"- gold: {setup.gold_version}, split `{setup.split}`; "
         + ("headline-eligible (test split)" if setup.headline else "not a headline result"),
+        *([f"- {setup.labels}"] if setup.labels else []),
+        *([f"- {AI_DISCLOSURE}"] if LABELS_LINE_AI in setup.labels else []),
         f"- model: `{setup.model}` @ `{setup.model_version}`; condition `{setup.condition}` "
         "(T1 is always scored closed-book: the T1 call has no context)",
         f"- T1 prompt: `{setup.t1_prompt}` (sha256 {setup.t1_prompt_sha256})",
@@ -1861,6 +1865,9 @@ def run_score(
         excluded_stale=stale1 + stale23,
         no_bundle=0 if rag is None else len(gold_items) - len(t2_items) - len(rag.quote_changed),
         quote_changed=0 if rag is None else len(rag.quote_changed),
+        labels=labels_line(
+            golds, None if dev_gold is not None else frozen_meta(str(gold_version), gold_dir)
+        ),
     )
     return render_score(
         setup,

@@ -20,7 +20,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
-from crl_bench.annotation.freeze import GoldError, load_gold
+from crl_bench.annotation.freeze import GoldError, frozen_meta, labels_line, load_gold
+from crl_bench.annotation.silver import AI_DISCLOSURE, LABELS_LINE_AI
 from crl_bench.annotation.tasks import committed_text_hashes
 from crl_bench.corpus.config import load_retrieval_config
 from crl_bench.evaluation.agreement import N_RESAMPLES, cluster_bootstrap, fmt_ci, fmt_metric
@@ -139,6 +140,7 @@ def render_baselines(
     skipped: Mapping[str, str],
     majority: tuple[Category | None, tuple[float | None, str, int] | None, str],
     n_resamples: int,
+    labels: str = "",
 ) -> str:
     out: list[str] = []
     if split == "dev":
@@ -153,6 +155,8 @@ def render_baselines(
         "",
         f"- gold: {gold_label}, split `{split}`; corpus {corpus}; "
         f"retrieval config sha256 {cfg_sha}",
+        *([f"- {labels}"] if labels else []),
+        *([f"- {AI_DISCLOSURE}"] if LABELS_LINE_AI in labels else []),
         f"- each T3 baseline offers at most {DOCS_K} distinct documents (their targets, one "
         "citation per document, in rank order), searched on the letter date; it uses no "
         "condition passages and no model",
@@ -259,4 +263,7 @@ def run_baselines(
         split=split, gold_label=label, corpus=corpus, cfg_sha=config_sha256(cfg),
         index_lines=built.index_lines, samples=samples, skipped=built.skipped,
         majority=(cat, acc, note), n_resamples=n_resamples,
+        labels=labels_line(
+            golds, None if dev_gold is not None else frozen_meta(str(gold_version), gold_dir)
+        ),
     )  # fmt: skip

@@ -126,7 +126,9 @@ def test_closed_book_is_refused(tmp_path: Path, store_and_bundle: tuple[ChunkSto
     assert "C-1" in res.output
 
 
-def test_a_test_matrix_is_refused_before_anything_loads() -> None:
+def test_a_test_matrix_is_refused_before_anything_loads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the real repo is frozen and tagged since D-025: simulate the pre-freeze state
+    monkeypatch.setattr("crl_bench.cli.git_tag_exists", lambda _t: False)
     res = CliRunner().invoke(app, ["verify", "run", "--matrix", "test-t4"])
     assert res.exit_code != 0
     assert "refused" in res.output

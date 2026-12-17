@@ -1,0 +1,41 @@
+# Exploratory Claude arm (D-026): frozen dev gold v1 (5 letters, 33 deficiencies), closed-book, gold-input T2 items.
+claude-dev:
+  split: dev
+  letters: gold
+  gold: v1
+  tasks: [T1, T2]
+  t23_inputs: [gold]
+  conditions: [closed_book]
+  models: [claude-cli-sonnet-5-5, ollama-crl-qwen2.5-14b-16k]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T2_closed: t2t3_classify_map_closed.v1, T2_rag: t2t3_classify_map_rag.v1}
+  corpus: v1
+  retriever: hybrid
+
+# Full dev comparison (D-027): every model on the frozen dev gold, gold-input T2+T3, closed-book and with retrieved passages.
+full-dev:
+  split: dev
+  letters: gold
+  gold: v1
+  tasks: [T1, T2]
+  t23_inputs: [gold]
+  conditions: [closed_book, retrieval]
+  models: [claude-cli-sonnet-5-5, ollama-crl-qwen2.5-14b-16k, vllm-qwen2.5-14b, vllm-mistral-small-24b]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T2_closed: t2t3_classify_map_closed.v1, T2_rag: t2t3_classify_map_rag.v1}
+  corpus: v1
+  retriever: hybrid
+
+# T4 remediation plans for the same four models on the frozen dev gold items (#g), reusing the full-dev retrieval bundles.
+full-dev-t4:
+  split: dev
+  letters: gold
+  gold: v1
+  tasks: [T4]
+  t23_inputs: [gold]
+  conditions: [closed_book, retrieval]
+  models: [claude-cli-sonnet-5-5, ollama-crl-qwen2.5-14b-16k, vllm-qwen2.5-14b, vllm-mistral-small-24b]
+  trials: 3
+  prompts: {T1: t1_extraction.v2, T4_closed: t4_remediation_closed.v1, T4_rag: t4_remediation_rag.v1}
+  corpus: v1
+  retriever: hybrid

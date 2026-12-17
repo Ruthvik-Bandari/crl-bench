@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use CRL-Bench, please cite it as below."
+title: "CRL-Bench: A citation-grounded benchmark for AI models reading FDA Complete Response Letters"
+type: software
+authors:
+  - family-names: Bandari
+    given-names: Ruthvik Nath
+    affiliation: Northeastern University
+  - family-names: Indurthy
+    given-names: Anish
+    affiliation: Northeastern University
+repository-code: "https://github.com/Ruthvik-Bandari/crl-bench"
+license: Apache-2.0
+version: 1.0.0
+date-released: 2026-12-17
+keywords:
+  - benchmark
+  - large language models
+  - regulatory science
+  - FDA
+  - complete response letters
+  - retrieval-augmented generation

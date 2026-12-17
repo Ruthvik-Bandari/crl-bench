@@ -1,0 +1,27 @@
+{
+  "version": "v2",
+  "profile": "full",
+  "inputs_sha256": {
+    "catalog-cfr-2026-10-05.jsonl": "0d920f18024b843089c31a90ebb4f14d9245e650a5bb637d54d63868bfb80af9",
+    "catalog-fda-guidance-2026-10-10.jsonl": "bc6926ffcad755582164315f2d34d7b04712cb5031ac6612462b809095ef652f",
+    "catalog-ich-2026-10-10.jsonl": "9a32c968ccce66373ae83ce64194686b40b3dc1ce463ed95141269b8fe4a2f96",
+    "corpus_sources": "58ff4539de3f321f986fc88b502f725d9fa1ffe18a3cba15f045b05ffe766f17",
+    "ich_chains": "4071a799b350032172685e2f32aa398cf722b0c7eb08a222d74b583dcf89dc61",
+    "ich_dates": "a8f6554125407ed7c25c5d33be83fbec7dd778aadc9dc1368b785af608f31994"
+  },
+  "config_sha256": "fbd94513c5886f1cfc73195c629f45532aa2b780484b7233dadbd852a24975f5",
+  "chunker_version": "chunk-2",
+  "doc_count": 1717,
+  "chunk_count": 64119,
+  "counts_by_kind": {
+    "cfr": 496,
+    "fda_guidance": 1137,
+    "ich": 84
+  },
+  "missing": [
+    "fdag-data-standards-catalog: https://www.fda.gov/media/185927/download: not a PDF (body does not start with %PDF-)",
+    "fdag-diversity-action-plans-improve-enrollment-participants-underrepresented-populations-clinical-studies: no pdf_url in the catalog"
+  ],
+  "docs_manifest_sha256": "a38bbeadd3fe5109a86705f8d11322508594c24ec7438f5b59dd5dddfe3773c3",
+  "chunks_manifest_sha256": "04fb0abaf95dac2a978c48a8cdaad259ca336b3980107deb7ac361f680d95bc2"
+}

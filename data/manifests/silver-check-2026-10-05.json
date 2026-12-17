@@ -1,0 +1,21 @@
+{
+ "decision": "D-024",
+ "export": "2026-10-05",
+ "letter_ids": [
+  "crl-bla125806-20240614",
+  "crl-bla761219-20211124",
+  "crl-bla761271-20241205",
+  "crl-nda205920-20161223",
+  "crl-nda208193-20180625",
+  "crl-nda208574-20160601",
+  "crl-nda208574-20191104",
+  "crl-nda208742-20170710",
+  "crl-nda214429-20201112",
+  "crl-nda215344-20220606"
+ ],
+ "n": 10,
+ "rule": "random.Random('20261118/silver-check').sample(sorted(gold-sample letter ids), 10), ids sorted; no person picks letters",
+ "sample_sha256": "0828ef840fd51e50883cb5b9fa741e413fc36163c6284c7c87034e5af6350304",
+ "seed": 20261118,
+ "split_sha256": "2d45d563fc63729faccb42f3952b3450e46a996a7d1b2884e8d7e46862623ff0"
+}

@@ -536,7 +536,10 @@ def import_export(
     silver: Mapping[str, list[LetterReference]],
     titles: Mapping[str, str],
 ) -> tuple[list[GoldLetter], int]:
-    """All annotated tasks as gold letters, plus the number of tasks without an annotation."""
+    """All annotated tasks as gold letters, plus the number of tasks without an annotation.
+
+    An assisted export is refused for a pilot letter (D-022) and for A2 on every letter: D-024a
+    dropped the human check, so A2 stays unassisted and blind."""
     if not isinstance(export, list) or not all(isinstance(t, dict) for t in export):
         raise AnnotationImportError("malformed Label Studio export: expected a JSON list of tasks")
     if not export:

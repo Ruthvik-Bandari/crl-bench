@@ -115,6 +115,12 @@ Confidence intervals: cluster bootstrap over application families (D-006).
 
 ## 5. Evaluation data
 
+- **Labels (D-024):** AI-assisted silver, not expert gold. D-024 planned a non-expert check on a seeded sample of 10 letters;
+  D-024a dropped it, so no human checked any label.
+- **Labels (D-024a amendment, 2026-11-18):** AI-only labels: no human validation (D-024 amendment). The human check was dropped
+  and replaced by a multi-agent AI review of all 78 letters and a blind AI re-annotation of 10 (AI-to-AI agreement, not
+  accuracy). The reviewers and annotators are the same model family as the labeler, so their errors are correlated and agreement
+  overstates accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude.
 - **Test:** the gold sample, 78 letters in 61 families from the 220 test letters
   (`data/manifests/gold-sample-2026-10-05.json`); gold items `TBD at gold freeze (D-016)`. Gold-free
   metrics (such as citation validity) may use all 220 test letters (D-016 item 6).
@@ -193,5 +199,15 @@ conditions. These numbers say the pipeline runs and parses. They say nothing abo
 - Guidance catalogs are current-only; older cited guidance may be `unverifiable`, not wrong (D-003, D-014).
 - Results depend on one letter snapshot, one corpus version and a handful of open-weight models.
   Do not extend them to other models or later letters without a new run.
-- The BUILD_PLAN "no claim of expert-validated correctness" rule holds: the labels were made by
-  two annotators and an adjudicator, not by a panel of regulatory experts.
+- The BUILD_PLAN "no claim of expert-validated correctness" rule holds. The test labels are **AI-only silver labels
+  (D-024, D-024a)**: Claude's suggestions after an AI-only review, not human or expert gold. D-024 planned for two non-experts
+  to check 10 of the 78 letters; D-024a dropped that check, and `reports/silver-check.md` is AI-to-AI agreement, not
+  validation. Every score is agreement with AI-only silver labels, not accuracy. The labels may favour LLM-style
+  segmentation, which could favour some evaluated models over others, and no Claude model is evaluated (D-023 item 6).
+- **AI-only labels: no human validation (D-024 amendment).** The non-expert human check was dropped (D-024a); the labels were
+  reviewed only by AI agents of the labeler's own model family, whose errors are correlated with the labeler's, so agreement
+  figures overstate accuracy. The evaluated models (Qwen2.5-14B, Mistral-Small-24B) are not Claude.
+- The AI check is not independent of the labels: 7 of the 10 check letters had already been corrected by same-family review
+  agents, and the blind annotators shared the labeler's codebook, output format and model family. They agree with each other
+  more than with silver and each found deficiencies silver lacks, which points to a recall gap in silver (`docs/DATASHEET.md`,
+  "Limits of the AI check").

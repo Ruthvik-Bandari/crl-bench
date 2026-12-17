@@ -18,9 +18,11 @@ body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.55 ui-sans-se
 a{color:inherit}
 .wrap{max-width:var(--max);margin:0 auto;padding:0 20px}
 nav{position:sticky;top:0;z-index:5;background:rgba(255,255,255,.94);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
-nav .wrap{display:flex;gap:6px;align-items:center;overflow-x:auto;padding-top:10px;padding-bottom:10px}
+nav .wrap{display:flex;gap:4px;align-items:center;overflow-x:auto;scrollbar-width:none;padding-top:10px;padding-bottom:10px}
+nav .wrap::-webkit-scrollbar{display:none}
+@media (min-width:900px){nav .wrap{flex-wrap:wrap;overflow:visible}}
 nav b{margin-right:10px;white-space:nowrap}
-nav a{text-decoration:none;padding:6px 12px;border-radius:99px;font-size:15px;white-space:nowrap;color:var(--ink2)}
+nav a{text-decoration:none;padding:6px 10px;border-radius:99px;font-size:15px;white-space:nowrap;color:var(--ink2)}
 nav a:hover,nav a:focus-visible{background:var(--soft);color:var(--ink)}
 :focus-visible{outline:3px solid var(--qlap);outline-offset:2px}
 section{padding:56px 0;border-bottom:1px solid var(--line);scroll-margin-top:56px}

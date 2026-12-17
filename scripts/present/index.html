@@ -289,7 +289,7 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 "use strict";
 const COLORS={"claude-cli-sonnet-5-5":"var(--claude)","ollama-crl-qwen2.5-14b-16k":"var(--qlap)","vllm-qwen2.5-14b":"var(--qgpu)","vllm-mistral-small-24b":"var(--mistral)"};
 const CAT=c=>c?c.replace(/_/g," "):"no answer";
-const pct=v=>v==null?"n/a":Math.round(v*100)+"%";
+const pct=v=>{if(v==null)return"n/a";const p=Math.round(v*1000)/10;return(p>=99&&!Number.isInteger(p)?p:Math.round(p))+"%"};
 const $=id=>document.getElementById(id);
 function el(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(attrs||{})){if(k==="class")e.className=v;else if(k==="style")e.style.cssText=v;else e.setAttribute(k,v)}for(const k of kids){if(k!=null)e.append(k instanceof Node?k:document.createTextNode(String(k)))}return e}
 function svg(tag,attrs){const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs||{}))e.setAttribute(k,v);return e}

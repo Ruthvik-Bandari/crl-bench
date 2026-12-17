@@ -43,6 +43,8 @@ Model aliases: `claude-cli-sonnet-5-5`, `ollama-crl-qwen2.5-14b-16k`, `vllm-qwen
 make verify     # lint, strict typing and the unit tests
 ```
 
+A few tests check git metadata and are skipped or fail in this unzipped copy; run them from a git clone.
+
 ## Re-running the models (optional)
 
 Running models again needs the model servers: Ollama for the laptop model, vLLM on a GPU for the open models (see `docs/HPC.md`), and the Claude Code CLI bridge (`scripts/claude_cli_shim.py`) for Claude. The matrices are `full-dev` and `full-dev-t4` in `configs/exploratory/runs.yaml`; the commands are in `docs/RUNS.md`.

@@ -169,3 +169,10 @@ uv run crl-bench run --matrix claude-dev --matrix-path configs/exploratory/runs.
 uv run crl-bench score --split dev --gold v1 --model claude-cli-sonnet-5-5 \
     --out reports/exploratory/score-dev-claude-cli-sonnet-5-5.md
 ```
+
+## Presentation demo
+
+`uv run python scripts/present/server.py` serves a local page on http://127.0.0.1:8770: the pipeline, the dev-gold
+scoreboard (parsed from `reports/exploratory/score-dev-*.md`), format reliability (parsed from the `run-*` reports) and a
+letter explorer that replays cached model outputs against the frozen dev gold. Replay only; letter text is read at request
+time from the git-ignored `data/interim/` and never written.

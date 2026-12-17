@@ -136,13 +136,47 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 .gloss dt{font-weight:700}
 .gloss dd{margin:2px 0 0;color:var(--ink2);font-size:15px}
 
+/* architecture */
+.archbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:20px}
+.abtn{font:inherit;font-size:15px;font-weight:700;padding:9px 16px;border-radius:10px;border:1px solid var(--ink);background:var(--ink);color:#fff;cursor:pointer}
+.abtn.ghost{background:#fff;color:var(--ink);border-color:#a9b2b7}
+.abtn:disabled{opacity:.45;cursor:default}
+.alegend{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:13px;color:var(--ink2)}
+.alegend{flex-basis:100%}.alegend span{white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.alegend i{display:inline-block;width:14px;height:14px;border-radius:4px;border:1.5px solid}
+.archgrid{display:grid;gap:14px;margin-top:16px}
+.archinfo{min-height:150px}
+.archinfo p,.archinfo ul{max-width:78ch}
+.archwrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r);background:#fff}
+#archsvg{display:block;width:100%;min-width:860px;height:auto}
+#archsvg .grp rect{fill:#fafbfc;stroke:#cbd5e1;stroke-dasharray:4 4}
+#archsvg .grp text{font:700 15px ui-sans-serif,system-ui,sans-serif;fill:#475569}
+#archsvg .node{cursor:pointer;transition:opacity .25s}
+#archsvg .node rect,#archsvg .node circle{stroke-width:1.8}
+#archsvg .node text{font:600 16px ui-sans-serif,system-ui,sans-serif;pointer-events:none}
+#archsvg .node .file{font:12px ui-monospace,Menlo,monospace;fill:#475569}
+#archsvg .node:focus{outline:none}
+#archsvg .node:focus-visible rect,#archsvg .node:focus-visible circle{stroke:#1971c2;stroke-width:4}
+#archsvg .node.sel rect,#archsvg .node.sel circle{stroke-width:4}
+#archsvg .edge{fill:none;stroke:#64748b;stroke-width:1.8;transition:opacity .25s,stroke .25s}
+#archsvg .edge.dash{stroke-dasharray:6 5}
+#archsvg .edge.hot{stroke:#0f172a;stroke-width:3}
+#archsvg .elabel{font:600 13px ui-sans-serif,system-ui,sans-serif;fill:#0f172a;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round;pointer-events:none}
+#archsvg.focus .node:not(.on),#archsvg.focus .edge:not(.hot){opacity:.18}
+#archsvg .edge.flow{stroke-dasharray:8 8;animation:dashmove 1s linear infinite}
+@keyframes dashmove{to{stroke-dashoffset:-16}}
+.archinfo h3{font-size:20px;margin:0}
+.archinfo .grp{font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink2)}
+.archinfo p{margin:8px 0;font-size:15px}
+.archinfo ul{margin:6px 0;padding-left:18px;font-size:14px;color:var(--ink2)}
+.archinfo .astep{display:inline-block;font-size:13px;font-weight:700;color:var(--accent)}
 </style>
 </head>
 <body>
 <nav aria-label="Sections"><div class="wrap">
   <b>CRL-Bench</b>
   <a href="#crl">What is a CRL?</a><a href="#why">Why it matters</a><a href="#how">How we test</a>
-  <a href="#glance">Results at a glance</a><a href="#scores">Details</a><a href="#explore">Look inside a letter</a><a href="#caveats">Limits</a><a href="#words">Glossary</a>
+  <a href="#arch">Architecture</a><a href="#glance">Results at a glance</a><a href="#scores">Details</a><a href="#explore">Look inside a letter</a><a href="#caveats">Limits</a><a href="#words">Glossary</a>
 </div></nav>
 
 <main>
@@ -206,6 +240,23 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
     <div class="card"><h3>The answer key</h3><p class="muted small">Labeling was done with AI help (drafted with Claude Opus 5.5) and frozen before any model was tested. Domain experts are now reviewing the labels.</p></div>
     <div class="card"><h3>Repeatable</h3><p class="muted small">Every answer is saved with the model version and prompt, so the scores can be recomputed without calling a model again.</p></div>
   </div>
+</div></section>
+
+<section id="arch"><div class="wrap">
+  <h2>How the code fits together</h2>
+  <p class="kicker">Click any box to see what it does, where its code lives and what it connects to</p>
+  <div class="archbar">
+    <button type="button" id="archPlay" class="abtn">Walk through the pipeline</button>
+    <button type="button" id="archPrev" class="abtn ghost" disabled>Back</button>
+    <button type="button" id="archNext" class="abtn ghost" disabled>Next</button>
+    <button type="button" id="archReset" class="abtn ghost">Show everything</button>
+    <div class="alegend"><span><i style="background:#dbeafe;border-color:#2563eb"></i>Sources and corpus</span><span><i style="background:#fef3c7;border-color:#d97706"></i>Answer key</span><span><i style="background:#dcfce7;border-color:#16a34a"></i>Runs and retrieval</span><span><i style="background:#ffe4e6;border-color:#e11d48"></i>Checks and scoring</span><span><i style="background:#e0e7ff;border-color:#4f46e5"></i>Interfaces</span></div>
+  </div>
+  <div class="archgrid">
+    <div class="archwrap"><svg id="archsvg" viewBox="0 0 1420 650" role="group" aria-label="CRL-Bench architecture diagram. Each box is a button."></svg></div>
+    <aside class="card archinfo" id="archinfo" aria-live="polite"></aside>
+  </div>
+  <p class="src">Diagram generated from the public repository with GitDiagram and redrawn here. Solid arrows are data flow; dashed arrows are inputs that define or supply.</p>
 </div></section>
 
 <section id="glance"><div class="wrap">
@@ -456,6 +507,116 @@ function renderT2(d){
   t.append(tb);
   box.append(el("h3",{style:"margin-top:18px"},`T2: classified ${right} of ${d.t2.length} the same as the key`),el("div",{class:"tablewrap",style:"max-height:300px;overflow:auto;margin-top:8px"},t));
 }
+/* architecture diagram: hand-drawn SVG, no library */
+(function(){
+const GH="https://github.com/Ruthvik-Bandari/crl-bench/";
+const TONE={src:["#dbeafe","#2563eb","#172554"],gold:["#fef3c7","#d97706","#78350f"],run:["#dcfce7","#16a34a","#14532d"],chk:["#ffe4e6","#e11d48","#881337"],ui:["#e0e7ff","#4f46e5","#312e81"]};
+const GNAME={src:"Sources and corpus",gold:"Annotation and answer key",run:"Runs and retrieval",chk:"Verification and scoring",ui:"Interfaces",ext:"Outside the code"};
+const W=190,H=58,X=[170,430,690,950,1190];
+const N={
+ operator:{t:"Researcher",shape:"c",cx:70,cy:320,g:"ui",d:"Runs the crl-bench command line: downloads the letters, freezes the guidance sources, starts model runs and reads the results.",io:["Starts ingestion","Freezes the guidance sources","Views the reports and this demo"]},
+ openfda:{t:"openFDA letters",x:0,y:80,g:"src",db:1,d:"Public FDA Complete Response Letters from the openFDA export: 448 letters in this snapshot.",io:["Provides the export files to ingestion"]},
+ ingest:{t:"Letter ingestion",x:0,y:165,g:"src",p:"src/crl_bench/ingest",d:"Downloads the openFDA export and the letter PDFs and records a snapshot with checksums, so the letter set cannot change silently.",io:["In: openFDA export","Out: PDFs for extraction"]},
+ extract:{t:"Letter extraction",x:0,y:250,g:"src",p:"src/crl_bench/extract",d:"Turns each PDF into clean text: splits pages, normalizes characters and handles redactions and metadata. Scanned pages go through OCR.",io:["In: letter PDFs","Out: letter text for labeling"]},
+ catalogs:{t:"Guidance catalogs",x:0,y:390,g:"src",p:"src/crl_bench/catalogs",d:"Official lists used to check citations: eCFR sections of 21 CFR, FDA guidance titles and ICH guideline codes.",io:["Out: documents for the corpus","Used by the citation resolver"]},
+ corpus:{t:"Guidance corpus",x:0,y:475,g:"src",db:1,p:"src/crl_bench/corpus",d:"The guidance library the models can read from: 1,717 documents split into 64,119 chunks.",io:["Out: passages for search"]},
+ annotation:{t:"Annotation workflow",x:1,y:250,g:"gold",p:"src/crl_bench/annotation",d:"Labels the problems in each letter, their discipline and the guidance behind them. Labels were drafted with AI help (Claude Opus 5.5) and are under expert review.",io:["In: letter text","Out: labels to freeze"]},
+ answerkey:{t:"Frozen answer key",f:"freeze.py",x:1,y:345,g:"gold",db:1,p:"src/crl_bench/annotation/freeze.py",d:"Checks every label against the exact letter text, then freezes the answer key. It writes nothing if any check fails. Development set: 5 letters, 33 problems. Test set: 78 letters, 214 problems (kept private).",io:["Out: benchmark items for the runner","Out: the key the scorer grades against"]},
+ providers:{t:"Model providers",x:2,y:80,g:"run",p:"src/crl_bench/providers",d:"Adapters for model servers. One OpenAI-compatible client covers vLLM, Ollama and a local bridge to the Claude Code CLI. A guard blocks any paid call that was not approved.",io:["In: requests from the runner","Out: calls to the language models"]},
+ runner:{t:"Task runner",f:"runner.py",x:2,y:165,g:"run",p:"src/crl_bench/runs/runner.py",d:"Sends each item to a model three times with fixed seeds, checks the JSON answer, allows at most one repair, and records the result as ok, format failure, refusal or error.",io:["In: items, passages, schemas","Out: requests, cached answers, checks and scores"]},
+ cache:{t:"Response cache",f:"cache.py",x:2,y:250,g:"run",db:1,p:"src/crl_bench/runs/cache.py",d:"Every answer is stored under a key made from its request and is never overwritten, so scores can be recomputed without calling a model again.",io:["In: model answers from the runner"]},
+ contexts:{t:"Run contexts",f:"contexts.py",x:2,y:390,g:"run",p:"src/crl_bench/runs/contexts.py",d:"Builds the passage bundles each model sees in the 'with passages' setting. Each bundle is written once, so every model gets identical context.",io:["In: passages from search","Out: context for the runner"]},
+ retrieval:{t:"Passage retrieval",x:2,y:475,g:"run",p:"src/crl_bench/retrieval",d:"Searches the guidance corpus with keyword (BM25), dense vector and hybrid search.",io:["In: indexed corpus passages","Out: matching passages"]},
+ models:{t:"Language models",shape:"c",cx:1045,cy:109,g:"ext",d:"The four setups tested: Claude Sonnet 5.5, Qwen 2.5 14B on a laptop and on an H200 GPU, and Mistral Small 24B on an H200 GPU.",io:["Called by the providers"]},
+ resolver:{t:"Citation resolver",f:"resolve.py",x:3,y:230,g:"chk",p:"src/crl_bench/references/resolve.py",d:"Looks up each cited regulation or guidance in the official catalogs and flags citations that cannot exist, such as a CFR section missing from its part.",io:["In: citations from model answers"]},
+ verification:{t:"Support verification",x:3,y:310,g:"chk",p:"src/crl_bench/verification",d:"Checks whether a cited passage actually supports the claim made from it, using a fact-checking model (MiniCheck).",io:["In: claims and cited passages"]},
+ scoring:{t:"Benchmark scoring",f:"score.py",x:3,y:390,g:"chk",p:"src/crl_bench/evaluation/score.py",d:"Grades answers against the answer key: precision, recall and F1 for finding problems, accuracy for sorting, top-3 hits for citing guidance, and format failure rates. Broken answers count as wrong.",io:["In: model answers and the answer key","Out: results for the reports"]},
+ schemas:{t:"Domain schemas",f:"schemas.py",x:4,y:230,g:"ui",p:"src/crl_bench/schemas.py",d:"The single definition of every data and answer format. The JSON schemas the models must follow are generated from it, and CI fails if they drift.",io:["Defines the output formats for the runner"]},
+ reports:{t:"Reports and demo",x:4,y:390,g:"ui",p:"src/crl_bench/evaluation",d:"Writes the score reports. This page reads those report files when the server starts, so its numbers cannot drift from them.",io:["In: results from scoring"]}
+};
+for(const n of Object.values(N)){if(n.shape!=="c"){n.x=X[n.x];n.cx=n.x+W/2;n.cy=n.y+H/2}}
+const r=(k,s)=>{const n=N[k];return s==="l"?[n.x,n.cy]:s==="r"?[n.x+W,n.cy]:s==="t"?[n.cx,n.y]:[n.cx,n.y+H]};
+// [from,to,label,dashed,path]
+const E=[
+ ["operator","ingest","starts ingestion",0,"M116 320 C143 320 143 194 170 194"],
+ ["openfda","ingest","provides exports",0,"M265 138 V165"],
+ ["ingest","extract","feeds PDFs",0,"M265 223 V250"],
+ ["extract","annotation","supplies letters",1,"M360 279 H430"],
+ ["annotation","answerkey","freezes labels",0,"M525 308 V345"],
+ ["operator","catalogs","freezes sources",0,"M116 320 C143 320 143 419 170 419"],
+ ["catalogs","corpus","builds documents",0,"M265 448 V475"],
+ ["corpus","retrieval","indexes passages",0,"M360 504 H690"],
+ ["answerkey","runner","supplies benchmark items",1,"M620 368 C657 368 652 210 690 210"],
+ ["retrieval","contexts","returns passages",0,"M785 475 V448"],
+ ["contexts","runner","provides context",1,"M690 419 C640 419 640 184 690 184"],
+ ["runner","providers","dispatches requests",0,"M785 165 V138"],
+ ["providers","models","calls model",0,"M880 109 H1001"],
+ ["runner","cache","stores responses",0,"M785 223 V250"],
+ ["runner","resolver","checks citations",2,"M880 196 C915 196 915 259 950 259"],
+ ["runner","verification","checks support",2,"M880 204 C915 204 915 339 950 339"],
+ ["runner","scoring","scores outputs",2,"M880 212 C915 212 915 412 950 412"],
+ ["answerkey","scoring","scores against",0,"M620 386 C650 386 650 462 690 462 H880 C915 462 915 426 950 426"],
+ ["scoring","reports","produces results",0,"M1140 419 H1190"],
+ ["schemas","runner","defines output formats",1,"M1285 230 V184 Q1285 172 1273 172 H922 C902 172 902 178 882 178"],
+ ["operator","reports","views results",1,"M70 366 V600 Q70 620 90 620 H1265 Q1285 620 1285 600 V448"]
+];
+const STEPS=[
+ [["openfda","ingest","operator"],"Download the letters","The researcher starts ingestion. Public letters come from the openFDA export and are saved with checksums."],
+ [["extract"],"Read the letters","Each PDF becomes clean text. Scanned pages go through OCR."],
+ [["annotation","answerkey"],"Build the answer key","The problems in each letter are labeled with AI help, checked against the exact text, and frozen before any model is tested."],
+ [["catalogs","corpus"],"Build the guidance library","Official regulation and guidance lists are frozen, and 1,717 FDA documents are split into 64,119 chunks."],
+ [["retrieval","contexts"],"Find matching passages","Search picks guidance passages for each problem. They are bundled once so every model reads the same ones."],
+ [["runner","providers","models","cache","schemas"],"Ask the models","The runner sends every item to each model three times, checks the answer format, and caches every answer."],
+ [["resolver","verification"],"Check the answers","Code looks up every citation in the official lists and checks that cited passages support the claims."],
+ [["scoring","answerkey"],"Score against the key","Answers are graded against the frozen answer key. Broken answers count as wrong."],
+ [["reports"],"Report the results","Reports are written, and this page reads them."]
+];
+const S=document.getElementById("archsvg"),info=document.getElementById("archinfo");
+if(!S)return;
+const RM=matchMedia("(prefers-reduced-motion: reduce)").matches;
+const defs=svg("defs",{});
+defs.innerHTML='<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker><marker id="ahh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0f172a"/></marker>';
+S.append(defs);
+const GR={src:[155,40,220,510],gold:[415,200,220,218],run:[675,40,220,510],chk:[935,190,220,273],ui:[1175,190,220,273]};
+for(const [g,[x,y,w,h]] of Object.entries(GR)){const G=svg("g",{class:"grp","aria-hidden":"true"});G.append(svg("rect",{x,y,width:w,height:h,rx:14}));const t=svg("text",{x:x+12,y:y+24});t.textContent=GNAME[g];G.append(t);S.append(G)}
+const EL=E.map(([a,b,lab,dash,d])=>{const nl=dash===2;dash=dash===1;const p=svg("path",{d,class:"edge"+(dash?" dash":""),"marker-end":"url(#ah)","aria-hidden":"true"});S.append(p);return{a,b,lab,p,nl}});
+const LBL=svg("g",{"aria-hidden":"true"});
+const NE={};
+for(const [k,n] of Object.entries(N)){
+ const [fill,stroke,ink]=n.g==="ext"?["#f8fafc","#334155","#0f172a"]:TONE[n.g];
+ const G=svg("g",{class:"node",tabindex:"0",role:"button","data-k":k,"aria-label":n.t+(n.f?" ("+n.f+")":"")+". "+n.d});
+ if(n.shape==="c"){G.append(svg("circle",{cx:n.cx,cy:n.cy,r:46,fill,stroke}));const t=svg("text",{x:n.cx,y:n.cy+5,"text-anchor":"middle",fill:ink});t.textContent=n.t.split(" ")[0];if(n.t.includes(" ")){t.setAttribute("y",n.cy-3);const t2=svg("text",{x:n.cx,y:n.cy+15,"text-anchor":"middle",fill:ink});t2.textContent=n.t.split(" ").slice(1).join(" ");G.append(t,t2)}else G.append(t)}
+ else{G.append(svg("rect",{x:n.x,y:n.y,width:W,height:H,rx:n.db?20:10,fill,stroke}));const t=svg("text",{x:n.cx,y:n.f?n.y+25:n.y+34,"text-anchor":"middle",fill:ink});t.textContent=n.t;G.append(t);if(n.f){const f=svg("text",{x:n.cx,y:n.y+45,"text-anchor":"middle",class:"file"});f.textContent=n.f;G.append(f)}}
+ S.append(G);NE[k]=G;
+ G.addEventListener("click",()=>{stepIx=-1;syncBtns();select([k],null)});
+ G.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();G.dispatchEvent(new Event("click"))}});
+}
+S.append(LBL);
+function label(e){if(e.nl)return;const L=e.p.getTotalLength(),pt=e.p.getPointAtLength(L/2),v=/^M\S+ \S+ V\S+$/.test(e.p.getAttribute("d"));const t=svg("text",v?{x:pt.x+9,y:pt.y+5,class:"elabel"}:{x:pt.x,y:pt.y-6,"text-anchor":"middle",class:"elabel"});t.textContent=e.lab;LBL.append(t)}
+function clear(){S.classList.remove("focus");LBL.replaceChildren();for(const g of Object.values(NE))g.classList.remove("on","sel");for(const e of EL){e.p.classList.remove("hot","flow");e.p.setAttribute("marker-end","url(#ah)")}}
+function select(keys,step){
+ clear();S.classList.add("focus");const set=new Set(keys);
+ const edges=step?EL.filter(e=>set.has(e.a)&&set.has(e.b)||set.has(e.b)&&prevSet.has(e.a)):EL.filter(e=>set.has(e.a)||set.has(e.b));
+ const lit=new Set(keys);for(const e of edges){lit.add(e.a);lit.add(e.b);e.p.classList.add("hot");if(step&&!RM)e.p.classList.add("flow");e.p.setAttribute("marker-end","url(#ahh)");if(step||edges.length<=3)label(e)}
+ for(const k of lit)NE[k].classList.add("on");for(const k of keys)NE[k].classList.add("sel");
+ const wr=S.parentElement;if(wr.scrollWidth>wr.clientWidth){const sc=S.clientWidth/1420,cx=keys.reduce((a,k)=>a+N[k].cx,0)/keys.length;wr.scrollTo({left:Math.max(0,cx*sc-wr.clientWidth/2),behavior:RM?"auto":"smooth"})}
+ if(step){info.replaceChildren(el("span",{class:"astep"},"Step "+(stepIx+1)+" of "+STEPS.length),el("h3",{},step[1]),el("p",{},step[2]),el("ul",{},...step[0].map(k=>el("li",{},N[k].t+(N[k].f?" ("+N[k].f+")":"")))));return}
+ const n=N[keys[0]],ins=EL.filter(e=>e.b===keys[0]),outs=EL.filter(e=>e.a===keys[0]);
+ info.replaceChildren(el("div",{class:"grp"},GNAME[n.g]),el("h3",{},n.t),el("p",{},n.d),
+  ins.length?el("p",{class:"small"},el("b",{},"Gets from: "),ins.map(e=>N[e.a].t+" ("+e.lab+")").join("; ")):null,
+  outs.length?el("p",{class:"small"},el("b",{},"Sends to: "),outs.map(e=>N[e.b].t+" ("+e.lab+")").join("; ")):null,
+  n.p?el("p",{class:"small"},el("b",{},"Code: "),el("a",{href:GH+(n.p.endsWith(".py")?"blob":"tree")+"/main/"+n.p,target:"_blank",rel:"noopener"},n.p)):null);
+}
+function idle(){clear();info.replaceChildren(el("h3",{},"Pick a box"),el("p",{},"Each box is one part of the code. Click one, or press Tab to move between them, to see what it does and how it connects. Or walk through the pipeline step by step."))}
+let stepIx=-1,prevSet=new Set();
+function go(i){stepIx=i;prevSet=new Set(i>0?STEPS[i-1][0]:[]);select(STEPS[i][0],STEPS[i]);syncBtns()}
+function syncBtns(){const p=document.getElementById("archPrev"),n=document.getElementById("archNext");p.disabled=stepIx<=0;n.disabled=stepIx<0||stepIx>=STEPS.length-1;document.getElementById("archPlay").textContent=stepIx<0?"Walk through the pipeline":"Start over"}
+document.getElementById("archPlay").addEventListener("click",()=>go(0));
+document.getElementById("archNext").addEventListener("click",()=>{if(stepIx<STEPS.length-1)go(stepIx+1)});
+document.getElementById("archPrev").addEventListener("click",()=>{if(stepIx>0)go(stepIx-1)});
+document.getElementById("archReset").addEventListener("click",()=>{stepIx=-1;syncBtns();idle()});
+idle();
+})();
 </script>
 </body>
 </html>

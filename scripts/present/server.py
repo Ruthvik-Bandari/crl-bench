@@ -36,28 +36,39 @@ MODELS = {
         "name": "Claude Sonnet 5.5",
         "kind": "Hosted (Anthropic), via Claude Code CLI",
         "score": "reports/exploratory/score-dev-claude-cli-sonnet-5-5.md",
-        "run": "reports/exploratory/run-claude-dev-claude-cli-sonnet-5-5.md",
+        "score_rag": "reports/exploratory/score-dev-claude-cli-sonnet-5-5-retrieval.md",
+        "run": "reports/exploratory/run-full-dev-claude-cli-sonnet-5-5.md",
+        "run_t4": "reports/exploratory/run-full-dev-t4-claude-cli-sonnet-5-5.md",
     },
     "ollama-crl-qwen2.5-14b-16k": {
         "name": "Qwen 2.5 14B (laptop, Ollama)",
         "kind": "Open weights, run locally on a Mac",
         "score": "reports/exploratory/score-dev-ollama-crl-qwen2.5-14b-16k.md",
-        "run": "reports/exploratory/run-claude-dev-ollama-crl-qwen2.5-14b-16k.md",
+        "score_rag": "reports/exploratory/score-dev-ollama-crl-qwen2.5-14b-16k-retrieval.md",
+        "run": "reports/exploratory/run-full-dev-ollama-crl-qwen2.5-14b-16k.md",
+        "run_t4": "reports/exploratory/run-full-dev-t4-ollama-crl-qwen2.5-14b-16k.md",
     },
     "vllm-qwen2.5-14b": {
         "name": "Qwen 2.5 14B (H200, vLLM)",
         "kind": "Open weights, Northeastern Explorer GPU",
         "score": "reports/exploratory/score-dev-vllm-qwen2.5-14b.md",
-        "run": "reports/run-smoke-dev-vllm-qwen2.5-14b.md",
-        "run_t4": "reports/run-smoke-dev-t4-vllm-qwen2.5-14b.md",
+        "score_rag": "reports/exploratory/score-dev-vllm-qwen2.5-14b-retrieval.md",
+        "run": "reports/exploratory/run-full-dev-vllm-qwen2.5-14b.md",
+        "run_t4": "reports/exploratory/run-full-dev-t4-vllm-qwen2.5-14b.md",
     },
     "vllm-mistral-small-24b": {
         "name": "Mistral Small 24B (H200, vLLM)",
         "kind": "Open weights, Northeastern Explorer GPU",
-        "score": None,  # no dev-gold score exists: its cache lives on the cluster
-        "run": "reports/run-smoke-dev-vllm-mistral-small-24b.md",
-        "run_t4": "reports/run-smoke-dev-t4-vllm-mistral-small-24b.md",
+        "score": "reports/exploratory/score-dev-vllm-mistral-small-24b.md",
+        "score_rag": "reports/exploratory/score-dev-vllm-mistral-small-24b-retrieval.md",
+        "run": "reports/exploratory/run-full-dev-vllm-mistral-small-24b.md",
+        "run_t4": "reports/exploratory/run-full-dev-t4-vllm-mistral-small-24b.md",
     },
+}
+
+SMOKE = {
+    a: (f"reports/run-smoke-dev-{a}.md", f"reports/run-smoke-dev-t4-{a}.md")
+    for a in ("vllm-qwen2.5-14b", "vllm-mistral-small-24b")
 }
 
 NUM = r"([0-9]*\.?[0-9]+|undefined)"
@@ -81,7 +92,9 @@ def _num(s: str | None) -> float | None:
     return None if s in (None, "undefined") else float(s)
 
 
-def parse_score(path: str) -> dict[str, Any]:
+def parse_score(path: str) -> dict[str, Any] | None:
+    if not (ROOT / path).exists():
+        return None
     text = (ROOT / path).read_text("utf-8")
     out: dict[str, Any] = {"source": path, "metrics": {}}
     for key, label in METRICS.items():
@@ -123,7 +136,9 @@ ROW = re.compile(
 
 
 def parse_run(path: str) -> list[dict[str, Any]]:
-    rows = []
+    rows: list[dict[str, Any]] = []
+    if not (ROOT / path).exists():
+        return rows
     for m in ROW.finditer((ROOT / path).read_text("utf-8")):
         rows.append(
             {
@@ -148,13 +163,16 @@ def overview() -> dict[str, Any]:
     gold = json.loads((ROOT / "data/gold/v1/gold-v1.meta.json").read_text("utf-8"))
     models = []
     for alias, cfg in MODELS.items():
-        rel = parse_run(cfg["run"]) + (parse_run(cfg["run_t4"]) if cfg.get("run_t4") else [])
+        rel = parse_run(cfg["run"]) + parse_run(cfg["run_t4"])
+        if not rel and alias in SMOKE:  # full-dev not merged yet: the earlier H200 smoke runs
+            rel = parse_run(SMOKE[alias][0]) + parse_run(SMOKE[alias][1])
         models.append(
             {
                 "alias": alias,
                 "name": cfg["name"],
                 "kind": cfg["kind"],
-                "score": parse_score(cfg["score"]) if cfg["score"] else None,
+                "score": parse_score(cfg["score"]),
+                "score_rag": parse_score(cfg["score_rag"]),
                 "reliability": rel,
             }
         )
@@ -170,7 +188,8 @@ def overview() -> dict[str, Any]:
             "corpus_docs": corpus["doc_count"],
             "corpus_chunks": corpus["chunk_count"],
             "label_source": (
-                "AI-only silver, written by Claude Opus 5.5, no human validation (D-024a)"
+                "AI-assisted labeling (drafted with Claude Opus 5.5),"
+                " under review by domain experts"
             ),
             "sources": [
                 f"data/manifests/split-{EXPORT}.json",

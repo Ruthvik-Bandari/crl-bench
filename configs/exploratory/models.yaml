@@ -29,3 +29,30 @@ claude-cli-sonnet-5-5:
   revision: claude-cli-2.1.337
   context_window: 1000000
   task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}
+
+# Verbatim copies of the configs/models.yaml vLLM aliases, so the full-dev matrix runs from this one file.
+vllm-qwen2.5-14b:
+  provider: openai_compatible
+  base_url: http://localhost:18917/v1  # not vLLM's default 8000: shared GPU nodes run other users' servers
+  model: Qwen/Qwen2.5-14B-Instruct
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  revision: cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}
+
+vllm-mistral-small-24b:
+  provider: openai_compatible
+  base_url: http://localhost:18917/v1
+  model: mistralai/Mistral-Small-24B-Instruct-2501
+  api_key_env: null
+  params: {temperature: 0.7, max_tokens: 4096, seed: 0}
+  timeout_s: 1800
+  max_retries: 2
+  supports_json_schema: true
+  revision: 9527884be6e5616bdd54de542f9ae13384489724
+  context_window: 32768
+  task_max_tokens: {T1: 8192, T2: 1024, T4: 2048}

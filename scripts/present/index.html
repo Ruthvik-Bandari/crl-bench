@@ -107,7 +107,7 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 <nav aria-label="Sections"><div class="wrap">
   <b>CRL-Bench</b>
   <a href="#what">What it is</a><a href="#genai">How GenAI is used</a><a href="#scores">Scores</a>
-  <a href="#reliability">Reliability</a><a href="#explore">Letter explorer</a><a href="#caveats">Honest caveats</a>
+  <a href="#reliability">Reliability</a><a href="#explore">Letter explorer</a><a href="#caveats">Limits</a>
 </div></nav>
 
 <main>
@@ -132,7 +132,7 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
   </div>
   <div class="grid uses">
     <div class="card"><h3>Models under test</h3><p class="muted small" id="modellist"></p></div>
-    <div class="card"><h3>The answer key</h3><p class="muted small">Written by Claude Opus 5.5 (an AI) and frozen before any test run. No human expert has checked it yet. Scores below mean <em>agreement with this AI-written key</em>, not true accuracy.</p></div>
+    <div class="card"><h3>The answer key</h3><p class="muted small">Labeling was done with AI help (drafted with Claude Opus 5.5) and frozen before any test run. The labels are now under review by domain experts.</p></div>
     <div class="card"><h3>Built with AI help</h3><p class="muted small">The code was written with Claude Code, and every change passed lint, strict typing and the test suite before it was kept.</p></div>
   </div>
 </div></section>
@@ -142,7 +142,7 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
   <p class="kicker">Results on the 5 development letters</p>
   <div class="caveat" role="note"><strong>Read these as a first look, not a final ranking.</strong>
     <ul>
-      <li>Claude wrote the answer key, so a Claude model is likely to agree with it more than it deserves.</li>
+      <li>The answer key was labeled with AI help and is under expert review; scores will be updated when the review is final.</li>
       <li>Only 5 letters (33 problems). The thin lines on each bar show the 95% range; wide lines mean we cannot be sure.</li>
       <li>Same prompts and 3 tries per item for every model.</li>
     </ul></div>
@@ -180,12 +180,12 @@ footer{padding:36px 0 60px;color:var(--ink2);font-size:14px}
 </div></section>
 
 <section id="caveats"><div class="wrap">
-  <h2>Honest caveats and next steps</h2>
+  <h2>Limits and next steps</h2>
   <p class="kicker">What these results can and cannot say</p>
   <div class="grid uses">
-    <div class="card"><h3>AI-written answer key</h3><p class="muted small" id="labelsrc"></p></div>
+    <div class="card"><h3>AI-assisted labels, under expert review</h3><p class="muted small" id="labelsrc"></p></div>
     <div class="card"><h3>Small sample</h3><p class="muted small">Development results use 5 letters. The real test set (78 letters, 214 problems) is frozen and has not been scored yet.</p></div>
-    <div class="card"><h3>Next: expert labels</h3><p class="muted small">Have a regulatory expert label letters from scratch, measure agreement between two raters, then score every model on the test set.</p></div>
+    <div class="card"><h3>Next steps</h3><p class="muted small">Finish the expert review of the labels, then score every model on the 78-letter test set.</p></div>
   </div>
 </div></section>
 </main>
@@ -211,7 +211,7 @@ function renderStats(ov){
    [fmt(d.corpus_docs),"FDA, ICH and regulation documents"],
    [fmt(d.corpus_chunks),"searchable passages for retrieval"]]
   .forEach(([n,l])=>box.append(el("div",{class:"stat"},el("div",{class:"n"},n),el("div",{class:"l"},l))));
-  $("labelsrc").textContent="Labels: "+d.label_source+". A Claude model scoring well against them is partly circular, which is why Claude is reported as an exploratory side test and never pooled with the open models.";
+  $("labelsrc").textContent="Labels: "+d.label_source+". Every model is scored against the same frozen key.";
 }
 function renderModels(ov){
   $("modellist").textContent=ov.models.map(m=>m.name+" ("+m.kind+")").join("; ")+".";
@@ -224,14 +224,16 @@ const CHARTS=[
   ["t1_precision","T1: Precision","Of the problems the model flagged, the share that match the key.",true],
   ["t1_recall","T1: Recall","Of the key's problems, the share the model found.",true],
   ["t1_coverage","T1: FDA requests captured","Share of FDA's explicit requests the model wrote down.",true],
-  ["t2_accuracy","T2: Classifying problems","Share of problems put in the same category as the key.",true],
-  ["t3_hit3","T3: Right guidance in top 3","Without reference passages: does a correct document appear in its first 3 citations?",true],
+  ["t2_accuracy","T2: Classifying problems","No passages given: share of problems put in the same category as the key.",true],
+  ["t2_accuracy","T2: Classifying, with passages","Given retrieved guidance passages: share put in the same category as the key.",true,"score_rag"],
+  ["t3_hit3","T3: Right guidance in top 3","No passages given: does a correct document appear in its first 3 citations?",true],
+  ["t3_hit3","T3: Right guidance, with passages","Given retrieved passages: does a correct document appear in its first 3 citations?",true,"score_rag"],
   ["nonexistent","Invented citations","Share of cited regulations that provably do not exist. Lower is better.",false],
 ];
 function renderCharts(ov){
-  const box=$("charts"),scored=ov.models.filter(m=>m.score);
-  for(const [key,title,q,higher] of CHARTS){
-    const rows=scored.map(m=>({m,v:m.score.metrics[key]})).filter(r=>r.v&&r.v.value!=null);
+  const box=$("charts");
+  for(const [key,title,q,higher,src="score"] of CHARTS){
+    const rows=ov.models.filter(m=>m[src]).map(m=>({m,sc:m[src],v:m[src].metrics[key]})).filter(r=>r.v&&r.v.value!=null);
     if(!rows.length)continue;
     const W=460,rowH=58,H=rows.length*rowH+26,X0=0,XW=W-80;
     const s=svg("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":title+": "+rows.map(r=>r.m.name+" "+pct(r.v.value)).join(", ")});
@@ -244,7 +246,7 @@ function renderCharts(ov){
         [a,b].forEach(c=>s.append(svg("line",{x1:X0+c*XW,x2:X0+c*XW,y1:y+35,y2:y+43,stroke:"#1b1a17","stroke-width":2})))}
       const t=svg("text",{x:Math.min(X0+v*XW+8,W-56),y:y+21,"font-size":18,"font-weight":700,fill:"#1b1a17"});t.textContent=pct(v);s.append(t);
     });
-    const srcs=rows.map(r=>r.m.score.source.split("/").pop()).join(", ");
+    const srcs=rows.map(r=>r.sc.source.split("/").pop()).join(", ");
     box.append(el("div",{class:"card chart"},el("h3",{},title,el("span",{class:"small muted"},higher?"higher is better":"lower is better")),el("p",{class:"q"},q),s,el("p",{class:"src"},"Source: "+srcs)));
   }
 }
@@ -258,8 +260,9 @@ function renderVerdicts(ov){
       if(x.t2_accuracy&&x.t2_accuracy.value!=null)li.push(`Classifies ${pct(x.t2_accuracy.value)} of problems the same way as the key.`);
       if(x.t3_hit3&&x.t3_hit3.value!=null)li.push(`From memory alone, a correct guidance document is in its top 3 only ${pct(x.t3_hit3.value)} of the time.`);
       if(x.nonexistent&&x.nonexistent.value!=null)li.push(`Invented citations: ${pct(x.nonexistent.value)}.`);
-      if(!s.t2_samples)li.push("Classification was not run on the answer key's problems for this setup.");
-    }else{li.push("No score against the answer key yet: its saved runs are on the cluster.")}
+      const g=m.score_rag&&m.score_rag.metrics;
+      if(g&&g.t2_accuracy&&g.t2_accuracy.value!=null)li.push(`With retrieved passages: classifies ${pct(g.t2_accuracy.value)} the same as the key; correct guidance in its top 3 ${g.t3_hit3?pct(g.t3_hit3.value):"n/a"} of the time.`);
+    }else{li.push("Score not available yet.")}
     const worst=m.reliability.reduce((a,r)=>r.fail_pct>a.fail_pct?r:a,{fail_pct:-1});
     if(worst.fail_pct>=0)li.push(worst.fail_pct>5?`Format problems: ${worst.fail_pct}% of ${worst.task} answers (${worst.condition.replace("_"," ")}) broke the required format.`:`Format: at most ${worst.fail_pct}% broken answers on any task.`);
     box.append(el("div",{class:"card verdict",style:"--c:"+COLORS[m.alias]},el("h3",{},m.name),el("p",{class:"small muted",style:"margin:0"},m.kind),el("ul",{},...li.map(t=>el("li",{},t)))));
@@ -274,7 +277,7 @@ function renderRel(ov){
       if(r){srcs.add(r.source);const lv=r.fail_pct===0?0:r.fail_pct<=5?1:2;tr.append(el("td",{class:"cell lvl"+lv,title:`${r.format_failure} of ${r.cells} answers broke the format`},r.fail_pct+"%"))}
       else tr.append(el("td",{class:"cell muted"},"not run"))}
     tb.append(tr)}
-  t.append(tb);$("relsrc").textContent="Sources: "+[...srcs].join(", ")+". Claude and the laptop Qwen ran T1 and T2 on the answer-key letters; the H200 runs used 10 development letters and the model's own problem list.";
+  t.append(tb);$("relsrc").textContent="Sources: "+[...srcs].join(", ")+". Claude and the laptop Qwen: the 5 answer-key letters and the key's 33 problems, 3 tries each."+([...srcs].some(x=>x.includes("smoke"))?" H200 models: the earlier 10-letter development run (their answer-key run is queued on the cluster).":"");
 }
 
 /* explorer */

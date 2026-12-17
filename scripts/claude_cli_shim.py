@@ -91,11 +91,25 @@ class H(BaseHTTPRequestHandler):
         )
         if rf.get("type") == "json_object":
             system += "\n\nRespond with a single JSON object only."
+        # The CLI needs an object at the schema root; wrap a root anyOf/oneOf in {"answer": ...}
+        # (keeping $defs at the root so #/$defs refs still resolve) and unwrap the reply.
+        wrapped = schema is not None and schema.get("type") != "object"
+        if wrapped:
+            inner = {k: v for k, v in schema.items() if k != "$defs"}
+            schema = {
+                "type": "object",
+                "properties": {"answer": inner},
+                "required": ["answer"],
+                "additionalProperties": False,
+                "$defs": schema.get("$defs", {}),
+            }
         try:
             out = call_claude(system, user, schema)
         except Exception as exc:
             return self._send(502, {"error": {"message": str(exc)}})
         so = out.get("structured_output")
+        if wrapped and isinstance(so, dict) and "answer" in so:
+            so = so["answer"]
         text = json.dumps(so) if so is not None else (out.get("result") or "")
         u = out.get("usage", {})
         prompt = (

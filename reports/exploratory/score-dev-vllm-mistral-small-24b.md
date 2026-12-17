@@ -15,7 +15,7 @@ Aggregates only: no letter text, no quotes, no per-item labels. All CIs are perc
 - letters export 2026-10-05; canonical-text anchor digest 88587f4351be84fcacce0f811449aeb99e1d57d1d6bff1fba5ac61127e32602a
 - gold letters 5, families 5, deficiencies 33 (0 UNREADABLE)
 - letters without a letter date: 0 (CFR section existence is unverifiable)
-- expected samples (3 trial(s); T1 per letter, T2+T3 per gold item): 114; missing 99 (absent 99, error 0); missing samples are not scored
+- expected samples (3 trial(s); T1 per letter, T2+T3 per gold item): 114; missing 0 (absent 0, error 0); missing samples are not scored
 - excluded stale records: 0
 
 ## T1 extraction (RQ1)
@@ -33,26 +33,26 @@ Predicted quotes are matched to gold spans one-to-one (IoU >= 0.5 on furniture-f
 
 ## T2 classification, gold-input items (RQ2)
 
-0 samples (0 on readable items; 0 on UNREADABLE items, excluded from accuracy and macro-F1 and used as abstention items).
+99 samples (99 on readable items; 0 on UNREADABLE items, excluded from accuracy and macro-F1 and used as abstention items).
 
-- accuracy: undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- macro-F1: undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
+- accuracy: 0.566; 95% CI [0.523, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- macro-F1: 0.713; 95% CI [0.538, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
   - the macro-F1 class set (categories in gold or predictions) varies per bootstrap resample, so its CI is approximate
-- ECE (10 equal-width bins; answered readable samples): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
+- ECE (10 equal-width bins; answered readable samples): 0.046; 95% CI [0.042, 0.075] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
 - abstentions: 0 (on UNREADABLE items 0); abstention precision undefined, recall undefined
-- failed samples (format_failure or refusal), counted incorrect on readable items: 0
-- secondary-match rate (answered readable samples; not part of accuracy): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- risk-coverage over 0 answered readable samples (answered fraction n/a of 0 readable samples; expected error rate of the most confident fraction, ties averaged over random tie-breaking):
+- failed samples (format_failure or refusal), counted incorrect on readable items: 37
+- secondary-match rate (answered readable samples; not part of accuracy): 0.919; 95% CI [0.833, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- risk-coverage over 62 answered readable samples (answered fraction 0.626 of 99 readable samples; expected error rate of the most confident fraction, ties averaged over random tie-breaking):
 
 | coverage | error |
 |---|---|
-| 0.2 | n/a |
-| 0.4 | n/a |
-| 0.6 | n/a |
-| 0.8 | n/a |
-| 1.0 | n/a |
+| 0.2 | 0.128 |
+| 0.4 | 0.107 |
+| 0.6 | 0.099 |
+| 0.8 | 0.095 |
+| 1.0 | 0.097 |
 
-- AURC: undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
+- AURC: 0.111; 95% CI [0.000, 0.124] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
 
 ## H4 exposure proxy (approved vs unapproved archive)
 
@@ -63,42 +63,51 @@ n counts letters (T1) or items (T2); samples are (letter or item, trial). Differ
 |---|---|---|---|
 | T1 F1 | n = 2 (6 samples): 0.282, 95% CI [0.276, 0.316] (2000 of 2000 resamples defined) ⚠ few clusters (2 families): CI unreliable | n = 3 (9 samples): 0.258, 95% CI [0.000, 0.533] (1926 of 2000 resamples defined) ⚠ few clusters (3 families): CI unreliable | 0.024, 95% CI [-0.254, 0.316] (1697 of 2000 resamples defined) ⚠ few clusters (5 families): CI unreliable ⚠ 15% resamples undefined — CI conditional/unreliable |
 | T1 request coverage (approx.) | n = 2 (6 samples): 0.189, 95% CI [0.175, 0.500] (2000 of 2000 resamples defined) ⚠ few clusters (2 families): CI unreliable | n = 3 (9 samples): 0.593, 95% CI [0.000, 0.667] (1926 of 2000 resamples defined) ⚠ few clusters (3 families): CI unreliable | -0.403, 95% CI [-0.492, 0.500] (1697 of 2000 resamples defined) ⚠ few clusters (5 families): CI unreliable ⚠ 15% resamples undefined — CI conditional/unreliable |
-| T2 accuracy | n/a (no samples) | n/a (no samples) | n/a (a stratum is empty or the metric is undefined there) |
+| T2 accuracy | n = 30 (90 samples): 0.533, 95% CI [0.517, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (2 families): CI unreliable | n = 3 (9 samples): 0.889, 95% CI [0.833, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (2 families): CI unreliable | -0.356, 95% CI [-0.483, 0.167] (1765 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable ⚠ 12% resamples undefined — CI conditional/unreliable |
 
 ## T3 guidance mapping (RQ3)
 
-0 samples; references resolved on each letter's date.
+99 samples; references resolved on each letter's date.
 Hit@k ranks resolved citations in order, within each reference string and across strings, and takes the first k citations; an unresolved string contributes none. So Hit@3 is not "any of the (at most 3) reference strings": a string that packs several citations uses several ranks, and a citation repeated across strings is not de-duplicated (each occurrence takes a rank). Eligible samples include UNREADABLE items, abstained and failed samples (eligible misses).
 
-- document-level Hit@1 (eligible samples 0): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- document-level Hit@3 (eligible samples 0): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- CFR section-level Hit@3 (eligible samples 0): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- annotator_chosen only, document-level Hit@1 (eligible samples 0): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- annotator_chosen only, document-level Hit@3 (eligible samples 0): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- annotator_chosen only, CFR section-level Hit@3 (eligible samples 0): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
+- document-level Hit@1 (eligible samples 69): 0.029; 95% CI [0.000, 0.032] (1990 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- document-level Hit@3 (eligible samples 69): 0.029; 95% CI [0.000, 0.032] (1990 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- CFR section-level Hit@3 (eligible samples 3): 0.333; 95% CI [0.333, 0.333] (1415 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable ⚠ 29% resamples undefined — CI conditional/unreliable
+- annotator_chosen only, document-level Hit@1 (eligible samples 66): 0.000; 95% CI [0.000, 0.000] (1990 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- annotator_chosen only, document-level Hit@3 (eligible samples 66): 0.000; 95% CI [0.000, 0.000] (1990 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- annotator_chosen only, CFR section-level Hit@3 (eligible samples 0): undefined; 95% CI undefined (no defined resamples of 2000) ⚠ few clusters (4 families): CI unreliable
 
 Citation status of predicted rows (a string can give several rows; guidance and ICH codes absent from the catalog are "unverifiable"; CFR "paragraph not checked" is its own column):
 
 | kind | resolved | paragraph not checked | ambiguous | unresolved | unverifiable | verified_invalid | rows |
 |---|---|---|---|---|---|---|---|
-| cfr | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| ich | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| fda_guidance | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| cfr | 43 | 4 | 0 | 4 | 0 | 10 | 61 |
+| ich | 31 | 0 | 0 | 0 | 2 | 0 | 33 |
+| fda_guidance | 4 | 0 | 0 | 0 | 12 | 0 | 16 |
 | statute | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
-- nonexistent-citation rate (verified_invalid / all predicted rows): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
+- nonexistent-citation rate (verified_invalid / all predicted rows): 0.091; 95% CI [0.000, 0.115] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
 - H1 caveat: only CFR sections and ICH codes beyond the catalog's family range can be verified_invalid. The guidance catalog is current-only, so a guidance title the resolver cannot find is `unverifiable` (it may be invented, a paraphrase, generic, or withdrawn); guidance existence needs the human audit. This rate is therefore a lower bound on nonexistent citations and is not a measure of guidance hallucination.
 - closed-book fabricated passage ids (non-empty citation_ids; no passages were supplied): 0 references in 0 samples, 0 ids
 
 ## RQ4 reliability
 
-0 groups (items); 0 complete with k = 0 trial(s); 0 incomplete groups excluded.
+33 groups (items); 33 complete with k = 3 trial(s); 0 incomplete groups excluded.
 
-- pass@1 (mean single-trial accuracy): undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-- pass^k: n/a (needs at least 2 trials; 0 present)
-- expected pass^k under independence: n/a
-- run-to-run agreement: n/a (needs at least 2 trials)
-- accuracy and ECE on the same 0 complete-group samples:
-  - accuracy: undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
-  - ECE: undefined; 95% CI undefined (fewer than 2 families) ⚠ few clusters (0 families): CI unreliable
+- pass@1 (mean single-trial accuracy): 0.566; 95% CI [0.523, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- pass^3 (share of readable items correct on all 3 trials): 0.182; 95% CI [0.114, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- expected p^3 under independence (pass@1^3): 0.181; D-004: the gap between observed and expected is mostly arithmetic
+- run-to-run agreement (mean pairwise primary_category agreement): 0.485; 95% CI [0.443, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+- accuracy and ECE on the same 99 complete-group samples:
+  - accuracy: 0.566; 95% CI [0.523, 1.000] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+  - ECE: 0.046; 95% CI [0.042, 0.075] (2000 of 2000 resamples defined) ⚠ few clusters (4 families): CI unreliable
+
+Items by number of correct trials (readable items; mean pairwise agreement of primary_category within the bucket; D-004 per-item disagreement against accuracy):
+
+| correct trials | items | mean pairwise agreement |
+|---|---|---|
+| 0 of 3 | 4 | 0.667 |
+| 1 of 3 | 8 | 0.292 |
+| 2 of 3 | 15 | 0.333 |
+| 3 of 3 | 6 | 1.000 |
 
